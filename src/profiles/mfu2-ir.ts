@@ -108,10 +108,6 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       issue('W_UNSUPPORTED_ELEMENT', { count: skippedInstances, element: 'instances-without-artwork' }, { sourceId: 'mfa:instances' }),
     );
   }
-  if (frames.some((frame) => project.frames.find((entry) => `frame:${entry.handle}` === frame.id)?.instances.length === 0)) {
-    issues.push(issue('W_UNSUPPORTED_ELEMENT', { element: 'events' }, { sourceId: 'mfa:events' }));
-  }
-
   const ir: ProjectIR = {
     schemaVersion: 1,
     id: `project:${project.header.editorBuild}:${project.header.name}`,
