@@ -3,6 +3,7 @@ import { readMfu2 } from '../src/profiles/mfu2.ts';
 import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
 
 describe('container identification', () => {
@@ -178,3 +179,56 @@ function findBytes(haystack: Uint8Array, needle: Uint8Array): number {
   }
   return -1;
 }
+
+describe('readEventBlock', () => {
+  function eventBlock(): Uint8Array {
+    const condition = 16;
+    const action = 14;
+    const eventSize = 14 + condition + action;
+    const buffer = new Uint8Array(4 + 8 + eventSize);
+    const view = new DataView(buffer.buffer);
+    buffer.set([0x06, 0x04, 0x00, 0x00], 0);
+    buffer.set([0x45, 0x76, 0x74, 0x73], 4); // Evts
+    view.setUint32(8, eventSize, true);
+    const start = 12;
+    view.setInt16(start, -eventSize, true);
+    buffer[start + 2] = 1; // conditions
+    buffer[start + 3] = 1; // actions
+    view.setUint16(start + 4, 0, true);
+    const condStart = start + 14;
+    view.setUint16(condStart, condition, true);
+    view.setInt16(condStart + 2, -1, true);
+    view.setInt16(condStart + 4, -11, true); // ENDGROUP
+    buffer[condStart + 12] = 1; // parameter count
+    const actionStart = condStart + condition;
+    view.setUint16(actionStart, action, true);
+    view.setInt16(actionStart + 2, -1, true);
+    view.setInt16(actionStart + 4, 3, true);
+    buffer[actionStart + 12] = 2;
+    return buffer;
+  }
+
+  it('reads tags and event identifiers without decoding parameters', () => {
+    const buffer = eventBlock();
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.tags).toEqual(['Evts']);
+    expect(result.truncated).toBe(false);
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]?.conditions[0]).toEqual({
+      objectType: -1,
+      id: -11,
+      flags: 0,
+      parameterCount: 1,
+    });
+    expect(result.events[0]?.actions[0]).toMatchObject({ objectType: -1, id: 3, parameterCount: 2 });
+  });
+
+  it('stops instead of guessing when a record runs past the block', () => {
+    const buffer = eventBlock();
+    const view = new DataView(buffer.buffer);
+    view.setUint32(8, 4, true); // claim four bytes, not enough for one event
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.events).toHaveLength(0);
+    expect(result.truncated).toBe(true);
+  });
+});

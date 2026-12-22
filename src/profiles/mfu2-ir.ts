@@ -36,6 +36,8 @@ export interface Mfu2Conversion {
   readonly issues: readonly Issue[];
   /** Data that is kept verbatim because it cannot be converted yet. */
   readonly preserved: readonly PreservedBlock[];
+  /** Structured summaries added to the report (not part of the Godot project). */
+  readonly reports: readonly { readonly path: string; readonly bytes: Uint8Array }[];
 }
 
 function clampByte(value: number): number {
@@ -149,7 +151,26 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     frames,
     instances,
   };
-  return { ir, images, issues, preserved };
+  const eventsJson = {
+    schemaVersion: 1,
+    note: 'Conditions and actions are identified only; parameters are not decoded and nothing is executed yet.',
+    frames: project.frames.map((frame, index) => ({
+      frame: frame.name,
+      index: index + 1,
+      eventsRead: frame.eventsRead,
+      eventCount: frame.events.length,
+      conditionCount: frame.events.reduce((sum, event) => sum + event.conditions.length, 0),
+      actionCount: frame.events.reduce((sum, event) => sum + event.actions.length, 0),
+      events: frame.events,
+    })),
+  };
+  const reports = [
+    {
+      path: 'report/events.json',
+      bytes: new TextEncoder().encode(`${JSON.stringify(eventsJson, null, 2)}\n`),
+    },
+  ];
+  return { ir, images, issues, preserved, reports };
 }
 
 function buildDefinition(

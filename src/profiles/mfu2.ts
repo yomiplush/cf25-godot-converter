@@ -16,7 +16,8 @@
  * guessing, so the next person knows where to continue.
  */
 
-import { Cursor, decodeUtf16Le } from '../core/bytes.ts';
+import { Cursor } from '../core/bytes.ts';
+import { readEventBlock, type EventRecord } from './mfu2-events.ts';
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
 
@@ -122,10 +123,12 @@ export interface FrameRecord {
   readonly hasFadeOut: boolean;
   readonly objects: readonly ObjectRecord[];
   readonly instances: readonly InstanceRecord[];
-  /** Offset where the event programs start; they are not parsed yet. */
-  readonly eventsOffset: number;
+  /** Events read from the Evts block. Parameters are not decoded yet. */
+  readonly events: readonly EventRecord[];
+  /** Offset where the event programs start. */
+  eventsOffset: number;
   /** Byte range of the event programs plus frame chunks. */
-  readonly eventsRange: { readonly offset: number; readonly length: number };
+  eventsRange: { readonly offset: number; readonly length: number };
   readonly eventsRead: boolean;
   readonly offset: number;
   /** Bytes consumed by the documented prefix of this frame. */
@@ -776,6 +779,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     hasFadeOut,
     objects,
     instances,
+    events: [],
     eventsOffset,
     eventsRange,
     eventsRead: false,
@@ -1063,9 +1067,21 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       if (offset < afterOffsets || offset > cursor.base + cursor.length) {
         throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame offset' });
       }
+      const start = offset;
       cursor.seek(offset);
-      const start = cursor.position;
-      const frame = readFrame(cursor);
+      const parsedFrame = readFrame(cursor);
+      const frameEnd = nextOffset ?? Math.min(cursor.base + cursor.length, base + endOfFramesOffset);
+      const block = readEventBlock(
+        bytes,
+        parsedFrame.eventsOffset - cursor.base,
+        Math.max(0, frameEnd - parsedFrame.eventsOffset),
+      );
+      const frame = {
+        ...parsedFrame,
+        events: block.events,
+        eventsRead: !block.truncated,
+      };
+      cursor.seek(frame.eventsOffset);
       // Offsets are absolute in some builds and section-relative in others; the
       // file length is the only unambiguous end.
       const sectionEnd = Math.min(cursor.base + cursor.length, base + endOfFramesOffset);
@@ -1152,5 +1168,3 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
   }
 }
 
-
-export { decodeUtf16Le };

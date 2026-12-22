@@ -168,6 +168,7 @@ export async function convertMfu2Project(
       inventory,
       conversion.images,
       conversion.preserved,
+      conversion.reports,
     );
   } catch (error) {
     if (error instanceof DiagnosticError) {
@@ -184,6 +185,7 @@ async function executeIr(
   inventory: Inventory,
   prebuiltImages?: ReadonlyMap<string, RgbaImage>,
   preserved: readonly { path: string; bytes: Uint8Array; sourceId: string }[] = [],
+  reports: readonly { path: string; bytes: Uint8Array }[] = [],
 ): Promise<ConversionOutcome> {
   checkAbort(options.signal);
 
@@ -240,7 +242,14 @@ async function executeIr(
     sourceIds: [block.sourceId],
     state: 'preserved',
   }));
-  const files: GeneratedFile[] = [...build.files, ...preservedFiles, ...reportFiles.files];
+  const summaryFiles: GeneratedFile[] = reports.map((reportFile) => ({
+    path: reportFile.path,
+    bytes: reportFile.bytes,
+    mediaType: 'application/json',
+    sourceIds: [ir.id],
+    state: 'preserved',
+  }));
+  const files: GeneratedFile[] = [...build.files, ...preservedFiles, ...summaryFiles, ...reportFiles.files];
   const paths = files.map((file) => file.path);
   for (const path of paths) assertSafeOutputPath(path);
   const collisions = findPathCollisions(paths);
