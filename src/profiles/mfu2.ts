@@ -137,6 +137,8 @@ export interface FrameRecord {
   readonly instances: readonly InstanceRecord[];
   /** Offset where the event programs start; they are not parsed yet. */
   readonly eventsOffset: number;
+  /** Byte range of the event programs plus frame chunks. */
+  readonly eventsRange: { readonly offset: number; readonly length: number };
   readonly eventsRead: boolean;
   readonly offset: number;
   /** Bytes consumed by the documented prefix of this frame. */
@@ -770,6 +772,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
   // jumps to the next frame using the offset table.
   const eventsOffset = cursor.position;
   void start;
+  const eventsRange = { offset: eventsOffset, length: 0 };
   return {
     handle,
     name,
@@ -787,6 +790,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     objects,
     instances,
     eventsOffset,
+    eventsRange,
     eventsRead: false,
   };
 }
@@ -1084,14 +1088,23 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       }
       // Events are not parsed yet; the offset table says where the frame ends.
       cursor.seek(limit);
-      frames.push({ ...frame, offset: start, parsedBytes: cursor.position - start });
+      frames.push({
+        ...frame,
+        offset: start,
+        parsedBytes: cursor.position - start,
+        eventsRange: { offset: frame.eventsOffset, length: Math.max(0, limit - frame.eventsOffset) },
+      });
     }
     (partial as { frames: readonly FrameRecord[] }).frames = frames;
     stage = 'complete';
 
     const eventsOffset = frames[0]?.eventsOffset ?? cursor.position;
     issues.push(
-      issue('W_UNSUPPORTED_ELEMENT', { count: frameCount, at: eventsOffset, element: 'events' }, { sourceId: 'mfa:events' }),
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        { count: frameCount, at: eventsOffset, element: 'events-preserved-not-executed' },
+        { sourceId: 'mfa:events' },
+      ),
     );
 
     project = {

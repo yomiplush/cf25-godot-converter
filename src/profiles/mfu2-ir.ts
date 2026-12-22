@@ -24,10 +24,18 @@ import type {
 import { decodeMfaImage } from './mfu2-images.ts';
 import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
 
+export interface PreservedBlock {
+  readonly path: string;
+  readonly bytes: Uint8Array;
+  readonly sourceId: string;
+}
+
 export interface Mfu2Conversion {
   readonly ir: ProjectIR;
   readonly images: Map<string, RgbaImage>;
   readonly issues: readonly Issue[];
+  /** Data that is kept verbatim because it cannot be converted yet. */
+  readonly preserved: readonly PreservedBlock[];
 }
 
 function clampByte(value: number): number {
@@ -48,6 +56,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const frames: FrameIR[] = [];
   let skippedInstances = 0;
   let skippedObjects = 0;
+  const preserved: PreservedBlock[] = [];
 
   for (const [frameIndex, frame] of project.frames.entries()) {
     const frameId = `frame:${frame.handle}`;
@@ -93,6 +102,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       drawOrder += 1;
     }
 
+    if (frame.eventsRange.length > 0) {
+      preserved.push({
+        path: `game/custom/events/f_${String(frameIndex + 1).padStart(4, '0')}.bin`,
+        bytes: bytes.subarray(
+          frame.eventsRange.offset,
+          frame.eventsRange.offset + frame.eventsRange.length,
+        ),
+        sourceId: frameId,
+      });
+    }
+
     frames.push({
       id: frameId,
       index: frameIndex + 1,
@@ -129,7 +149,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     frames,
     instances,
   };
-  return { ir, images, issues };
+  return { ir, images, issues, preserved };
 }
 
 function buildDefinition(

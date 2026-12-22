@@ -90,7 +90,7 @@ describe('readMfu2', () => {
     const bytes = buildSyntheticMfu2();
     const project = readMfu2(bytes).project;
     const warning = project?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
-    expect(warning?.params?.['element']).toBe('events');
+    expect(warning?.params?.['element']).toBe('events-preserved-not-executed');
     // This synthetic file ends exactly where the documented frame prefix ends,
     // so there is nothing left over to report.
     expect(project?.unparsed).toBeNull();

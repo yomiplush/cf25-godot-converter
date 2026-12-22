@@ -82,8 +82,8 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     en: '{sourceId} uses an approximation for {effect}. Check it in Godot.',
   },
   W_UNSUPPORTED_ELEMENT: {
-    ja: '{sourceId} の {element} は未対応です。データは保持しました。',
-    en: '{sourceId} element {element} is unsupported; its data was preserved.',
+    ja: '{sourceId} の {element} は未対応です。データは game/custom/events/ にそのまま保存し、実行はしません。',
+    en: '{sourceId} element {element} is unsupported. Its bytes are kept under game/custom/events/ and are not executed.',
   },
   W_UNCLASSIFIED_BYTES: {
     ja: '未解釈のバイト列が {bytes} バイトあります（範囲 {offset}）。',

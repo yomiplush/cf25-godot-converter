@@ -66,7 +66,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 - 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
 - 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/クイック背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似。位置と大きさは合わせるが、フォントは Godot 既定）。
-- 変換しないもの: **イベント**（未実装）、RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
+- 変換しないもの: **イベントの実行**（未実装。生バイトを `game/custom/events/*.bin` に保存し、`report` に明記）、RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
 
 実行した検証:
 
@@ -80,7 +80,7 @@ node tools/test-fixtures.ts --real="/path/to/Platformer Engine.mfa"
 | 実ファイル（非同梱） | 確認結果 |
 |---|---|
 | `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り |
-| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致 |
+| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（3.8KB）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致 |
 
 未検証・制約:
 
