@@ -1,28 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import type { Issue } from '../core/diagnostics.ts';
+import { issue, type Issue } from '../core/diagnostics.ts';
+import { limitValue } from '../core/limits.ts';
 import { ISSUE_TEXT, UI_TEXT, issueText, type Language } from '../report/messages.ts';
 import type { Stage } from '../worker/protocol.ts';
 import demoDocument from '../../fixtures/demo-project.json';
-import { ConversionClient, type StartInput } from './worker-client.ts';
+import { createConversionRunner } from './create-runner.ts';
+import type {
+  ConversionRunner,
+  Counts,
+  ProfileFacts,
+  StartInput,
+} from './conversion-types.ts';
 import { EXTRA_TEXT, STAGE_TEXT, interpolateCounts, text } from './i18n.ts';
 
 type Phase = 'booting' | 'idle' | 'probing' | 'converting' | 'done' | 'failed' | 'canceled';
-
-interface Counts {
-  readonly frames: number;
-  readonly definitions: number;
-  readonly instances: number;
-  readonly assets: number;
-}
-
-interface ProfileFacts {
-  readonly mfaBuild: number;
-  readonly product: number;
-  readonly buildVersion: number;
-  readonly languageId: number | null;
-  readonly name: string;
-  readonly bankMarker: string;
-}
 
 interface SaveFilePickerWindow extends Window {
   showSaveFilePicker?: (options: {
@@ -35,10 +26,13 @@ interface SaveFilePickerWindow extends Window {
 
 const DEMO_TEXT = JSON.stringify(demoDocument);
 const PREFIX_BYTES = 64 * 1024;
+/** A demo IR document is a few kilobytes; anything far larger is not one. */
+const MAX_DEMO_JSON_BYTES = 8 * 1024 * 1024;
 
 export function App() {
   const [language, setLanguage] = useState<Language>('ja');
   const [phase, setPhase] = useState<Phase>('booting');
+  const [runnerKind, setRunnerKind] = useState<ConversionRunner['kind'] | null>(null);
   const [sourceName, setSourceName] = useState<string | null>(null);
   const [demo, setDemo] = useState(false);
   const [issues, setIssues] = useState<readonly Issue[]>([]);
@@ -47,9 +41,10 @@ export function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [archive, setArchive] = useState<{ blob: Blob; name: string } | null>(null);
   const [profile, setProfile] = useState<ProfileFacts | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [runnerUnavailable, setRunnerUnavailable] = useState(false);
+  const [lastInput, setLastInput] = useState<StartInput | null>(null);
 
-  const client = useRef<ConversionClient | null>(null);
+  const runner = useRef<ConversionRunner | null>(null);
   const previewRef = useRef<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
@@ -64,14 +59,26 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const created = new ConversionClient();
-    client.current = created;
-    created
-      .whenReady()
-      .then(() => setPhase('idle'))
-      .catch(() => setFailure(EXTRA_TEXT.workerFailed.ja));
+    let cancelled = false;
+    void createConversionRunner()
+      .then((choice) => {
+        if (cancelled) {
+          choice.runner.dispose();
+          return;
+        }
+        runner.current = choice.runner;
+        setRunnerKind(choice.runner.kind);
+        setPhase('idle');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRunnerUnavailable(true);
+          setPhase('failed');
+        }
+      });
     return () => {
-      created.dispose();
+      cancelled = true;
+      runner.current?.dispose();
       releasePreview();
     };
   }, [releasePreview]);
@@ -84,28 +91,31 @@ export function App() {
     setCounts(null);
     setProgress(null);
     setProfile(null);
-    setFailure(null);
+    setRunnerUnavailable(false);
   }, [releasePreview]);
+
+  const failLocally = useCallback((codeOrIssue: Issue) => {
+    setIssues([codeOrIssue]);
+    setPhase('failed');
+  }, []);
 
   const begin = useCallback(
     (input: StartInput) => {
-      const active = client.current;
-      if (active === null) return;
+      const active = runner.current;
+      if (active === null) {
+        failLocally(issue('E_WORKER_FAILED', { code: 'no-runner' }));
+        return;
+      }
       reset();
       setSourceName(input.name);
       setDemo(input.kind === 'demo-json');
+      setLastInput(input);
       setPhase(input.kind === 'demo-json' ? 'converting' : 'probing');
 
       active.start(input, {
-        onInventory: (message) => {
-          setCounts(message.counts);
-        },
-        onProgress: (stage, done, total) => {
-          setProgress({ stage, done, total });
-        },
-        onIssue: (entry) => {
-          setIssues((previous) => [...previous, entry]);
-        },
+        onInventory: (nextCounts) => setCounts(nextCounts),
+        onProgress: (stage, done, total) => setProgress({ stage, done, total }),
+        onIssue: (entry) => setIssues((previous) => [...previous, entry]),
         onPreview: (url) => {
           releasePreview();
           previewRef.current = url;
@@ -122,12 +132,23 @@ export function App() {
         },
       });
     },
-    [releasePreview, reset],
+    [failLocally, releasePreview, reset],
   );
 
   const handleFile = useCallback(
     async (file: File) => {
+      if (file.size === 0) {
+        failLocally(issue('E_INPUT_EMPTY'));
+        setSourceName(file.name);
+        return;
+      }
       const isJson = file.name.toLowerCase().endsWith('.json');
+      const budget = isJson ? Math.min(MAX_DEMO_JSON_BYTES, limitValue('maxInputBytes')) : limitValue('maxInputBytes');
+      if (file.size > budget) {
+        setSourceName(file.name);
+        failLocally(issue('E_LIMIT_EXCEEDED', { limit: budget, value: file.size }));
+        return;
+      }
       if (isJson) {
         begin({ kind: 'demo-json', name: file.name, text: await file.text() });
         return;
@@ -135,7 +156,7 @@ export function App() {
       const prefix = await file.slice(0, PREFIX_BYTES).arrayBuffer();
       begin({ kind: 'mfa', name: file.name, prefix, size: file.size });
     },
-    [begin],
+    [begin, failLocally],
   );
 
   const onDrop = useCallback(
@@ -148,17 +169,22 @@ export function App() {
   );
 
   const cancel = useCallback(() => {
-    client.current?.cancel();
+    runner.current?.cancel();
     setPhase('canceled');
     setProgress(null);
   }, []);
 
   const discard = useCallback(() => {
-    client.current?.cancel();
+    runner.current?.cancel();
     reset();
     setSourceName(null);
+    setLastInput(null);
     setPhase('idle');
   }, [reset]);
+
+  const retry = useCallback(() => {
+    if (lastInput !== null) begin(lastInput);
+  }, [begin, lastInput]);
 
   const save = useCallback(async () => {
     if (archive === null) return;
@@ -212,6 +238,12 @@ export function App() {
       <p class={`badge badge--${phase === 'booting' ? 'pending' : 'ready'}`} role="status">
         {phase === 'booting' ? t('preparing') : t('ready')}
       </p>
+
+      {runnerKind === 'main-thread' && (
+        <p class="panel badge--warn" role="status" data-testid="runner-kind">
+          {x('mainThread')}
+        </p>
+      )}
 
       <section class="picker" aria-labelledby="picker-title">
         <h2 id="picker-title">{x('chooseFile')}</h2>
@@ -284,9 +316,9 @@ export function App() {
 
       {phase === 'canceled' && <p class="panel">{x('canceled')}</p>}
 
-      {failure !== null && (
+      {runnerUnavailable && (
         <p class="panel panel--error" role="alert">
-          {failure}
+          {x('runnerUnavailable')}
         </p>
       )}
 
@@ -301,9 +333,7 @@ export function App() {
             {phase === 'done' && <span class="badge badge--warn">{x('unverifiedBadge')}</span>}
           </p>
           {counts !== null && (
-            <p data-testid="counts">
-              {interpolateCounts(x('counts'), counts)}
-            </p>
+            <p data-testid="counts">{interpolateCounts(x('counts'), counts)}</p>
           )}
           {profile !== null && (
             <dl class="facts" data-testid="profile">
@@ -357,6 +387,11 @@ export function App() {
 
       {phase === 'failed' && (
         <section class="panel actions">
+          {lastInput !== null && (
+            <button type="button" class="button" onClick={retry} data-testid="retry">
+              {x('retry')}
+            </button>
+          )}
           <button type="button" class="button button--ghost" onClick={discard}>
             {t('discard')}
           </button>

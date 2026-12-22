@@ -144,3 +144,38 @@ test('the app runs under the production CSP from public/_headers', async ({ page
   await expect(page.getByTestId('save')).toBeVisible();
   expect(cspViolations).toEqual([]);
 });
+
+test('self-heals to the main thread when the worker cannot load', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
+  });
+  // Simulate a deployment or CSP problem that prevents the worker chunk from loading.
+  await page.route(/convert\.worker-.*\.js$/, (route) => route.abort());
+
+  await page.goto('/');
+  await expect(page.getByTestId('runner-kind')).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId('phase')).toHaveText('idle');
+
+  await page.getByRole('button', { name: '開発デモを実行' }).click();
+  await expect(page.getByTestId('preview')).toBeVisible({ timeout: 30000 });
+  await expect(page.getByTestId('save')).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('save').click(),
+  ]);
+  expect(await download.path()).not.toBeNull();
+});
+
+test('shows a diagnostic panel instead of a blank page when the app bundle fails', async ({ page }) => {
+  // The watchdog lives in public/ and must survive the application chunk failing.
+  await page.route(/\/assets\/index-.*\.js$/, (route) => route.abort());
+  const response = await page.goto('/');
+  expect(response?.status()).toBe(200);
+
+  const panel = page.locator('#boot-guard');
+  await expect(panel).toBeVisible({ timeout: 15000 });
+  await expect(panel).toContainText('アプリを起動できませんでした');
+  await expect(panel).toContainText('dist');
+  await expect(panel.getByRole('button', { name: /再読み込み/ })).toBeVisible();
+});

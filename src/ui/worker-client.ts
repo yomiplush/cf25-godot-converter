@@ -2,37 +2,15 @@
  * Thin client around the conversion worker.
  *
  * Keeps the current job id and drops every message that does not belong to it,
- * so a canceled or superseded job cannot repaint the screen.
+ * so a canceled or superseded job cannot repaint the screen. A worker that fails
+ * while idle, or one that never announces itself, is reported instead of being
+ * left as a silent black page or a stuck progress bar.
  */
 
-import type { Issue } from '../core/diagnostics.ts';
+import { issue, type Issue } from '../core/diagnostics.ts';
 import { MESSAGE_SCHEMA_VERSION } from '../version.ts';
-import {
-  isWorkerMessage,
-  type StartMessage,
-  type Stage,
-  type WorkerToUi,
-} from '../worker/protocol.ts';
-
-export interface ConversionHandlers {
-  readonly onInventory?: (message: Extract<WorkerToUi, { type: 'inventory' }>) => void;
-  readonly onProgress?: (stage: Stage, done: number, total: number) => void;
-  readonly onIssue?: (entry: Issue) => void;
-  readonly onPreview?: (url: string, width: number, height: number) => void;
-  readonly onDone?: (zip: Blob, fileName: string, counts: { frames: number; definitions: number; instances: number; assets: number }) => void;
-  readonly onFailed?: (
-    issues: readonly Issue[],
-    profile?: Extract<WorkerToUi, { type: 'failed' }>['profile'],
-  ) => void;
-}
-
-export interface StartInput {
-  readonly kind: 'demo-json' | 'mfa';
-  readonly name: string;
-  readonly text?: string;
-  readonly prefix?: ArrayBuffer;
-  readonly size?: number;
-}
+import { isWorkerMessage, type StartMessage } from '../worker/protocol.ts';
+import type { ConversionHandlers, StartInput } from './conversion-types.ts';
 
 export class ConversionClient {
   readonly #worker: Worker;
@@ -40,24 +18,45 @@ export class ConversionClient {
   #currentJobId: string | null = null;
   #handlers: ConversionHandlers = {};
   #counter = 0;
+  #readySettled = false;
+  #disposed = false;
 
   constructor() {
     this.#worker = new Worker(new URL('../worker/convert.worker.ts', import.meta.url), {
       type: 'module',
       name: 'cf25-convert',
     });
-    this.#ready = new Promise<void>((resolve) => {
-      const listener = (event: MessageEvent<unknown>): void => {
+
+    this.#ready = new Promise<void>((resolve, reject) => {
+      const settle = (): void => {
+        this.#readySettled = true;
+        this.#worker.removeEventListener('message', onMessage);
+        this.#worker.removeEventListener('error', onError);
+      };
+      const onMessage = (event: MessageEvent<unknown>): void => {
         const message = event.data;
         if (isWorkerMessage(message) && message.type === 'worker-ready') {
-          this.#worker.removeEventListener('message', listener);
+          settle();
           resolve();
         }
       };
-      this.#worker.addEventListener('message', listener);
+      const onError = (event: ErrorEvent): void => {
+        settle();
+        reject(new Error(event.message.length > 0 ? event.message : 'worker failed to load'));
+      };
+      this.#worker.addEventListener('message', onMessage);
+      this.#worker.addEventListener('error', onError);
     });
+
     this.#worker.addEventListener('message', (event: MessageEvent<unknown>) => {
       this.#handle(event.data);
+    });
+
+    // A worker that dies after start-up would otherwise leave a job hanging.
+    this.#worker.addEventListener('error', (event: ErrorEvent) => {
+      if (!this.#readySettled || this.#disposed) return;
+      const detail = event.message.length > 0 ? event.message : 'worker error';
+      this.#failCurrent([issue('E_WORKER_FAILED', { code: detail })]);
     });
   }
 
@@ -92,7 +91,14 @@ export class ConversionClient {
             },
             demo: false,
           };
-    this.#worker.postMessage(start, input.prefix === undefined ? [] : [input.prefix]);
+
+    try {
+      this.#worker.postMessage(start, input.prefix === undefined ? [] : [input.prefix]);
+    } catch (error) {
+      this.#failCurrent([
+        issue('E_WORKER_FAILED', { code: error instanceof Error ? error.message : 'postMessage' }),
+      ]);
+    }
     return jobId;
   }
 
@@ -104,10 +110,17 @@ export class ConversionClient {
   }
 
   dispose(): void {
+    this.#disposed = true;
     const jobId = this.#currentJobId ?? 'dispose';
     this.#currentJobId = null;
     this.#worker.postMessage({ type: 'dispose', schemaVersion: MESSAGE_SCHEMA_VERSION, jobId });
     this.#worker.terminate();
+  }
+
+  #failCurrent(issues: readonly Issue[]): void {
+    if (this.#currentJobId === null) return;
+    this.#currentJobId = null;
+    this.#handlers.onFailed?.(issues);
   }
 
   #handle(raw: unknown): void {
@@ -117,7 +130,7 @@ export class ConversionClient {
 
     switch (raw.type) {
       case 'inventory':
-        this.#handlers.onInventory?.(raw);
+        this.#handlers.onInventory?.(raw.counts);
         return;
       case 'progress':
         this.#handlers.onProgress?.(raw.stage, raw.done, raw.total);

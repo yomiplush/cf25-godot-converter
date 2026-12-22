@@ -11,7 +11,16 @@
     <meta name="color-scheme" content="dark light" />
   </head>
   <body>
+    <noscript>
+      このアプリは JavaScript が必要です。有効にして再読み込みしてください。
+      This app requires JavaScript.
+    </noscript>
     <div id="app"></div>
+    <!--
+      The watchdog is served from public/ as plain JavaScript, so it still runs
+      when the application bundle fails to load. Keep it dependency-free.
+    -->
+    <script src="./boot-guard.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

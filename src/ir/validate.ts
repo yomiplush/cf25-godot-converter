@@ -248,6 +248,7 @@ export function validateIr(document: unknown): IrValidation {
   }
 
   const frameIds: string[] = [];
+  const frameIndexes = new Set<number>();
   const layerIdsByFrame = new Map<string, Set<string>>();
   for (const [index, entry] of frames.entries()) {
     const path = `frames[${index}]`;
@@ -256,7 +257,14 @@ export function validateIr(document: unknown): IrValidation {
       continue;
     }
     const frameId = readString(entry['id'], collector, `${path}.id`, 128);
-    readInt(entry['index'], collector, `${path}.index`, 1, 65535);
+    const frameIndex = readInt(entry['index'], collector, `${path}.index`, 1, 65535);
+    if (frameIndex !== null) {
+      // File names come from the index, so a duplicate would overwrite a scene.
+      if (frameIndexes.has(frameIndex)) {
+        collector.fail('E_DUPLICATE_ID', { id: `frame index ${frameIndex}` }, `ir:${path}.index`);
+      }
+      frameIndexes.add(frameIndex);
+    }
     readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
     readRgb(entry['background'], collector, `${path}.background`);
     const layers = readArray(entry['layers'], collector, `${path}.layers`) ?? [];

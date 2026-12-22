@@ -38,11 +38,12 @@ npm run dev        # http://localhost:5173
 | `npm run typecheck` | アプリとツールの 2 プロジェクトを型検査 |
 | `npm run test` | 単体・回帰テスト（vitest） |
 | `npm run build` | 型検査 + 本番ビルド（`dist/`） |
-| `npm run test:e2e` | 本番ビルドを配信して Playwright で操作（通信 0 件も検査） |
+| `npm run test:e2e` | 本番ビルドを配信して Playwright で操作（通信 0 件・自己修復も検査） |
 | `npm run test:fixtures` | ZIP を展開し、Godot で読み込み・起動して期待値と比較 |
 | `npm run demo:build` | デモの出力を `build/demo/` に書き出す |
 | `npm run probe:mfa -- <file>` | MFA のヘッダー値と SHA-256 を表示（サンプル採取用） |
-| `npm run check:dist` | Pages の 25 MiB 上限を検査 |
+| `npm run check:dist` | 成果物の健全性（`/src/` 参照・CSP・25 MiB 上限）を検査 |
+| `npm run check:live -- <url>` | 配信中の URL がビルド済み成果物を返しているか検査 |
 
 `test:fixtures` は Godot 4.5.x を必要とする。`GODOT=/path/to/Godot_v4.5.2-stable_linux.x86_64` で場所を指定できる。変換時に Godot を呼ぶことはない。
 
@@ -61,6 +62,28 @@ tools/         デモ生成、Godot 検査、配信サイズ検査
 docs/          形式の記録、サンプル採取手順、作業状況
 fixtures/      合成デモと manifest（実作品は置かない）
 ```
+
+## 配信
+
+Cloudflare Pages の Git 連携で配信する。プロジェクト側の設定は次のとおりでなければならない（空だとリポジトリ直下が配信され、画面が真っ白／真っ黒になる）。
+
+| 設定 | 値 |
+|---|---|
+| ビルドコマンド | `npm run build` |
+| 出力ディレクトリ | `dist` |
+| ルートディレクトリ | （空） |
+| 本番ブランチ | `main` |
+
+デプロイ後は `npm run check:live -- https://cf25-godot-converter.pages.dev/` で、ビルド済み JS・CSP・起動監視スクリプトが実際に配信されていることを確認する。
+
+## 壊れたときの振る舞い
+
+黒画面や操作不能で終わらせないための仕組みを入れてある。
+
+- **起動監視** `public/boot-guard.js`: アプリのバンドルが読めない、起動時に例外が出る、6 秒以内に描画されない、のいずれかで診断パネルを出す（依存なし・ビルド対象外なので、アプリが壊れても動く）。
+- **Worker が使えないとき**: 6 秒で判定し、同じ変換パイプラインをメインスレッドで実行する。結果は同じで、画面にその旨を表示する。
+- **描画の例外**: `ErrorBoundary` が診断パネルを出す。
+- **変換の失敗**: 直前の入力を保持し、`再試行` でやり直せる。
 
 ## データの境界
 

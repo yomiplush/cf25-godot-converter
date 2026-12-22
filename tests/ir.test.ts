@@ -83,6 +83,16 @@ describe('validation failures', () => {
     expect(codesOf(document)).toContain('E_IR_INVALID');
   });
 
+  it('rejects two frames with the same index, which would collide on disk', () => {
+    const document = withPatch((entry) => {
+      const frames = entry['frames'] as Record<string, unknown>[];
+      const frame = frames[0];
+      if (frame === undefined) return;
+      frames.push({ ...frame, id: 'frame:3', index: frame['index'] });
+    });
+    expect(codesOf(document)).toContain('E_DUPLICATE_ID');
+  });
+
   it('rejects two instances sharing a draw order inside one frame', () => {
     const document = withPatch((entry) => {
       const instances = entry['instances'] as Record<string, unknown>[];

@@ -53,6 +53,20 @@ export const EXTRA_TEXT = {
     en: 'Not verified in Godot',
   },
   demoBadge: { ja: '開発デモ', en: 'Developer demo' },
+  mainThread: {
+    ja: 'Worker を使えないため、メインスレッドで変換します（結果は同じです）',
+    en: 'The worker is unavailable, so conversion runs on the main thread (same output)',
+  },
+  retry: { ja: '再試行', en: 'Try again' },
+  fileTooLarge: {
+    ja: 'ファイルが上限 {limit} バイトを超えています（{size} バイト）。',
+    en: 'The file exceeds the {limit} byte limit ({size} bytes).',
+  },
+  emptyFile: { ja: 'ファイルが空です。', en: 'The file is empty.' },
+  runnerUnavailable: {
+    ja: '変換処理を開始できませんでした。ページを再読み込みしてください。',
+    en: 'Conversion could not start. Reload the page.',
+  },
 } as const;
 
 export type TextKey = keyof typeof EXTRA_TEXT;

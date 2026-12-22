@@ -14,6 +14,7 @@
 | Godot | 4.5.2.stable.official.6ce3de25a |
 | Godot 配布物 | `Godot_v4.5.2-stable_linux.x86_64.zip` / sha256 `87f6e6be292929e363d15ed9052f277b2ba4e95ed994e1e099048097be2dfd03` |
 | ブラウザ試験 | Playwright 1.66.1 / Chromium・Firefox（ヘッドレス） |
+| Pages ビルド | Node 24.23.0（`.nvmrc`）/ npm 10.9.9（Pages 既定） |
 
 Godot は開発機と CI の検査にだけ使い、変換時に呼ばない。
 
@@ -32,12 +33,12 @@ Godot は開発機と CI の検査にだけ使い、変換時に呼ばない。
 ```sh
 npm ci
 npm run typecheck   # 成功（アプリ・ツールの 2 プロジェクト）
-npm run test        # 92 tests passed
+npm run test        # 93 tests passed
 npm run build       # 成功。dist の最大ファイルは worker チャンク 208 KiB
-npx playwright test # 8 passed (Chromium 4 + Firefox 4)
+npx playwright test # 12 passed (Chromium 6 + Firefox 6)
 ```
 
-CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 92 tests / build / `check:dist` / ブラウザ試験 8 件 / Godot 受入試験。所要 1〜2 分。
+CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 tests / build / `check:dist` / ブラウザ試験 12 件 / Godot 受入試験。所要 1〜2 分。
 
 合格:
 
@@ -99,6 +100,35 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 - 実行ロジックの一致は一切判定していない。プレビューは静止画である。
 - 出力はメモリ上で組み立てる（上限 128 MiB）。`showSaveFilePicker` があれば完成済みバッファを書き込むが、**ストリーミング ZIP は未実装**（P6 の課題）。OPFS、Service Worker、ZIP 分割も未実装。
 - 大量の場面・巨大画像・ZIP64 の読み戻しは未試験。
+
+## 配信の不具合（2026-12-22）と修正
+
+症状: `https://cf25-godot-converter.pages.dev/` が真っ黒な画面になった。HTML は返るが、`<script type="module" src="/src/main.tsx">` という**開発時のままの HTML** が配信されていた。
+
+原因: Pages プロジェクトの `build_config` が空（ビルドコマンド・出力ディレクトリとも未設定）で、リポジトリ直下がそのまま配信されていた。アプリのバグではなく配信設定の欠落。`_headers` も適用されていなかった。
+
+修正:
+
+| 対象 | 変更 |
+|---|---|
+| Pages プロジェクト | `build_command: npm run build` / `destination_dir: dist` を API で設定し、デプロイを再実行 |
+| 独自ドメイン | `cf25-godot-converter.yomiplush.dev` は既に Pages に接続済みで、公開 DNS では解決していた。ブラウザ側の NXDOMAIN は端末の DNS キャッシュが原因（`resolvectl flush-caches` かブラウザ再起動で解消） |
+| 再発防止（ビルド） | `tools/check-dist.ts` が `dist/index.html` の `/src/` 参照、ビルド済み JS、`_headers` の CSP を検査し、壊れた成果物なら失敗する |
+| 再発防止（配信） | `tools/check-live.ts` が実際の URL を取得し、`/src/` 参照・CSP・バンドルと起動監視スクリプトの読み込みを検査する |
+| アプリ側 | `public/boot-guard.js`（依存なしの起動監視）が、アプリのバンドルが読めない・起動時に例外が出る・描画が終わらない場合に、黒画面ではなく診断パネルを出す |
+
+### 自己修復の追加
+
+| 状況 | 以前 | 現在 |
+|---|---|---|
+| Worker を作れない / Worker のチャンクが読めない / 応答がない | 「準備中」のまま、以後すべて操作不能 | 6 秒で判定し、同じパイプラインをメインスレッドで実行。画面にその旨を表示 |
+| 変換中に Worker が落ちた | 進捗が止まったまま | `E_WORKER_FAILED` として失敗を表示し、`再試行` を出す |
+| アプリの描画が例外で失敗した | 黒画面 | `ErrorBoundary` が診断パネルを表示 |
+| アプリのバンドル自体が読めない | 黒画面 | `public/boot-guard.js` が診断パネルと再読み込みボタンを表示 |
+| 変換に失敗した | やり直し不可 | 直前の入力を保持し `再試行` で同じジョブを再実行 |
+| 巨大なファイル / 空ファイル | 読んでから失敗 | 読む前に上限判定し、`E_LIMIT_EXCEEDED` / `E_INPUT_EMPTY` を表示 |
+
+追加の検査: `npm run check:live`（配信 URL）、`npm run check:dist`（成果物）、ブラウザ試験 12 件（うち自己修復 4 件）。
 
 ## 設計書からの意図的な差分
 
