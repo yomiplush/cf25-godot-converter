@@ -40,7 +40,16 @@ jobs:
       - name: Check the Pages 25 MiB per-file limit
         run: npm run check:dist
 
+      # Browser downloads are large and the runner fleet varies; cache them and
+      # fail fast instead of hanging on a slow mirror.
+      - name: Cache the Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install the browsers used by the browser test
+        timeout-minutes: 10
         run: npx playwright install --with-deps chromium firefox
 
       - name: Browser test (production bundle, zero network, CSP)
