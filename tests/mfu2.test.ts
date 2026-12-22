@@ -375,7 +375,7 @@ describe('mfu2ToConversion', () => {
     ]);
     expect(conversion?.ir.instances).toHaveLength(1);
     expect(conversion?.ir.instances[0]?.position).toEqual([12, 34]);
-    const warning = conversion?.issues.find((entry) => entry.code === 'W_PLACEHOLDER_OBJECTS');
+    const warning = conversion?.issues.find((entry) => entry.code === 'I_PLACEHOLDER_OBJECTS');
     expect(warning?.params).toEqual({ count: 1, instances: 1 });
     expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
   });
@@ -404,7 +404,7 @@ describe('mfu2ToConversion', () => {
       sourceType: 'type-32',
     });
     expect(conversion?.ir.instances).toHaveLength(1);
-    const warning = conversion?.issues.find((entry) => entry.code === 'W_PLACEHOLDER_OBJECTS');
+    const warning = conversion?.issues.find((entry) => entry.code === 'I_PLACEHOLDER_OBJECTS');
     expect(warning?.params).toEqual({ count: 1, instances: 1 });
   });
 
@@ -426,7 +426,7 @@ describe('mfu2ToConversion', () => {
     const conversion = mfu2ToConversion(bytes, project);
     const warning = conversion?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
     expect(warning?.params).toEqual({ count: 1, element: 'objects-with-unsupported-visual' });
-    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_PLACEHOLDER_OBJECTS');
+    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('I_PLACEHOLDER_OBJECTS');
     // The generic code must not reuse the events wording.
     expect(issueText(warning!, 'en')).not.toContain('game/custom/events/');
     expect(issueText(warning!, 'ja')).not.toContain('game/custom/events/');

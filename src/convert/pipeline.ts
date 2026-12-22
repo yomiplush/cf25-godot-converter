@@ -212,16 +212,9 @@ async function executeIr(
     detail: '構造と参照のみ検査済み。プレビューは静止画で、実行ロジックの一致は判定していません。',
   };
 
-  const issues: Issue[] = [...initialIssues, ...build.issues, issue('I_UNCHECKED_IN_GODOT')];
-  if (previewFrame.clippedInstances > 0) {
-    issues.push(
-      issue(
-        'W_APPROXIMATE',
-        { effect: `preview-clipped-instances:${previewFrame.clippedInstances}` },
-        { sourceId: ir.startFrame },
-      ),
-    );
-  }
+  // The verification state and the preview are reported separately; a still
+  // preview clipping instances outside the frame is not a conversion gap.
+  const issues: Issue[] = [...initialIssues, ...build.issues];
 
   report(options, 'report', 0, 1);
   const reportFiles = await buildReportFiles({

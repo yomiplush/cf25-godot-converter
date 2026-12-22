@@ -21,7 +21,7 @@ describe('convertIrDocument', () => {
       transparentPixels: 0,
     });
     expect(result.verification.godot).toBe('not-run');
-    expect(result.issues.map((entry) => entry.code)).toContain('I_UNCHECKED_IN_GODOT');
+    expect(result.issues.map((entry) => entry.code)).not.toContain('I_UNCHECKED_IN_GODOT');
     expect(result.files.some((file) => file.path === 'report/summary.md')).toBe(true);
     expect(result.files.some((file) => file.path === 'README-ja.md')).toBe(true);
   });

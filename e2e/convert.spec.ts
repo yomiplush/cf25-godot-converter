@@ -70,7 +70,6 @@ test('demo conversion: ready, preview, save, no network', async ({ page }) => {
 
   await expect(page.getByTestId('preview')).toBeVisible({ timeout: 30000 });
   await expect(page.getByTestId('counts')).toContainText('1 場面');
-  await expect(page.getByTestId('issues')).toContainText('I_UNCHECKED_IN_GODOT');
   await expect(page.getByText('Godot 動作未確認').first()).toBeVisible();
 
   const preview = await page.getByTestId('preview').evaluate((element) => {

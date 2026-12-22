@@ -158,7 +158,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   if (placeholderObjects > 0) {
     issues.push(
       issue(
-        'W_PLACEHOLDER_OBJECTS',
+        'I_PLACEHOLDER_OBJECTS',
         { count: placeholderObjects, instances: placeholderInstances },
         { sourceId: 'mfa:objects' },
       ),

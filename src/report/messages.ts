@@ -89,17 +89,17 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     ja: 'イベントは実行しません。{count} フレーム分の生データは game/custom/events/ に保存しました。',
     en: 'Events are not executed. Raw event data for {count} frames is preserved under game/custom/events/.',
   },
-  W_PLACEHOLDER_OBJECTS: {
-    ja: '画像を持たないオブジェクト定義 {count} 件（配置 {instances} 件）を、空の Node2D プレースホルダーとして出力しました。位置と描画順は保持しますが、見た目と動作はありません。',
-    en: 'Object definitions without images: {count} ({instances} placements) were emitted as empty Node2D placeholders. Positions and draw order are preserved; they have no appearance or behaviour.',
+  I_UNCHECKED_IN_GODOT: {
+    ja: 'Godot での実行はまだ確認していません（構造と参照のみ検査済み）。',
+    en: 'Not yet observed running in Godot; only structure and references were checked.',
+  },
+  I_PLACEHOLDER_OBJECTS: {
+    ja: '画像を持たないオブジェクト定義 {count} 件（配置 {instances} 件）は、見た目が無いオブジェクトなので、空の Node2D プレースホルダーとして出力しました。位置と描画順は保持します。',
+    en: 'Object definitions without images: {count} ({instances} placements) have no appearance and were emitted as empty Node2D placeholders. Positions and draw order are preserved.',
   },
   W_UNCLASSIFIED_BYTES: {
     ja: '未解釈のバイト列が {bytes} バイトあります（範囲 {offset}）。',
     en: '{bytes} bytes remain unclassified (starting at {offset}).',
-  },
-  I_UNCHECKED_IN_GODOT: {
-    ja: 'Godot での実行はまだ確認していません（構造と参照のみ検査済み）。',
-    en: 'Not yet observed running in Godot; only structure and references were checked.',
   },
 };
 
