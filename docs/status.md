@@ -131,6 +131,18 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 
 追加の検査: `npm run check:live`（配信 URL）、`npm run check:dist`（成果物）、ブラウザ試験 12 件（うち自己修復 4 件）。
 
+### 配信後の確認（2026-12-22）
+
+| 確認 | 結果 |
+|---|---|
+| `https://cf25-godot-converter.pages.dev/` | 200・CSP あり・ビルド済み JS・起動監視スクリプトあり・コンソールエラー 0 件 |
+| `https://cf25-godot-converter.yomiplush.dev/` | 200・TLS 正常・デモ変換と保存が成功（公開 DNS では解決済み。端末側のキャッシュだけが古い） |
+| `/nonexistent-path` | 404 と自前の案内ページを返す |
+| `/assets/*.js` | `Cache-Control: public, max-age=31536000, immutable` |
+| `/` | `Cache-Control: public, max-age=0, must-revalidate` |
+
+残っている警告: 独自ドメインでは Cloudflare のゾーン設定（Web Analytics の自動挿入）が `static.cloudflareinsights.com` のタグを HTML に足すため、CSP 違反のコンソール警告が 2 件出る。CSP が script を止めるので送信は行われない。消したい場合は Cloudflare の Web Analytics をゾーン単位で無効にする（他のホストにも影響するため、このリポジトリでは変更していない）。
+
 ## 設計書からの意図的な差分
 
 | 設計書 | 実装 | 理由 |
