@@ -66,7 +66,7 @@ export interface GeneratedCheckerSource {
   readonly colors: readonly [string, string];
 }
 
-export type DefinitionIR = ActiveDefinitionIR | TextDefinitionIR;
+export type DefinitionIR = ActiveDefinitionIR | TextDefinitionIR | EmptyDefinitionIR;
 
 export interface ActiveDefinitionIR {
   readonly id: string;
@@ -94,6 +94,20 @@ export interface TextDefinitionIR {
   readonly color: readonly [number, number, number];
   readonly boxSize: { readonly width: number; readonly height: number };
   readonly fontSize: number;
+}
+
+/**
+ * A Fusion object that draws nothing: an Active without any animation frame,
+ * an extension without images, or a backdrop without a picture. Keeping the
+ * definition as an empty Node2D preserves its placements and draw order without
+ * pretending there is artwork to show.
+ */
+export interface EmptyDefinitionIR {
+  readonly id: string;
+  readonly kind: 'empty';
+  readonly name: string;
+  /** Reader's type name for the original object, e.g. "active" or "type-32". */
+  readonly sourceType: string;
 }
 
 export interface FrameIR {

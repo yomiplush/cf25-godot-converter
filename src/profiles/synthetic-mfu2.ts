@@ -16,6 +16,9 @@ export interface SyntheticFrame {
   readonly background: readonly [number, number, number, number];
   readonly layers: readonly { readonly name: string; readonly flags: number; readonly scroll: readonly [number, number] }[];
   readonly objects?: readonly SyntheticObject[];
+  readonly instances?: readonly SyntheticInstance[];
+  /** Raw bytes of the frame's event area (version word plus tagged blocks). */
+  readonly eventsBytes?: Uint8Array;
 }
 
 export interface SyntheticAnimation {
@@ -23,7 +26,22 @@ export interface SyntheticAnimation {
   readonly directions: readonly { readonly images: readonly number[] }[];
 }
 
+export interface SyntheticInstance {
+  readonly handle?: number;
+  readonly objectHandle: number;
+  readonly x: number;
+  readonly y: number;
+  readonly layer?: number;
+  readonly flags?: number;
+}
+
 export type SyntheticObject =
+  | {
+      readonly kind: 'active';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly animations?: readonly SyntheticAnimation[];
+    }
   | {
       readonly kind: 'extension';
       readonly handle?: number;
@@ -246,28 +264,34 @@ function writeObjectHeader(writer: Writer, type: number, handle: number, name: s
   writer.u8(0); // end of object chunks
 }
 
+function writeAnimations(writer: Writer, animations: readonly SyntheticAnimation[], unicode: boolean): void {
+  writer.u8(animations.length > 0 ? 1 : 0);
+  if (animations.length === 0) return;
+  writer.u32(animations.length);
+  for (const animation of animations) {
+    writer.cstring(animation.name, unicode);
+    writer.u32(animation.directions.length);
+    for (const [directionIndex, direction] of animation.directions.entries()) {
+      writer.u32(directionIndex); // direction
+      writer.u32(0); // minimum speed
+      writer.u32(0); // maximum speed
+      writer.u32(0); // repeat
+      writer.u32(0); // repeat from
+      writer.u32(direction.images.length);
+      for (const image of direction.images) writer.u32(image);
+    }
+  }
+}
+
 function writeObject(writer: Writer, object: SyntheticObject, handle: number, unicode: boolean): void {
-  if (object.kind === 'extension') {
+  if (object.kind === 'active') {
+    writeObjectHeader(writer, 2, handle, object.name ?? 'Active', unicode);
+    writeObjectCommon(writer);
+    writeAnimations(writer, object.animations ?? [], unicode);
+  } else if (object.kind === 'extension') {
     writeObjectHeader(writer, 32, handle, object.name ?? 'Extension', unicode);
     writeObjectCommon(writer);
-    const animations = object.animations ?? [];
-    writer.u8(animations.length > 0 ? 1 : 0);
-    if (animations.length > 0) {
-      writer.u32(animations.length);
-      for (const animation of animations) {
-        writer.cstring(animation.name, unicode);
-        writer.u32(animation.directions.length);
-        for (const [directionIndex, direction] of animation.directions.entries()) {
-          writer.u32(directionIndex); // direction
-          writer.u32(0); // minimum speed
-          writer.u32(0); // maximum speed
-          writer.u32(0); // repeat
-          writer.u32(0); // repeat from
-          writer.u32(direction.images.length);
-          for (const image of direction.images) writer.u32(image);
-        }
-      }
-    }
+    writeAnimations(writer, object.animations ?? [], unicode);
     writer.i32(-1); // extension type: identity block follows
     writer.cstring(object.extensionName ?? 'Test', unicode);
     writer.cstring(object.fileName ?? 'Test.mfx', unicode);
@@ -348,8 +372,19 @@ function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, 
     writeObject(writer, object, object.handle ?? index + 1, unicode);
   }
   writer.u32(0); // object folders
-  writer.u32(0); // instances
-  // Events and frame chunks are not written; the offset table marks the end.
+  const instances = frame.instances ?? [];
+  writer.u32(instances.length);
+  for (const [index, instance] of instances.entries()) {
+    writer.i32(instance.x);
+    writer.i32(instance.y);
+    writer.u32(instance.layer ?? 0);
+    writer.i32(instance.handle ?? index + 1);
+    writer.u32(instance.flags ?? 0);
+    writer.u32(0); // parent type
+    writer.u32(instance.objectHandle);
+    writer.u32(0); // parent handle
+  }
+  if (frame.eventsBytes !== undefined) writer.push(frame.eventsBytes);
 }
 
 export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {

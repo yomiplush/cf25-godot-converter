@@ -37,6 +37,27 @@ describe('demo fixture', () => {
     const result = parseIrDocument(demoDocumentText());
     expect(result.ok).toBe(true);
   });
+
+  it('accepts an empty placeholder definition', () => {
+    const document = withPatch((entry) => {
+      const definitions = entry['definitions'] as Record<string, unknown>[];
+      definitions.push({
+        id: 'object:empty',
+        kind: 'empty',
+        name: 'Ini',
+        sourceType: 'type-32',
+      });
+    });
+    const result = validateIr(document);
+    expect(result.issues).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.ir?.definitions.find((definition) => definition.id === 'object:empty')).toEqual({
+      id: 'object:empty',
+      kind: 'empty',
+      name: 'Ini',
+      sourceType: 'type-32',
+    });
+  });
 });
 
 describe('validation failures', () => {
@@ -133,6 +154,14 @@ describe('validation failures', () => {
     const document = withPatch((entry) => {
       const definitions = entry['definitions'] as Record<string, unknown>[];
       if (definitions[0] !== undefined) definitions[0]['kind'] = 'text';
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+
+  it('requires the original type on an empty placeholder definition', () => {
+    const document = withPatch((entry) => {
+      const definitions = entry['definitions'] as Record<string, unknown>[];
+      definitions.push({ id: 'object:empty', kind: 'empty', name: 'Ini' });
     });
     expect(codesOf(document)).toContain('E_IR_INVALID');
   });

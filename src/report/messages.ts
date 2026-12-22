@@ -82,8 +82,16 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     en: '{sourceId} uses an approximation for {effect}. Check it in Godot.',
   },
   W_UNSUPPORTED_ELEMENT: {
-    ja: '{sourceId} の {element} は未対応です。データは game/custom/events/ にそのまま保存し、実行はしません。',
-    en: '{sourceId} element {element} is unsupported. Its bytes are kept under game/custom/events/ and are not executed.',
+    ja: '{sourceId} に未対応の要素（{element}）が {count} 件あり、変換しませんでした。',
+    en: '{sourceId} contains {count} unsupported element(s) ({element}); they were not converted.',
+  },
+  W_EVENTS_NOT_EXECUTED: {
+    ja: 'イベントは実行しません。{count} フレーム分の生データは game/custom/events/ に保存しました。',
+    en: 'Events are not executed. Raw event data for {count} frames is preserved under game/custom/events/.',
+  },
+  W_PLACEHOLDER_OBJECTS: {
+    ja: '画像を持たないオブジェクト定義 {count} 件（配置 {instances} 件）を、空の Node2D プレースホルダーとして出力しました。位置と描画順は保持しますが、見た目と動作はありません。',
+    en: 'Object definitions without images: {count} ({instances} placements) were emitted as empty Node2D placeholders. Positions and draw order are preserved; they have no appearance or behaviour.',
   },
   W_UNCLASSIFIED_BYTES: {
     ja: '未解釈のバイト列が {bytes} バイトあります（範囲 {offset}）。',

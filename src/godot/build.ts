@@ -182,6 +182,30 @@ export function buildGodotProject(
       void used;
       continue;
     }
+    if (definition.kind === 'empty') {
+      // A non-visual object still owns placements. An empty Node2D keeps the
+      // instance at the right position and in the right draw order without
+      // inventing a texture or a label.
+      const scenePath = `res://objects/${definitionFileName(index)}`;
+      const rootName = definitionNodeName(index);
+      definitionSceneById.set(definition.id, scenePath);
+      const emptyScene = serializeScene({
+        extResources: [],
+        nodes: [{ name: rootName, type: 'Node2D' }],
+      });
+      files.push({
+        path: `game/objects/${definitionFileName(index)}`,
+        bytes: encodeText(emptyScene),
+        mediaType: 'text/plain',
+        sourceIds: [definition.id],
+        state: 'approximate',
+      });
+      expectations.push({
+        scenePath,
+        nodes: [{ path: rootName, type: 'Node2D', siblingIndex: 0 }],
+      });
+      continue;
+    }
     const assetIndex = assetOrder.get(definition.assetId);
     if (assetIndex === undefined) {
       throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
@@ -424,6 +448,7 @@ function buildFrameScene(
         });
         continue;
       }
+      if (definition.kind === 'empty') continue;
 
       const origin = instance.originOverride ?? definition.origin;
       if (instance.originOverride !== undefined) {

@@ -30,7 +30,26 @@ async function expectedZipSha256(): Promise<string> {
 
 /** A synthetic MFU2 container; not a real Fusion file (see docs/formats/mfu2.md). */
 function mfaStub(): Buffer {
-  return Buffer.from(buildSyntheticMfu2({ name: 'E2E プロジェクト' }));
+  return Buffer.from(
+    buildSyntheticMfu2({
+      name: 'E2E プロジェクト',
+      frames: [
+        {
+          name: 'ステージ 1',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255] as const,
+          layers: [
+            { name: '背景と個体', flags: 0x01, scroll: [1, 1] as const },
+            { name: 'UI', flags: 0x01, scroll: [0, 0] as const },
+          ],
+          // Raw event area: enough for the reader to preserve it and warn that
+          // it is not executed.
+          eventsBytes: new Uint8Array([0, 0, 0, 0]),
+        },
+      ],
+    }),
+  );
 }
 
 test('demo conversion: ready, preview, save, no network', async ({ page }) => {
@@ -114,7 +133,7 @@ test('an MFU2 project is read, inventoried and converted partially', async ({ pa
   await expect(page.getByTestId('profile')).toContainText('editor=3.296');
   await expect(page.getByTestId('partial')).toBeVisible();
   await expect(page.getByTestId('save')).toBeVisible();
-  await expect(page.getByTestId('issues')).toContainText('W_UNSUPPORTED_ELEMENT');
+  await expect(page.getByTestId('issues')).toContainText('W_EVENTS_NOT_EXECUTED');
 });
 
 test('retrying a failed MFA job reuses the original bytes', async ({ page }) => {

@@ -135,6 +135,47 @@ describe('buildGodotProject', () => {
     expect(labelScenes).toEqual(['res://frames/f_0002.tscn', 'res://objects/o_0002.tscn']);
   });
 
+  it('emits an empty Node2D scene for a non-visual placeholder definition', () => {
+    const ir = demoIr();
+    const patched = {
+      ...ir,
+      definitions: [
+        ...ir.definitions,
+        {
+          id: 'object:empty',
+          kind: 'empty' as const,
+          name: 'Ini',
+          sourceType: 'type-32',
+        },
+      ],
+      instances: [
+        ...ir.instances,
+        {
+          id: 'frame:2/instance:20',
+          definitionId: 'object:empty',
+          frameId: 'frame:2',
+          layerId: 'frame:2/layer:1',
+          position: [10, 20] as const,
+          drawOrder: 10,
+        },
+      ],
+    };
+    const build = buildGodotProject(patched);
+    const scene = text(build.files, 'game/objects/o_0002.tscn');
+    expect(scene).toContain('type="Node2D"');
+    expect(scene).not.toContain('Sprite2D');
+    expect(scene).not.toContain('Label');
+    expect(build.files.find((file) => file.path === 'game/objects/o_0002.tscn')?.state).toBe('approximate');
+
+    const expectedNodes = build.expectations.flatMap((expectation) => expectation.nodes);
+    expect(
+      expectedNodes.find((node) => node.path === 'Frame_0002/Layer_0001/Instance_0003')?.position,
+    ).toEqual([10, 20]);
+    expect(
+      expectedNodes.some((node) => node.path === 'Frame_0002/Layer_0001/Instance_0003/Sprite'),
+    ).toBe(false);
+  });
+
   it('reuses the supplied image data instead of regenerating it', () => {
     const ir = demoIr();
     const asset = ir.assets[0]!;

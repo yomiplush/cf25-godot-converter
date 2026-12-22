@@ -7,6 +7,7 @@ import { convertMfu2Document } from '../src/convert/pipeline.ts';
 import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
+import { issueText } from '../src/report/messages.ts';
 
 describe('container identification', () => {
   it('recognises the documented MFU2 magic', () => {
@@ -188,6 +189,41 @@ describe('readMfu2', () => {
     expect(objects?.[0]?.directionCount).toBe(1);
   });
 
+  it('finds artwork in later animations when animation 0 has no frames', () => {
+    const frames = [
+      {
+        name: 'objects',
+        width: 320,
+        height: 240,
+        background: [0, 0, 0, 255] as const,
+        layers: [],
+        objects: [
+          {
+            kind: 'active' as const,
+            handle: 10,
+            name: 'Muzzle',
+            animations: [
+              { name: '', directions: [{ images: [] }] },
+              { name: 'shoot', directions: [{ images: [1] }] },
+            ],
+          },
+        ],
+      },
+    ];
+    const bytes = buildSyntheticMfu2({ frames });
+    const read = readMfu2(bytes);
+    const object = read.project?.frames[0]?.objects[0];
+    expect(object?.imageHandles).toEqual([1]);
+    expect(object?.animationNames).toEqual(['', 'shoot']);
+    expect(object?.directionCount).toBe(2);
+    const project = read.project;
+    if (project === null) throw new Error('project missing');
+    expect(mfu2ToConversion(bytes, project)?.ir.definitions[0]).toMatchObject({
+      kind: 'active',
+      assetId: 'image:1',
+    });
+  });
+
   it('converts a build-284 project with extension records', async () => {
     const outcome = await convertMfu2Document(
       buildSyntheticMfu2({
@@ -220,14 +256,32 @@ describe('readMfu2', () => {
     ]);
   });
 
-  it('marks objects as unsupported rather than guessing the chunk layout', () => {
-    const bytes = buildSyntheticMfu2();
-    const project = readMfu2(bytes).project;
-    const warning = project?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
-    expect(warning?.params?.['element']).toBe('events-preserved-not-executed');
+  it('reports events with a dedicated warning only when a frame has event data', () => {
+    const empty = readMfu2(buildSyntheticMfu2());
+    expect(empty.issues.map((entry) => entry.code)).not.toContain('W_EVENTS_NOT_EXECUTED');
+    expect(empty.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
     // This synthetic file ends exactly where the documented frame prefix ends,
     // so there is nothing left over to report.
-    expect(project?.unparsed).toBeNull();
+    expect(empty.project?.unparsed).toBeNull();
+
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'events',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [],
+          eventsBytes: new Uint8Array([0, 0, 0, 0]),
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const warning = project?.issues.find((entry) => entry.code === 'W_EVENTS_NOT_EXECUTED');
+    expect(warning?.params?.['count']).toBe(1);
+    expect(project?.issues.map((entry) => entry.code)).toEqual(['W_EVENTS_NOT_EXECUTED']);
+    expect(issueText(warning!, 'en')).toContain('game/custom/events/');
+    expect(issueText(warning!, 'en')).toContain('not executed');
   });
 
   it('reports leftover bytes when the file continues past the documented part', () => {
@@ -297,6 +351,85 @@ describe('mfu2ToConversion', () => {
     // Objects are not reachable yet, and the IR says so by being empty.
     expect(ir?.definitions).toEqual([]);
     expect(ir?.instances).toEqual([]);
+  });
+
+  it('turns an active with no animation frames into a placeholder and keeps its placement', () => {
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] as const }],
+          objects: [{ kind: 'active' as const, handle: 1, name: 'LogicActive' }],
+          instances: [{ objectHandle: 1, x: 12, y: 34 }],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    expect(conversion?.ir.definitions).toEqual([
+      { id: 'frame:1/object:1', kind: 'empty', name: 'LogicActive', sourceType: 'active' },
+    ]);
+    expect(conversion?.ir.instances).toHaveLength(1);
+    expect(conversion?.ir.instances[0]?.position).toEqual([12, 34]);
+    const warning = conversion?.issues.find((entry) => entry.code === 'W_PLACEHOLDER_OBJECTS');
+    expect(warning?.params).toEqual({ count: 1, instances: 1 });
+    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
+  });
+
+  it('turns an extension without images into a placeholder', () => {
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] as const }],
+          objects: [{ kind: 'extension' as const, handle: 1, name: 'Ini' }],
+          instances: [{ objectHandle: 1, x: 5, y: 6 }],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    expect(conversion?.ir.definitions[0]).toMatchObject({
+      id: 'frame:1/object:1',
+      kind: 'empty',
+      name: 'Ini',
+      sourceType: 'type-32',
+    });
+    expect(conversion?.ir.instances).toHaveLength(1);
+    const warning = conversion?.issues.find((entry) => entry.code === 'W_PLACEHOLDER_OBJECTS');
+    expect(warning?.params).toEqual({ count: 1, instances: 1 });
+  });
+
+  it('keeps the generic unsupported warning for an object whose visual is not converted yet', () => {
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [],
+          objects: [{ kind: 'score' as const, handle: 1, name: 'Score' }],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    const warning = conversion?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
+    expect(warning?.params).toEqual({ count: 1, element: 'objects-with-unsupported-visual' });
+    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_PLACEHOLDER_OBJECTS');
+    // The generic code must not reuse the events wording.
+    expect(issueText(warning!, 'en')).not.toContain('game/custom/events/');
+    expect(issueText(warning!, 'ja')).not.toContain('game/custom/events/');
   });
 });
 

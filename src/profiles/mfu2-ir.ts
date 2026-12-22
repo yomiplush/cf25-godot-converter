@@ -5,8 +5,11 @@
  * decoded from the image bank and handed to the pipeline out of band, so the IR
  * still carries no pixel data.
  *
- * Everything that cannot be represented is reported: objects without artwork
- * (text, counters), instances of those objects, and events (not parsed yet).
+ * Objects without images become text labels (strings, counters, lives) or
+ * empty Node2D placeholders (Actives whose animations contain no frames,
+ * extensions without images, backdrops without a picture). Anything whose
+ * visual is still unknown stays unsupported and is reported; placeholders are
+ * reported once as a single summary issue.
  */
 
 import { issue, type Issue } from '../core/diagnostics.ts';
@@ -59,6 +62,8 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const frames: FrameIR[] = [];
   let skippedInstances = 0;
   let skippedObjects = 0;
+  let placeholderObjects = 0;
+  let placeholderInstances = 0;
   const preserved: PreservedBlock[] = [];
 
   for (const [frameIndex, frame] of project.frames.entries()) {
@@ -82,6 +87,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         continue;
       }
       definitions.push(definition);
+      if (definition.kind === 'empty') placeholderObjects += 1;
       definitionByObject.set(object.handle, definition);
     }
 
@@ -102,6 +108,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         position: [instance.x, instance.y],
         drawOrder,
       });
+      if (definition.kind === 'empty') placeholderInstances += 1;
       drawOrder += 1;
     }
 
@@ -132,12 +139,29 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
 
   if (skippedObjects > 0) {
     issues.push(
-      issue('W_UNSUPPORTED_ELEMENT', { count: skippedObjects, element: 'objects-without-artwork' }, { sourceId: 'mfa:objects' }),
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        { count: skippedObjects, element: 'objects-with-unsupported-visual' },
+        { sourceId: 'mfa:objects' },
+      ),
     );
   }
   if (skippedInstances > 0) {
     issues.push(
-      issue('W_UNSUPPORTED_ELEMENT', { count: skippedInstances, element: 'instances-without-artwork' }, { sourceId: 'mfa:instances' }),
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        { count: skippedInstances, element: 'instances-of-unsupported-objects' },
+        { sourceId: 'mfa:instances' },
+      ),
+    );
+  }
+  if (placeholderObjects > 0) {
+    issues.push(
+      issue(
+        'W_PLACEHOLDER_OBJECTS',
+        { count: placeholderObjects, instances: placeholderInstances },
+        { sourceId: 'mfa:objects' },
+      ),
     );
   }
   const ir: ProjectIR = {
@@ -200,7 +224,23 @@ function buildDefinition(
     // text; Fusion's renderer is replaced by a Label (an approximation).
     const labelText =
       object.text ?? (object.initialValue !== undefined ? String(object.initialValue) : undefined);
-    if (labelText === undefined) return null;
+    if (labelText === undefined) {
+      // Actives with no animation frame, backdrops without a picture and
+      // extensions without images genuinely draw nothing. Keep their
+      // existence so placements and draw order survive, but do not invent
+      // artwork. Types whose visual we merely cannot convert yet (score,
+      // formatted text, sub-application, quick backdrop) still return null and
+      // keep the unsupported warning.
+      if (object.type === 1 || object.type === 2 || object.type >= 32) {
+        return {
+          id: `${frameId}/object:${object.handle}`,
+          kind: 'empty',
+          name: object.name,
+          sourceType: object.typeName,
+        };
+      }
+      return null;
+    }
     const box = object.textSize ?? [160, 24];
     const definition: TextDefinitionIR = {
       id: `${frameId}/object:${object.handle}`,

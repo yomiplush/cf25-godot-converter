@@ -233,15 +233,20 @@ export function validateIr(document: unknown): IrValidation {
     }
     const definitionId = readString(entry['id'], collector, `${path}.id`, 128);
     if (entry['kind'] === 'text') {
-      const definitionId = readString(entry['id'], collector, `${path}.id`, 128);
       readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
       readString(entry['text'], collector, `${path}.text`, limitValue('maxStringBytes'));
       readInt(entry['fontSize'], collector, `${path}.fontSize`, 1, 512);
       if (definitionId !== null) definitionIds.push(definitionId);
       continue;
     }
+    if (entry['kind'] === 'empty') {
+      readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
+      readString(entry['sourceType'], collector, `${path}.sourceType`, limitValue('maxPathBytes'));
+      if (definitionId !== null) definitionIds.push(definitionId);
+      continue;
+    }
     if (entry['kind'] !== 'active') {
-      collector.fail('E_IR_INVALID', { path: `${path}.kind`, expected: 'active' }, `ir:${path}`);
+      collector.fail('E_IR_INVALID', { path: `${path}.kind`, expected: 'active, text or empty' }, `ir:${path}`);
       continue;
     }
     readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
@@ -400,6 +405,14 @@ export function validateIr(document: unknown): IrValidation {
             height: Number(box?.['height'] ?? 24),
           },
           fontSize: Number(record['fontSize']),
+        };
+      }
+      if (record['kind'] === 'empty') {
+        return {
+          id: String(record['id']),
+          kind: 'empty' as const,
+          name: String(record['name']),
+          sourceType: String(record['sourceType']),
         };
       }
       return {

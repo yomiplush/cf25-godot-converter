@@ -87,7 +87,12 @@ export interface ObjectRecord {
   readonly newObjectFlags: number;
   readonly hotspot: readonly [number, number];
   readonly actionPoint: readonly [number, number];
-  /** Image handles from the first animation direction. */
+  /**
+   * Image handles from the first animation direction that contains a frame.
+   * Fusion projects commonly leave animation 0 / direction 0 empty and put
+   * the artwork in a later animation (for example a "shoot" animation), so
+   * taking only the first direction would drop perfectly visual objects.
+   */
   readonly imageHandles: readonly number[];
   readonly animationNames: readonly string[];
   readonly directionCount: number;
@@ -473,7 +478,7 @@ function readAnimations(cursor: Cursor): AnimationsResult {
   if (animationCount > limitValue('maxCollectionCount')) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: animationCount });
   }
-  const imageHandles: number[] = [];
+  let imageHandles: number[] = [];
   const animationNames: string[] = [];
   let directionCount = 0;
   for (let animationIndex = 0; animationIndex < animationCount; animationIndex += 1) {
@@ -494,9 +499,15 @@ function readAnimations(cursor: Cursor): AnimationsResult {
       if (frames > 4096) {
         throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'animation frames' });
       }
+      const directionHandles: number[] = [];
       for (let frameIndex = 0; frameIndex < frames; frameIndex += 1) {
-        const handle = cursor.u32();
-        if (animationIndex === 0 && directionIndex === 0) imageHandles.push(handle);
+        directionHandles.push(cursor.u32());
+      }
+      // Keep the first drawable direction as the static preview. An active
+      // object whose animation 0 is empty still has artwork in a later
+      // animation; that artwork is what Fusion can draw.
+      if (imageHandles.length === 0 && directionHandles.length > 0) {
+        imageHandles = directionHandles;
       }
     }
   }
@@ -1150,7 +1161,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       if (cursor.position > limit) {
         throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame overlap' });
       }
-      // Events are not parsed yet; the offset table says where the frame ends.
+      // The offset table says where the frame ends, including its event area.
       cursor.seek(limit);
       frames.push({
         ...frame,
@@ -1163,13 +1174,10 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     stage = 'complete';
 
     const eventsOffset = frames[0]?.eventsOffset ?? cursor.position;
-    issues.push(
-      issue(
-        'W_UNSUPPORTED_ELEMENT',
-        { count: frameCount, at: eventsOffset, element: 'events-preserved-not-executed' },
-        { sourceId: 'mfa:events' },
-      ),
-    );
+    const eventFrameCount = frames.filter((frame) => frame.eventsRange.length > 0).length;
+    if (eventFrameCount > 0) {
+      issues.push(issue('W_EVENTS_NOT_EXECUTED', { count: eventFrameCount }, { sourceId: 'mfa:events' }));
+    }
 
     project = {
       header: partial.header as Mfu2Header,

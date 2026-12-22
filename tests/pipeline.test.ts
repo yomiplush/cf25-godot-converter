@@ -105,12 +105,30 @@ describe('convertIrDocument', () => {
 
 describe('convertMfu2Document', () => {
   it('converts the documented part of an MFU2 file and says it is partial', async () => {
-    const outcome = await convertMfu2Document(buildSyntheticMfu2(), { demo: false });
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'イベント付き',
+            width: 320,
+            height: 240,
+            background: [24, 28, 36, 255] as const,
+            layers: [
+              { name: '背景と個体', flags: 0x01, scroll: [1, 1] as const },
+              { name: 'UI', flags: 0x01, scroll: [0, 0] as const },
+            ],
+            eventsBytes: new Uint8Array([0, 0, 0, 0]),
+          },
+        ],
+      }),
+      { demo: false },
+    );
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.partial).toBe(true);
     expect(outcome.counts.frames).toBe(1);
-    expect(outcome.issues.map((entry) => entry.code)).toContain('W_UNSUPPORTED_ELEMENT');
+    expect(outcome.issues.map((entry) => entry.code)).toContain('W_EVENTS_NOT_EXECUTED');
+    expect(outcome.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
     const frame = outcome.files.find((file) => file.path === 'game/frames/f_0001.tscn');
     expect(frame).toBeDefined();
     const text = new TextDecoder().decode(frame?.bytes ?? new Uint8Array());
