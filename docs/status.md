@@ -1,8 +1,8 @@
 # 作業状況
 
-最終更新: 2026-12-22 / 対象段階: P0・P1
+最終更新: 2026-12-22 / 対象段階: P0・P1・P2
 
-設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。**実 MFA の本文解析は未実装**であり、実 MFA は形式判定のあとで意図的に停止する。
+設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。実 MFA の本文解析は P2 節に記録している。
 
 ## 実行環境（この記録を取った環境）
 
@@ -65,6 +65,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 
 - 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
 - 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/クイック背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。
+- 追加した読み取り: editor build 284 の `veterok.mfa` で、CExtension の Unicode フラグが **4 バイト**（1 バイトではない）こと、frame の password 直後が build 291 以下では空の Unicode CString `0x80000000`、build 292 以上では 12 バイトの `Ibs\0` ペイロードであることを確認した。COIExtension の `hasAnimations` + CAnimations、スコア（型 5）・フォーマット済みテキスト（型 8）・サブアプリ（型 9）のローダも追加し、旧 `MMF2` ヘッダー（LCID は `mfaBuild >= 5` のみ、CExtension にフラグなし）も読む。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似。位置と大きさは合わせるが、フォントは Godot 既定）。
 - イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件、ALWAYS→CDISPLAY が 1 件、アクティブのオブジェクト固有条件 2:−17 → アクション 2:2 が 2 件。オブジェクト固有の ID は公開仕様に表がなく、実行系には対応表の追加が必要。`.001` も同じ 7 件だった）。パラメータは `code` ごとの包みから CExpression を復号し、LONG リテラル値を取り出す。
 未復号は文字列・倍精度・`REMARK`(code 37)・`CDISPLAY`(code 16)。**イベントの実行は未実装**。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。
@@ -76,18 +77,26 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 node tools/test-fixtures.ts --real="/path/to/Platformer Engine.mfa"
 # demo-ir:        PASS scenes=3  textures=1  nodes=22
 # synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
-# real-mfa:       PASS scenes=13 textures=11 nodes=528  zipBytes=212322
+# real-mfa:       PASS scenes=14 textures=11 nodes=534  zipBytes=214312
+
+node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
+# demo-ir:        PASS scenes=3  textures=1  nodes=22
+# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
+# real-mfa:       PASS scenes=73 textures=55 nodes=1005 zipBytes=156143
 ```
 
 | 実ファイル（非同梱） | 確認結果 |
 |---|---|
 | `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り |
 | `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致 |
+| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張を `complete` まで読み切り。Godot 受入で 73 シーン・55 テクスチャ・1005 ノードが期待値と一致（ZIP 156,143 バイト） |
 
 未検証・制約:
 
 - イベント、インスタンス単位の原点・サイズ変更、フォント（現在は Godot 既定で近似）。
-- 2.5+ のビルド差（手元では v6 / v7 のみ）。
+- 2.5+ のビルド差は一部のみ確認。build 281〜296 のうち 282 / 285 / 287 / 289 / 290 は実サンプルなし。Version 6 と 7 を分けるレイアウトは未発見。旧 `MMF2` の `mfaBuild >= 5` は未確認。
+- Q&A（型 4）は未対応。スコア（5）・フォーマット済みテキスト（8）・サブアプリ（9）は読むが Godot のシーンには出さない。
+- 読めるフレーム寸法は Int32 の範囲に広げたが、変換 IR の検査は frameSize 8192 までのまま。
 - 大きい作品（数百フレーム）の性能は未測定。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）

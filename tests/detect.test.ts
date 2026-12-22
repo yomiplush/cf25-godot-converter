@@ -18,14 +18,11 @@ describe('classifyPrefix', () => {
 });
 
 describe('inspectPrefix', () => {
-  it('names the legacy MMF2 magic so the message can explain it', () => {
-    expect(inspectPrefix(new TextEncoder().encode('MMF2xxxx'))).toEqual({
-      kind: 'unknown',
-      legacyMagic: 'MMF2',
-    });
+  it('accepts the legacy MMF2 magic as an MFA container', () => {
+    expect(inspectPrefix(new TextEncoder().encode('MMF2xxxx'))).toEqual({ kind: 'mfa' });
   });
 
-  it('does not report a magic for arbitrary bytes', () => {
+  it('reports no magic for arbitrary bytes', () => {
     expect(inspectPrefix(new TextEncoder().encode('nope'))).toEqual({ kind: 'unknown' });
   });
 });

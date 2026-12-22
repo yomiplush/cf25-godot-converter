@@ -3,6 +3,7 @@ import { readMfu2 } from '../src/profiles/mfu2.ts';
 import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import { convertMfu2Document } from '../src/convert/pipeline.ts';
 import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
@@ -12,10 +13,9 @@ describe('container identification', () => {
     expect(inspectPrefix(buildSyntheticMfu2()).kind).toBe('mfa');
   });
 
-  it('does not accept the old MMF2 magic the reference parser assumed', () => {
+  it('accepts the legacy MMF2 magic as a supported container', () => {
     const info = inspectPrefix(new TextEncoder().encode('MMF2....'));
-    expect(info.kind).toBe('unknown');
-    expect(info.legacyMagic).toBe('MMF2');
+    expect(info.kind).toBe('mfa');
   });
 
   it('ignores a JSON document', () => {
@@ -39,6 +39,36 @@ describe('readMfu2', () => {
   it('reads ASCII strings when the unicode flag is clear', () => {
     const read = readMfu2(buildSyntheticMfu2({ name: 'ascii name', unicodeStrings: false }));
     expect(read.project?.header.name).toBe('ascii name');
+  });
+
+  it('reads legacy MMF2 headers without an LCID or extension Unicode flag', () => {
+    const read = readMfu2(
+      buildSyntheticMfu2({
+        format: 'MMF2',
+        unicodeStrings: false,
+        name: 'legacy',
+        editorVersion: 2,
+        editorBuild: 257,
+        extensions: [{ fileName: 'Legacy.mfx', name: 'Legacy' }],
+      }),
+    );
+    const project = read.project;
+    expect(project?.stage).toBe('complete');
+    expect(project?.header.version).toBe(4);
+    expect(project?.header.subVersion).toBe(0);
+    expect(project?.header.editorVersion).toBe(2);
+    expect(project?.header.editorBuild).toBe(257);
+    expect(project?.header.language).toBe(0);
+    expect(project?.extensions).toEqual([{ name: 'Legacy', fileName: 'Legacy.mfx', subType: '' }]);
+    expect(project?.frames).toHaveLength(1);
+  });
+
+  it('reads the legacy LCID only from mfaBuild 5 onward', () => {
+    const four = readMfu2(buildSyntheticMfu2({ format: 'MMF2', mfaBuild: 4, editorBuild: 257 }));
+    const five = readMfu2(buildSyntheticMfu2({ format: 'MMF2', mfaBuild: 5, editorBuild: 257 }));
+    expect(four.project?.header.language).toBe(0);
+    expect(five.project?.header.language).toBe(1041);
+    expect(five.project?.stage).toBe('complete');
   });
 
   it('reads images with their documented geometry', () => {
@@ -74,6 +104,105 @@ describe('readMfu2', () => {
     expect(frame?.background).toEqual([24, 28, 36, 255]);
     expect(frame?.layers.map((layer) => layer.name)).toEqual(['背景と個体', 'UI']);
     expect(frame?.layers[1]?.scroll).toEqual([0, 0]);
+  });
+
+  it('reads extension records with the 4-byte Unicode flag (build 284 layout)', () => {
+    const read = readMfu2(
+      buildSyntheticMfu2({
+        editorBuild: 284,
+        extensions: [
+          { fileName: 'kcini.mfx', name: 'Ini', unicode: true },
+          { fileName: 'bigbox.mfx', name: 'The Big Box', unicode: false },
+        ],
+      }),
+    );
+    expect(read.project?.stage).toBe('complete');
+    expect(read.project?.extensions).toEqual([
+      { name: 'Ini', fileName: 'kcini.mfx', subType: '' },
+      { name: 'The Big Box', fileName: 'bigbox.mfx', subType: '' },
+    ]);
+    expect(read.project?.frames).toHaveLength(1);
+  });
+
+  it('reads the pre-292 empty Unicode field and the 292 Ibs payload', () => {
+    for (const editorBuild of [284, 291, 292, 296]) {
+      const read = readMfu2(buildSyntheticMfu2({ editorBuild }));
+      expect(read.project?.stage).toBe('complete');
+      expect(read.project?.frames[0]?.width).toBe(320);
+    }
+  });
+
+  it('reads frame dimensions above 16,384 instead of rejecting them', () => {
+    const read = readMfu2(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'large',
+            width: 62400,
+            height: 3700,
+            background: [0, 0, 0, 255],
+            layers: [],
+          },
+        ],
+      }),
+    );
+    expect(read.project?.stage).toBe('complete');
+    expect(read.project?.frames[0]?.width).toBe(62400);
+    expect(read.project?.frames[0]?.height).toBe(3700);
+  });
+
+  it('reads extension animations before the extension identity and the score, RTF and sub-app loaders', () => {
+    const frames = [
+      {
+        name: 'objects',
+        width: 320,
+        height: 240,
+        background: [0, 0, 0, 255] as const,
+        layers: [],
+        objects: [
+          {
+            kind: 'extension' as const,
+            handle: 10,
+            name: 'Ext',
+            animations: [{ name: 'walk', directions: [{ images: [1] }] }],
+            extensionName: 'Test',
+            fileName: 'Test.mfx',
+          },
+          { kind: 'score' as const, handle: 11, name: 'Score' },
+          { kind: 'formatted-text' as const, handle: 12, name: 'RTF', text: '{\\rtf1 hello}' },
+          {
+            kind: 'sub-application' as const,
+            handle: 13,
+            name: 'Sub',
+            flags: 0x4000,
+            frameHandle: 2,
+          },
+        ],
+      },
+    ];
+    const read = readMfu2(buildSyntheticMfu2({ frames }));
+    const objects = read.project?.frames[0]?.objects;
+    expect(objects?.map((object) => object.type)).toEqual([32, 5, 8, 9]);
+    expect(objects?.[0]?.imageHandles).toEqual([1]);
+    expect(objects?.[0]?.animationNames).toEqual(['walk']);
+    expect(objects?.[0]?.directionCount).toBe(1);
+  });
+
+  it('converts a build-284 project with extension records', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        editorBuild: 284,
+        extensions: [
+          { fileName: 'kcini.mfx', name: 'Ini', unicode: true },
+          { fileName: 'bigbox.mfx', name: 'The Big Box', unicode: false },
+        ],
+      }),
+      { demo: false },
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.counts.frames).toBe(1);
+    expect(outcome.issues.some((entry) => entry.code === 'E_LIMIT_EXCEEDED')).toBe(false);
   });
 
   it('reads global values', () => {

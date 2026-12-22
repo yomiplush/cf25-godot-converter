@@ -60,5 +60,5 @@ for (const entry of read.issues) {
   console.log(`  ${entry.code}: ${issueText(entry, 'ja')}`);
 }
 if (project !== null) {
-  console.log('\nnote: objects, instances and events are behind CChunk, which the reference does not document yet');
+  console.log('\nnote: event programs are read but not executed; their raw bytes are preserved for game/custom/events/');
 }

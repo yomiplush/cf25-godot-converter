@@ -8,8 +8,6 @@ const LEGACY_MMF2 = 'MMF2';
 
 export interface PrefixInfo {
   readonly kind: InputKind;
-  /** Present when the file uses the older magic the GPL reference parser assumed. */
-  readonly legacyMagic?: string;
 }
 
 export function classifyPrefix(prefix: Uint8Array): InputKind {
@@ -20,8 +18,7 @@ export function classifyPrefix(prefix: Uint8Array): InputKind {
 export function inspectPrefix(prefix: Uint8Array): PrefixInfo {
   if (prefix.length >= 4) {
     const magic = String.fromCharCode(prefix[0] ?? 0, prefix[1] ?? 0, prefix[2] ?? 0, prefix[3] ?? 0);
-    if (magic === MFU2) return { kind: 'mfa' };
-    if (magic === LEGACY_MMF2) return { kind: 'unknown', legacyMagic: magic };
+    if (magic === MFU2 || magic === LEGACY_MMF2) return { kind: 'mfa' };
   }
   const firstNonSpace = findFirstNonWhitespace(prefix);
   if (firstNonSpace >= 0 && prefix[firstNonSpace] === 0x7b /* { */) return { kind: 'demo-json' };
@@ -45,9 +42,6 @@ function findFirstNonWhitespace(bytes: Uint8Array): number {
 export function assertSupportedContainer(prefix: Uint8Array): void {
   const info = inspectPrefix(prefix);
   if (info.kind === 'mfa') return;
-  if (info.legacyMagic === LEGACY_MMF2) {
-    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'legacy-mmf2' });
-  }
   throw new DiagnosticError('E_PROFILE_UNKNOWN', {
     reason: info.kind === 'demo-json' ? 'json' : 'magic',
   });
@@ -57,6 +51,6 @@ export function containerIssue(prefix: Uint8Array): Issue | null {
   const info = inspectPrefix(prefix);
   if (info.kind === 'mfa') return null;
   return issue('E_PROFILE_UNKNOWN', {
-    reason: info.legacyMagic === LEGACY_MMF2 ? 'legacy-mmf2' : info.kind === 'demo-json' ? 'json' : 'magic',
+    reason: info.kind === 'demo-json' ? 'json' : 'magic',
   });
 }

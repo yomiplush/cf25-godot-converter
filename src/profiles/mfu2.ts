@@ -9,11 +9,11 @@
  *   parse only what is documented, verify what was parsed, and stop at the first
  *   structure the document does not describe.
  *
- * The stop point is a real structure: `CChunk` (object chunks, frame chunks and
- * project chunks) has no published layout, and it sits before every object
- * loader, so object definitions, instances and events are not reachable yet. The
- * reader records the exact offset and the remaining byte count instead of
- * guessing, so the next person knows where to continue.
+ * The reader covers the header, banks, project settings, globals, extensions,
+ * qualifiers, frame tables, frames, object definitions, placements and the
+ * event container. Event programs are located and their raw bytes preserved,
+ * but they are not executed. When a structure cannot be read the reader records
+ * the exact offset and remaining byte count instead of guessing.
  */
 
 import { Cursor } from '../core/bytes.ts';
@@ -22,6 +22,7 @@ import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
 
 export const MFU2_MAGIC = 'MFU2';
+export const MMF2_MAGIC = 'MMF2';
 
 export type Mfu2Stage =
   | 'header'
@@ -619,28 +620,62 @@ function readObject(cursor: Cursor): ObjectRecord {
     }
     for (let index = 0; index < imageCount; index += 1) cursor.u32();
     cursor.u32(); // font
-  } else if (type === 6) {
-    // Lives object.
+  } else if (type === 5 || type === 6) {
+    // Score and Lives share one layout: common, player, images, display and
+    // box settings. Lives is rendered as a Label with its initial value; Score
+    // starts from the project's initial score, which the caller already knows,
+    // so no value is invented here.
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     cursor.u32(); // player
-    initialValue = 0;
-    const imageCount = cursor.i32();
-    if (imageCount < 0 || imageCount > limitValue('maxCollectionCount')) {
-      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'lives image count' });
+    if (type === 6) initialValue = 0;
+    const imageCount = cursor.u32();
+    if (imageCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
     }
-    for (let index = 0; index < imageCount; index += 1) cursor.i32();
-    cursor.i32(); // display type
-    cursor.i32(); // flags
-    cursor.i32(); // font
+    for (let index = 0; index < imageCount; index += 1) cursor.u32();
+    cursor.u32(); // display type
+    cursor.u32(); // flags
+    cursor.u32(); // font
     cursor.i32(); // width
     cursor.i32(); // height
-  } else if (type >= 32) {
-    // Extension object: common, optional identity block, then a size-prefixed blob.
+  } else if (type === 8) {
+    // Formatted text: common, box, flags, colour, then the (RTF) body. The
+    // body is kept out of the IR because Godot Labels do not render RTF.
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    cursor.i32(); // width
+    cursor.i32(); // height
+    cursor.u32(); // flags
+    cursor.u32(); // colour
+    cursor.cstring(); // formatted text data
+  } else if (type === 9) {
+    // Sub-application: common, source path, box, flags, an internal frame
+    // handle only when the Internal bit is set, then one trailing word.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    cursor.cstring(); // source application path
+    cursor.i32(); // width
+    cursor.i32(); // height
+    const subFlags = cursor.u32();
+    if ((subFlags & 0x4000) !== 0) cursor.i32(); // internal frame handle
+    cursor.i32(); // unknown
+  } else if (type >= 32) {
+    // Extension object: common, optional animations, optional identity block,
+    // then a size-prefixed blob.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    const hasAnimations = cursor.u8();
+    if (hasAnimations !== 0) {
+      const animations = readAnimations(cursor);
+      imageHandles = [...animations.imageHandles];
+      animationNames = [...animations.animationNames];
+      directionCount = animations.directionCount;
+    }
     const extensionType = cursor.i32();
     if (extensionType === -1) {
       cursor.cstring(); // extension name
@@ -687,22 +722,27 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
   const name = cursor.cstring().text;
   const width = cursor.i32();
   const height = cursor.i32();
-  if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+  // Frame dimensions are Int32 in the format; real projects exceed 16K (for
+  // example 62,400x3,700 and 9,000x29,728). Allocation policy belongs to the
+  // converter's IR limits, not to the container reader.
+  if (width <= 0 || height <= 0) {
     throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame size' });
   }
   const background: [number, number, number, number] = [cursor.u8(), cursor.u8(), cursor.u8(), cursor.u8()];
   const flags = cursor.u32();
   const maxObjects = cursor.u32();
   cursor.cstring(); // password
-  const unknownSize = cursor.u32();
-  if (unknownSize > cursor.remaining) {
-    throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
-      offset: cursor.position,
-      length: unknownSize,
-      size: cursor.base + cursor.length,
-    });
+  // Builds <= 291 store an empty Unicode CString here (0x80000000); builds
+  // >= 292 store a size-prefixed 12-byte "Ibs\0" payload. The word behaves
+  // like a CString length: the high bit selects a character count of UTF-16
+  // code units. Treating it as an unconditional byte count makes old frames
+  // look like 2 GiB blobs.
+  const extraWord = cursor.u32();
+  if ((extraWord & 0x80000000) !== 0) {
+    cursor.skip((extraWord & 0x7fffffff) * 2);
+  } else {
+    cursor.skip(extraWord);
   }
-  cursor.skip(unknownSize);
   const editorX = cursor.i32();
   const editorY = cursor.i32();
   readFramePalette(cursor);
@@ -808,6 +848,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
 
   const partial: Partial<Mfu2Project> = {};
   let project: Mfu2Project | null = null;
+  let legacy = false;
 
   const fail = (reason: string): void => {
     unparsed = {
@@ -819,17 +860,33 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
 
   try {
     const magic = cursor.ascii(4);
-    if (magic !== MFU2_MAGIC) {
+    if (magic !== MFU2_MAGIC && magic !== MMF2_MAGIC) {
       return {
         project: null,
-        issues: [issue('E_PROFILE_UNKNOWN', { reason: magic === 'MMF2' ? 'legacy-mmf2' : 'magic' })],
+        issues: [issue('E_PROFILE_UNKNOWN', { reason: 'magic' })],
       };
     }
-    const version = cursor.u16();
-    const subVersion = cursor.u16();
-    const editorVersion = cursor.u32();
-    const editorBuild = cursor.u32();
-    const language = cursor.u32();
+    let version: number;
+    let subVersion: number;
+    let editorVersion: number;
+    let editorBuild: number;
+    let language: number;
+    if (magic === MMF2_MAGIC) {
+      // Legacy Multimedia Fusion 2 header: a 32-bit format build ("mfaBuild"),
+      // product and editor build. The LCID exists only from mfaBuild 5 on.
+      legacy = true;
+      version = cursor.u32();
+      subVersion = 0;
+      editorVersion = cursor.u32();
+      editorBuild = cursor.u32();
+      language = version >= 5 ? cursor.u32() : 0;
+    } else {
+      version = cursor.u16();
+      subVersion = cursor.u16();
+      editorVersion = cursor.u32();
+      editorBuild = cursor.u32();
+      language = cursor.u32();
+    }
     const name = cursor.cstring().text;
     const description = cursor.cstring().text;
     const savedPath = cursor.cstring().text;
@@ -921,7 +978,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     cursor.cstring(); // effects folder
     cursor.cstring(); // command line
     cursor.cstring(); // about
-    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+    if (width <= 0 || height <= 0) {
       throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'project size' });
     }
     const app = {
@@ -1037,7 +1094,11 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       const extensionName = cursor.cstring().text;
       cursor.u32(); // magic number
       const subType = cursor.cstring().text;
-      cursor.u8(); // unicode flag
+      // The reference documents this as a 4-byte Boolean, and every MFU2
+      // sample examined so far (builds 281, 283, 284, 288, 293, 294) stores it
+      // as a UInt32. Reading one byte misaligns every following record. Legacy
+      // MMF2 files have no such field.
+      if (!legacy) cursor.u32(); // unicode flag
       extensions.push({ name: extensionName, fileName, subType });
     }
     (partial as { extensions: Mfu2Project['extensions'] }).extensions = extensions;
@@ -1167,4 +1228,3 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     return { project, issues };
   }
 }
-

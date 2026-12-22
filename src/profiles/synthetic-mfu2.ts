@@ -15,11 +15,62 @@ export interface SyntheticFrame {
   readonly height: number;
   readonly background: readonly [number, number, number, number];
   readonly layers: readonly { readonly name: string; readonly flags: number; readonly scroll: readonly [number, number] }[];
+  readonly objects?: readonly SyntheticObject[];
+}
+
+export interface SyntheticAnimation {
+  readonly name: string;
+  readonly directions: readonly { readonly images: readonly number[] }[];
+}
+
+export type SyntheticObject =
+  | {
+      readonly kind: 'extension';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly animations?: readonly SyntheticAnimation[];
+      readonly extensionName?: string;
+      readonly fileName?: string;
+    }
+  | {
+      readonly kind: 'score';
+      readonly handle?: number;
+      readonly name?: string;
+    }
+  | {
+      readonly kind: 'formatted-text';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly text?: string;
+    }
+  | {
+      readonly kind: 'sub-application';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly path?: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly flags?: number;
+      readonly frameHandle?: number;
+    };
+
+export interface SyntheticExtension {
+  readonly handle?: number;
+  readonly fileName: string;
+  readonly name: string;
+  readonly subType?: string;
+  readonly magic?: number;
+  /** Value of the project's 4-byte Unicode flag. */
+  readonly unicode?: boolean;
 }
 
 export interface SyntheticOptions {
   readonly name?: string;
   readonly unicodeStrings?: boolean;
+  /** Container family. `MMF2` is the legacy Multimedia Fusion 2 header. */
+  readonly format?: 'MFU2' | 'MMF2';
+  /** Legacy header format build (`mfaBuild`); it gates the LCID field. */
+  readonly mfaBuild?: number;
   readonly editorVersion?: number;
   readonly editorBuild?: number;
   readonly appWidth?: number;
@@ -29,6 +80,12 @@ export interface SyntheticOptions {
   readonly imageWidth?: number;
   readonly imageHeight?: number;
   readonly globalValues?: readonly { readonly name: string; readonly type: 0 | 1 | 2; readonly value: number | string }[];
+  readonly extensions?: readonly SyntheticExtension[];
+  /**
+   * Real files use absolute frame offsets. Relative offsets are kept as an
+   * explicit compatibility mode because the reader accepts both.
+   */
+  readonly frameOffsets?: 'absolute' | 'relative';
 }
 
 class Writer {
@@ -163,30 +220,133 @@ function writeImageBank(writer: Writer, options: { width: number; height: number
   writer.push(pixels);
 }
 
-function writeFrame(writer: Writer, frame: SyntheticFrame): void {
+/** COICommon: flags, background, qualifiers, alterable lists, movements/behaviours, fades. */
+function writeObjectCommon(writer: Writer): void {
+  writer.u32(0).u32(0).u32(0); // object flags, new object flags, background colour
+  for (let index = 0; index < 9; index += 1) writer.u16(0xffff); // qualifier slots
+  writer.u32(0); // alterable values
+  writer.u32(0); // alterable strings
+  writer.u32(0); // movements
+  writer.u32(0); // behaviours
+  writer.u8(0); // has fade in
+  writer.u8(0); // has fade out
+}
+
+function writeObjectHeader(writer: Writer, type: number, handle: number, name: string, unicode: boolean): void {
+  writer.i32(type);
+  writer.u32(handle);
+  writer.cstring(name, unicode);
+  writer.i32(0); // transparent
+  writer.i32(0); // ink effect
+  writer.u32(0); // ink effect parameter
+  writer.i32(0); // anti-aliasing
+  writer.u32(0); // flags
+  writer.i32(1); // icon type (must be 1)
+  writer.u32(0); // icon handle
+  writer.u8(0); // end of object chunks
+}
+
+function writeObject(writer: Writer, object: SyntheticObject, handle: number, unicode: boolean): void {
+  if (object.kind === 'extension') {
+    writeObjectHeader(writer, 32, handle, object.name ?? 'Extension', unicode);
+    writeObjectCommon(writer);
+    const animations = object.animations ?? [];
+    writer.u8(animations.length > 0 ? 1 : 0);
+    if (animations.length > 0) {
+      writer.u32(animations.length);
+      for (const animation of animations) {
+        writer.cstring(animation.name, unicode);
+        writer.u32(animation.directions.length);
+        for (const [directionIndex, direction] of animation.directions.entries()) {
+          writer.u32(directionIndex); // direction
+          writer.u32(0); // minimum speed
+          writer.u32(0); // maximum speed
+          writer.u32(0); // repeat
+          writer.u32(0); // repeat from
+          writer.u32(direction.images.length);
+          for (const image of direction.images) writer.u32(image);
+        }
+      }
+    }
+    writer.i32(-1); // extension type: identity block follows
+    writer.cstring(object.extensionName ?? 'Test', unicode);
+    writer.cstring(object.fileName ?? 'Test.mfx', unicode);
+    writer.u32(0x59082516); // magic number
+    writer.cstring('', unicode); // sub-type
+    writer.u32(20); // outer extension payload length
+    writer.u32(20); // nested size
+    writer.u32(0); // maximum size
+    writer.u32(0); // version
+    writer.u32(0); // id
+    writer.u32(0); // private
+  } else if (object.kind === 'score') {
+    writeObjectHeader(writer, 5, handle, object.name ?? 'Score', unicode);
+    writeObjectCommon(writer);
+    writer.u32(0); // player
+    writer.u32(0); // image count
+    writer.u32(0); // display type
+    writer.u32(0); // flags
+    writer.u32(0xffffffff); // font
+    writer.i32(96); // width
+    writer.i32(32); // height
+  } else if (object.kind === 'formatted-text') {
+    writeObjectHeader(writer, 8, handle, object.name ?? 'Formatted Text', unicode);
+    writeObjectCommon(writer);
+    writer.i32(160); // width
+    writer.i32(24); // height
+    writer.u32(0); // flags
+    writer.u32(0xffffffff); // colour
+    writer.cstring(object.text ?? '{\\rtf1}', unicode);
+  } else {
+    writeObjectHeader(writer, 9, handle, object.name ?? 'Sub-Application', unicode);
+    writeObjectCommon(writer);
+    writer.cstring(object.path ?? '', unicode);
+    writer.i32(object.width ?? 320);
+    writer.i32(object.height ?? 240);
+    const flags = object.flags ?? 0;
+    writer.u32(flags);
+    if ((flags & 0x4000) !== 0) writer.i32(object.frameHandle ?? 0); // internal frame
+    writer.i32(-1); // trailing word
+  }
+}
+
+function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, unicode: boolean): void {
   writer.u32(1); // handle
-  writer.cstring(frame.name, true);
+  writer.cstring(frame.name, unicode);
   writer.i32(frame.width);
   writer.i32(frame.height);
   writer.u8(frame.background[0]).u8(frame.background[1]).u8(frame.background[2]).u8(frame.background[3]);
   writer.u32(0); // flags
   writer.u32(1000); // maximum object count
-  writer.cstring('', false); // password
-  writer.u32(0); // unknown size-prefixed blob
+  writer.cstring('', unicode); // password
+  if (editorBuild < 292) {
+    // Before build 292 this field is an empty Unicode CString: 0x80000000.
+    writer.u32(0x80000000);
+  } else {
+    // Build 292 and later store a 12-byte "Ibs\0" payload in a size-prefixed
+    // field. The two trailing words are object/event body sizes.
+    writer.u32(12);
+    writer.ascii('Ibs').u8(0);
+    writer.u32(0).u32(0);
+  }
   writer.i32(0).i32(0); // editor position
   writeFramePalette(writer);
   writer.i32(0); // icon handle
   writer.i32(0); // editor layer
   writer.u32(frame.layers.length);
   for (const layer of frame.layers) {
-    writer.cstring(layer.name, true);
+    writer.cstring(layer.name, unicode);
     writer.u32(layer.flags);
     writer.f32(layer.scroll[0]);
     writer.f32(layer.scroll[1]);
   }
   writer.u8(0); // has fade in
   writer.u8(0); // has fade out
-  writer.u32(0); // object infos
+  const objects = frame.objects ?? [];
+  writer.u32(objects.length);
+  for (const [index, object] of objects.entries()) {
+    writeObject(writer, object, object.handle ?? index + 1, unicode);
+  }
   writer.u32(0); // object folders
   writer.u32(0); // instances
   // Events and frame chunks are not written; the offset table marks the end.
@@ -194,6 +354,8 @@ function writeFrame(writer: Writer, frame: SyntheticFrame): void {
 
 export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   const unicode = options.unicodeStrings ?? true;
+  const editorBuild = options.editorBuild ?? 296;
+  const legacy = options.format === 'MMF2';
   const name = options.name ?? '合成プロジェクト';
   const frames: readonly SyntheticFrame[] = options.frames ?? [
     {
@@ -209,12 +371,21 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   ];
 
   const writer = new Writer();
-  writer.ascii('MFU2');
-  writer.u16(0x0300);
-  writer.u16(0x0003);
-  writer.u32(options.editorVersion ?? 0x0120); // 288
-  writer.u32(options.editorBuild ?? 296);
-  writer.u32(1041); // LCID: Japanese
+  if (legacy) {
+    const mfaBuild = options.mfaBuild ?? 4;
+    writer.ascii('MMF2');
+    writer.u32(mfaBuild);
+    writer.u32(options.editorVersion ?? 2); // product
+    writer.u32(editorBuild);
+    if (mfaBuild >= 5) writer.u32(1041); // LCID exists only from mfaBuild 5
+  } else {
+    writer.ascii('MFU2');
+    writer.u16(6); // version 6.0, like the documented examples
+    writer.u16(0);
+    writer.u32(options.editorVersion ?? 3); // product (the docs call it Editor Version)
+    writer.u32(editorBuild);
+    writer.u32(1041); // LCID: Japanese
+  }
   writer.cstring(name, unicode);
   writer.cstring('合成テスト用の説明', unicode);
   writer.cstring('C:\\projects\\demo.mfa', unicode);
@@ -289,26 +460,40 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writer.u32(1); // qualifiers
   writer.cstring('敵', unicode);
   writer.u32(1);
-  writer.u32(0); // extensions
+  const extensions = options.extensions ?? [];
+  writer.u32(extensions.length);
+  for (const [index, extension] of extensions.entries()) {
+    writer.u32(extension.handle ?? index);
+    writer.cstring(extension.fileName, unicode);
+    writer.cstring(extension.name, unicode);
+    writer.u32(extension.magic ?? 0x59082516);
+    writer.cstring(extension.subType ?? '', unicode);
+    // The reference documents a 4-byte Boolean and real MFU2 files store it
+    // that way; reading it as one byte used to misalign every later record.
+    // Legacy MMF2 extension records have no Unicode flag.
+    if (!legacy) writer.u32(extension.unicode === true ? 1 : 0);
+  }
 
-  // Frames: offsets are relative to the start of the CFrames section.
+  // Real files store absolute frame offsets; relative offsets are kept as an
+  // explicit compatibility mode.
+  const frameOffsetMode = options.frameOffsets ?? 'absolute';
   const framesSectionStart = writer.length;
+  const frameTableSize = 4 + 4 * frames.length + 4;
   const offsets: number[] = [];
   const frameBodies: Uint8Array[] = [];
-  let cursor = 4 + 4 * frames.length + 4; // count + offsets + end offset
+  let cursor = framesSectionStart + frameTableSize;
   for (const frame of frames) {
-    offsets.push(cursor);
+    offsets.push(frameOffsetMode === 'absolute' ? cursor : cursor - framesSectionStart);
     const bodyWriter = new Writer();
-    writeFrame(bodyWriter, frame);
+    writeFrame(bodyWriter, frame, editorBuild, unicode);
     const body = bodyWriter.toBytes();
     frameBodies.push(body);
     cursor += body.length;
   }
   writer.u32(frames.length);
   for (const offset of offsets) writer.u32(offset);
-  writer.u32(cursor);
+  writer.u32(frameOffsetMode === 'absolute' ? cursor : cursor - framesSectionStart);
   for (const body of frameBodies) writer.push(body);
 
-  void framesSectionStart;
   return writer.toBytes();
 }
