@@ -52,6 +52,11 @@ function checkBuiltArtifact(): string[] {
   if (!/["'][^"']*assets\/[^"']+\.js/.test(html)) {
     problems.push('dist/index.html references no built JavaScript asset');
   }
+  if (!existsSync(join(DIST, 'boot-guard.js'))) {
+    problems.push('dist/boot-guard.js is missing (the boot watchdog would not run)');
+  } else if (!/boot-guard\.js/.test(html)) {
+    problems.push('dist/index.html does not load the boot watchdog');
+  }
   if (!existsSync(join(DIST, '_headers'))) {
     problems.push('dist/_headers is missing (public/ was not copied)');
   } else {

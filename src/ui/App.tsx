@@ -91,7 +91,6 @@ export function App() {
     setCounts(null);
     setProgress(null);
     setProfile(null);
-    setRunnerUnavailable(false);
   }, [releasePreview]);
 
   const failLocally = useCallback((codeOrIssue: Issue) => {
@@ -214,7 +213,8 @@ export function App() {
   }, [archive]);
 
   const busy = phase === 'converting' || phase === 'probing';
-  const canChoose = phase !== 'booting';
+  // Without a runner there is nothing to convert with, so the picker stays shut.
+  const canChoose = phase !== 'booting' && !runnerUnavailable;
   const stageLabel = progress === null ? t('preparing') : STAGE_TEXT[progress.stage][language];
   const percent =
     progress === null || progress.total === 0
@@ -387,14 +387,28 @@ export function App() {
 
       {phase === 'failed' && (
         <section class="panel actions">
-          {lastInput !== null && (
-            <button type="button" class="button" onClick={retry} data-testid="retry">
+          {runnerUnavailable ? (
+            <button
+              type="button"
+              class="button"
+              onClick={() => {
+                window.location.reload();
+              }}
+            >
               {x('retry')}
             </button>
+          ) : (
+            <>
+              {lastInput !== null && (
+                <button type="button" class="button" onClick={retry} data-testid="retry">
+                  {x('retry')}
+                </button>
+              )}
+              <button type="button" class="button button--ghost" onClick={discard}>
+                {t('discard')}
+              </button>
+            </>
           )}
-          <button type="button" class="button button--ghost" onClick={discard}>
-            {t('discard')}
-          </button>
         </section>
       )}
 

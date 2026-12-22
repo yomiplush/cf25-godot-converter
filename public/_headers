@@ -15,3 +15,7 @@
 
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
+
+# The same rule for the directory request, which is what visitors actually load.
+/
+  Cache-Control: public, max-age=0, must-revalidate
