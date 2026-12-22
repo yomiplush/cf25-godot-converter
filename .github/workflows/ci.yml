@@ -43,14 +43,23 @@ jobs:
       # Browser downloads are large and the runner fleet varies; cache them and
       # fail fast instead of hanging on a slow mirror.
       - name: Cache the Playwright browsers
+        id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
+      # The apt dependency install is the slow part and the system libraries do
+      # not change with the cache key, so it only runs when the cache misses.
       - name: Install the browsers used by the browser test
-        timeout-minutes: 10
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         run: npx playwright install --with-deps chromium firefox
+
+      - name: Complete any missing browser build
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        timeout-minutes: 5
+        run: npx playwright install chromium firefox
 
       - name: Browser test (production bundle, zero network, CSP)
         run: npm run test:e2e
