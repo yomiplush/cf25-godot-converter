@@ -42,7 +42,7 @@ describe('demo fixture', () => {
     const result = validateIr(eventDocument());
     expect(result.issues).toEqual([]);
     const frame = result.ir?.frames[0];
-    expect(frame?.events).toHaveLength(12);
+    expect(frame?.events).toHaveLength(16);
     expect(frame?.events?.[0]?.actions[0]?.targetDefinitionId).toBe('object:8');
     expect(frame?.events?.[0]?.conditions[0]?.parameters).toEqual([]);
   });

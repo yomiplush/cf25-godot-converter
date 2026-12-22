@@ -25,6 +25,7 @@ import type {
   EventIR,
   EventItemIR,
   EventObjectReferenceIR,
+  EventQualifierIR,
   EventParameterIR,
   EventPositionIR,
   FrameIR,
@@ -344,6 +345,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         assets,
         missingFontHandles,
         issues,
+        project.extensions,
       );
       if (definition === null) {
         skippedObjects += 1;
@@ -353,14 +355,54 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       if (definition.kind === 'empty') placeholderObjects += 1;
       definitionByObjectHandle.set(object.handle, definition);
     }
+    let collisionMasksIncomplete = false;
+    for (const object of frame.objects) {
+      if (obstacleRoleForObject(object) === undefined) continue;
+      const definition = definitionByObjectHandle.get(object.handle);
+      if (
+        object.type === 0 ||
+        definition === undefined ||
+        definition.kind !== 'active' ||
+        definition.obstacle === undefined
+      ) {
+        // Quick backdrops, image-less obstacles and obstacle-capable text
+        // objects are not represented as runtime collision shapes.
+        collisionMasksIncomplete = true;
+        break;
+      }
+    }
     // Events use the event-editor handle table (`EvOb`), which is not the
     // frame object handle. Resolve through that table before looking up the
-    // definition.
-    const eventHandleToFrameHandle = new Map<number, number>();
+    // definition. ObjectType 3 entries are qualifier/group references: their
+    // SystemQualifier id is the value stored in each member object's qualifier
+    // slots and ItemType is the object type family the qualifier applies to.
+    const eventObjectByHandle = new Map<number, (typeof frame.eventObjects)[number]>();
     for (const eventObject of frame.eventObjects) {
-      if (eventObject.objectType === 1 && eventObject.frameHandle !== undefined) {
-        eventHandleToFrameHandle.set(eventObject.handle, eventObject.frameHandle);
+      eventObjectByHandle.set(eventObject.handle, eventObject);
+    }
+    const eventQualifiers: EventQualifierIR[] = [];
+    const qualifierByHandle = new Map<number, EventQualifierIR>();
+    for (const eventObject of frame.eventObjects) {
+      if (eventObject.objectType !== 3 || eventObject.systemQualifier === undefined) continue;
+      const qualifierId = eventObject.systemQualifier;
+      const definitionIds: string[] = [];
+      for (const object of frame.objects) {
+        if (object.type !== eventObject.itemType) continue;
+        if (!object.qualifiers.includes(qualifierId)) continue;
+        const member = definitionByObjectHandle.get(object.handle);
+        if (member !== undefined) definitionIds.push(member.id);
       }
+      const projectIndex = project.qualifierHandles.indexOf(qualifierId);
+      const fallbackName = projectIndex >= 0 ? project.qualifiers[projectIndex] ?? '' : '';
+      const qualifier: EventQualifierIR = {
+        id: eventObject.handle,
+        qualifier: qualifierId,
+        name: eventObject.name.length > 0 ? eventObject.name : fallbackName,
+        itemType: eventObject.itemType,
+        definitionIds,
+      };
+      qualifierByHandle.set(eventObject.handle, qualifier);
+      eventQualifiers.push(qualifier);
     }
 
     let drawOrder = 0;
@@ -395,21 +437,24 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       });
     }
 
-    const resolveEventDefinition: EventDefinitionResolver = (handle) => {
+    const resolveEventTarget: EventTargetResolver = (handle) => {
       if (handle === undefined) return undefined;
-      const frameHandle = eventHandleToFrameHandle.get(handle);
-      if (frameHandle === undefined) return undefined;
-      return definitionByObjectHandle.get(frameHandle)?.id;
+      const eventObject = eventObjectByHandle.get(handle);
+      if (eventObject === undefined) return undefined;
+      if (eventObject.objectType === 3) {
+        const qualifier = qualifierByHandle.get(handle);
+        if (qualifier === undefined) return undefined;
+        return {
+          definitionIds: qualifier.definitionIds,
+          qualifierId: qualifier.id,
+        };
+      }
+      if (eventObject.objectType !== 1 || eventObject.frameHandle === undefined) return undefined;
+      const definition = definitionByObjectHandle.get(eventObject.frameHandle);
+      return definition === undefined ? undefined : { definitionId: definition.id };
     };
     const events = frame.events.map((event, eventIndex) =>
-      convertEvent(
-        event,
-        eventIndex,
-        frameId,
-        eventHandleToFrameHandle,
-        definitionByObjectHandle,
-        resolveEventDefinition,
-      ),
+      convertEvent(event, eventIndex, frameId, resolveEventTarget),
     );
 
     frames.push({
@@ -424,6 +469,8 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ],
       layers,
       ...(events.length === 0 ? {} : { events }),
+      ...(eventQualifiers.length === 0 ? {} : { eventQualifiers }),
+      ...(collisionMasksIncomplete ? { collisionMasksIncomplete: true } : {}),
     });
   }
 
@@ -755,6 +802,18 @@ function resolveImageAsset(
   return asset;
 }
 
+function obstacleRoleForObject(object: ObjectRecord): 'solid' | 'platform' | undefined {
+  if (object.type === 0 || object.type === 1) {
+    if (object.obstacleType === 1) return 'solid';
+    if (object.obstacleType === 2) return 'platform';
+    return undefined;
+  }
+  if ((object.objectFlags & 0x0002) === 0) return undefined;
+  if ((object.newObjectFlags & 0x0010) !== 0) return 'solid';
+  if ((object.newObjectFlags & 0x0020) !== 0) return 'platform';
+  return undefined;
+}
+
 function buildDefinition(
   object: ObjectRecord,
   frameId: string,
@@ -766,11 +825,36 @@ function buildDefinition(
   assets: AssetIR[],
   missingFontHandles: Set<number>,
   issues: Issue[],
+  extensions: readonly {
+    readonly handle: number;
+    readonly name: string;
+    readonly fileName: string;
+    readonly subType: string;
+  }[],
 ): DefinitionIR | null {
   let animations: ActiveAnimationIR[] | undefined;
   let initialAsset: AssetIR | undefined;
   let initialRecord: ImageRecord | undefined;
   const definitionId = `${frameId}/object:${object.handle}`;
+  const extension =
+    object.type >= 32
+      ? extensions.find((entry) => entry.handle === object.type - 32)
+      : undefined;
+  const extensionFields =
+    extension === undefined
+      ? {}
+      : { extensionName: extension.name, extensionFile: extension.fileName };
+  let obstacle = obstacleRoleForObject(object);
+  let collision: 'box' | 'fine' | undefined;
+  if (object.type === 0 || object.type === 1) {
+    collision = object.collisionType === 1 ? 'box' : 'fine';
+  } else if (object.type === 2 || object.type >= 32) {
+    collision = (object.newObjectFlags & 0x0004) !== 0 ? 'box' : 'fine';
+  }
+  const collisionFields = {
+    ...(obstacle === undefined ? {} : { obstacle }),
+    ...(collision === undefined ? {} : { collision }),
+  };
 
   if (object.animations.length > 0) {
     const convertedAnimations: ActiveAnimationIR[] = [];
@@ -895,6 +979,8 @@ function buildDefinition(
           ...(object.alterableValues === undefined
             ? {}
             : { alterableValues: object.alterableValues }),
+          ...collisionFields,
+          ...extensionFields,
         };
       }
       return null;
@@ -940,34 +1026,68 @@ function buildDefinition(
       ? {}
       : { alterableValues: object.alterableValues }),
     ...(animations === undefined ? {} : { animations }),
+    ...collisionFields,
+    ...extensionFields,
   };
   return definition;
 }
 
-type EventDefinitionResolver = (handle: number | undefined) => string | undefined;
+interface EventTargetResolution {
+  readonly definitionId?: string;
+  readonly definitionIds?: readonly string[];
+  readonly qualifierId?: number;
+}
+
+type EventTargetResolver = (handle: number | undefined) => EventTargetResolution | undefined;
+
+function eventTargetFields(target: EventTargetResolution | undefined): {
+  targetDefinitionId?: string;
+  targetDefinitionIds?: readonly string[];
+  targetQualifierId?: number;
+} {
+  if (target === undefined) return {};
+  return {
+    ...(target.definitionId === undefined ? {} : { targetDefinitionId: target.definitionId }),
+    ...(target.definitionIds === undefined ? {} : { targetDefinitionIds: target.definitionIds }),
+    ...(target.qualifierId === undefined ? {} : { targetQualifierId: target.qualifierId }),
+  };
+}
+
+function eventParentFields(target: EventTargetResolution | undefined): {
+  parentDefinitionId?: string;
+  parentDefinitionIds?: readonly string[];
+  parentQualifierId?: number;
+} {
+  if (target === undefined) return {};
+  return {
+    ...(target.definitionId === undefined ? {} : { parentDefinitionId: target.definitionId }),
+    ...(target.definitionIds === undefined ? {} : { parentDefinitionIds: target.definitionIds }),
+    ...(target.qualifierId === undefined ? {} : { parentQualifierId: target.qualifierId }),
+  };
+}
 
 function convertEventPosition(
   position: EventPositionRecord,
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventPositionIR {
   const parent = resolve(position.objectInfoParent);
   return {
     ...position,
-    ...(parent === undefined ? {} : { parentDefinitionId: parent }),
+    ...eventParentFields(parent),
   };
 }
 
 function convertEventObjectReference(
   reference: { readonly objectInfo: number; readonly objectInfoList: number; readonly objectType: number },
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventObjectReferenceIR {
   const target = reference.objectType >= 2 ? resolve(reference.objectInfo) : undefined;
-  return { ...reference, ...(target === undefined ? {} : { targetDefinitionId: target }) };
+  return { ...reference, ...eventTargetFields(target) };
 }
 
 function convertEventExpression(
   expression: EventExpressionRecord,
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventExpressionIR {
   const target =
     expression.objectType >= 2 && expression.objectInfo !== undefined
@@ -983,13 +1103,13 @@ function convertEventExpression(
       : { objectInfoList: expression.objectInfoList }),
     ...(expression.value === undefined ? {} : { value: expression.value }),
     ...(expression.index === undefined ? {} : { index: expression.index }),
-    ...(target === undefined ? {} : { targetDefinitionId: target }),
+    ...eventTargetFields(target),
   };
 }
 
 function convertParameter(
   parameter: EventParameterRecord,
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventParameterIR {
   const position =
     parameter.position === undefined
@@ -1024,9 +1144,7 @@ function convertParameter(
           create: {
             ...parameter.create,
             position: convertEventPosition(parameter.create.position, resolve),
-            ...(resolve(parameter.create.objectInfo) === undefined
-              ? {}
-              : { targetDefinitionId: resolve(parameter.create.objectInfo) }),
+            ...eventTargetFields(resolve(parameter.create.objectInfo)),
           },
         }),
     ...(parameter.string === undefined ? {} : { string: parameter.string }),
@@ -1036,18 +1154,14 @@ function convertParameter(
 
 function convertEventItem(
   item: EventConditionRecord | EventActionRecord,
-  eventHandleToFrameHandle: ReadonlyMap<number, number>,
-  definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventItemIR {
-  const frameHandle =
+  const target =
     item.objectType >= 2 &&
     item.objectInfo !== undefined &&
     (item.objectInfoList ?? 0) === 0
-      ? eventHandleToFrameHandle.get(item.objectInfo)
+      ? resolve(item.objectInfo)
       : undefined;
-  const targetDefinitionId =
-    frameHandle === undefined ? undefined : definitionByObjectHandle.get(frameHandle)?.id;
   return {
     objectType: item.objectType,
     id: item.id,
@@ -1058,7 +1172,7 @@ function convertEventItem(
     ...(item.objectInfoList === undefined ? {} : { objectInfoList: item.objectInfoList }),
     ...(item.definitionType === undefined ? {} : { definitionType: item.definitionType }),
     ...(item.identifier === undefined ? {} : { identifier: item.identifier }),
-    ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+    ...eventTargetFields(target),
     ...(item.parametersTruncated === true ? { parametersTruncated: true } : {}),
   };
 }
@@ -1067,20 +1181,14 @@ function convertEvent(
   event: EventRecord,
   index: number,
   frameId: string,
-  eventHandleToFrameHandle: ReadonlyMap<number, number>,
-  definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
-  resolve: EventDefinitionResolver,
+  resolve: EventTargetResolver,
 ): EventIR {
   return {
     id: `${frameId}/event:${index + 1}`,
     index: index + 1,
     flags: event.flags,
     level: event.level,
-    conditions: event.conditions.map((condition) =>
-      convertEventItem(condition, eventHandleToFrameHandle, definitionByObjectHandle, resolve),
-    ),
-    actions: event.actions.map((action) =>
-      convertEventItem(action, eventHandleToFrameHandle, definitionByObjectHandle, resolve),
-    ),
+    conditions: event.conditions.map((condition) => convertEventItem(condition, resolve)),
+    actions: event.actions.map((action) => convertEventItem(action, resolve)),
   };
 }

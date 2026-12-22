@@ -201,7 +201,7 @@ describe('convertMfu2Document', () => {
     const actionIssue = outcome.issues.find((entry) => entry.code === 'W_EVENT_ACTION_UNSUPPORTED');
     expect(conditionIssue?.params).toMatchObject({
       objectType: 2,
-      id: -23,
+      id: -12,
       count: 1,
       reason: 'not-implemented',
     });

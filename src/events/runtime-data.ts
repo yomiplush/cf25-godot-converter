@@ -20,6 +20,7 @@ import type {
   RuntimeCondition,
 } from './semantics.ts';
 import type { RuntimeExpression } from './expressions.ts';
+import { qualifierTargetKey } from './targets.ts';
 import { planActiveAnimations } from '../godot/animations.ts';
 
 export interface EventRuntimeNode {
@@ -44,7 +45,19 @@ export interface EventRuntimeFrame {
   readonly height: number;
   readonly program: readonly EventRuntimeNode[];
   readonly definitions: readonly Record<string, unknown>[];
-  readonly instances: readonly { readonly id: string; readonly definitionId: string; readonly node: string }[];
+  readonly instances: readonly {
+    readonly id: string;
+    readonly definitionId: string;
+    readonly node: string;
+    readonly layerIndex?: number;
+  }[];
+  /** Resolved qualifier targets: runtime key -> member definition ids. */
+  readonly targetGroups?: readonly {
+    readonly key: string;
+    readonly name: string;
+    readonly itemType: number;
+    readonly definitions: readonly string[];
+  }[];
   /** Frame-relative paths of the generated layer nodes (for created objects). */
   readonly layerPaths: readonly string[];
   readonly stats: FrameEventAnalysis['stats'];
@@ -236,6 +249,14 @@ function runtimeDefinition(
             initialDirection: 0,
             initialFrame,
           }),
+      ...(definition.obstacle === undefined ? {} : { obstacle: definition.obstacle }),
+      ...(definition.collision === undefined ? {} : { collision: definition.collision }),
+      ...(definition.extensionName === undefined
+        ? {}
+        : { extensionName: definition.extensionName }),
+      ...(definition.extensionFile === undefined
+        ? {}
+        : { extensionFile: definition.extensionFile }),
     };
   }
   if (definition.kind === 'text') {
@@ -261,6 +282,14 @@ function runtimeDefinition(
     ...(definition.alterableValues === undefined
       ? {}
       : { initialAlterableValues: definition.alterableValues }),
+    ...(definition.obstacle === undefined ? {} : { obstacle: definition.obstacle }),
+    ...(definition.collision === undefined ? {} : { collision: definition.collision }),
+    ...(definition.extensionName === undefined
+      ? {}
+      : { extensionName: definition.extensionName }),
+    ...(definition.extensionFile === undefined
+      ? {}
+      : { extensionFile: definition.extensionFile }),
   };
 }
 
@@ -324,13 +353,33 @@ export function buildEventRuntimeData(
     if (layout === undefined) continue;
     const program = compileProgram(frameAnalysis);
     const definitionIds = new Set<string>();
-    const instances: { id: string; definitionId: string; node: string }[] = [];
+    const layerIndexById = new Map(frame.layers.map((layer, index) => [layer.id, index]));
+    const instances: {
+      id: string;
+      definitionId: string;
+      node: string;
+      layerIndex: number;
+    }[] = [];
     for (const instance of ir.instances) {
       if (instance.frameId !== frame.id) continue;
       definitionIds.add(instance.definitionId);
       const node = layout.instanceNodePaths.get(instance.id);
       if (node === undefined) continue;
-      instances.push({ id: instance.id, definitionId: instance.definitionId, node });
+      instances.push({
+        id: instance.id,
+        definitionId: instance.definitionId,
+        node,
+        layerIndex: layerIndexById.get(instance.layerId) ?? 0,
+      });
+    }
+    const targetGroups = (frame.eventQualifiers ?? []).map((qualifier) => ({
+      key: qualifierTargetKey(qualifier.id),
+      name: qualifier.name,
+      itemType: qualifier.itemType,
+      definitions: qualifier.definitionIds,
+    }));
+    for (const group of targetGroups) {
+      for (const definitionId of group.definitions) definitionIds.add(definitionId);
     }
     targetIds(program, definitionIds);
     const definitions: Record<string, unknown>[] = [];
@@ -355,6 +404,7 @@ export function buildEventRuntimeData(
       program,
       definitions,
       instances,
+      ...(targetGroups.length === 0 ? {} : { targetGroups }),
       layerPaths: frame.layers.map((_, index) => `Layer_${String(index + 1).padStart(4, '0')}`),
       stats: frameAnalysis.stats,
     });

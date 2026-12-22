@@ -161,6 +161,85 @@
           ]
         }
       ]
+    },
+    {
+      "id": "object:11",
+      "kind": "active",
+      "name": "Ground",
+      "assetId": "image:1",
+      "origin": [
+        0,
+        0
+      ],
+      "actionPoint": [
+        0,
+        0
+      ],
+      "frameIndex": 0,
+      "alterableValues": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "obstacle": "solid",
+      "collision": "box"
+    },
+    {
+      "id": "object:12",
+      "kind": "active",
+      "name": "EnemyA",
+      "assetId": "image:1",
+      "origin": [
+        8,
+        16
+      ],
+      "actionPoint": [
+        22,
+        10
+      ],
+      "frameIndex": 0,
+      "alterableValues": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "object:13",
+      "kind": "active",
+      "name": "EnemyB",
+      "assetId": "image:1",
+      "origin": [
+        8,
+        16
+      ],
+      "actionPoint": [
+        22,
+        10
+      ],
+      "frameIndex": 0,
+      "alterableValues": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "object:14",
+      "kind": "empty",
+      "name": "Move Safely 2",
+      "sourceType": "type-37",
+      "alterableValues": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "extensionName": "Move Safely 2 Object",
+      "extensionFile": "MoveSafely2.mfx"
     }
   ],
   "frames": [
@@ -876,6 +955,264 @@
               "targetDefinitionId": "object:8"
             }
           ]
+        },
+        {
+          "id": "frame:2/event:13",
+          "index": 13,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 0
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 9
+                    }
+                  ]
+                }
+              ],
+              "objectInfo": 5,
+              "targetDefinitionIds": [
+                "object:12",
+                "object:13"
+              ],
+              "targetQualifierId": 5
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:14",
+          "index": 14,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            },
+            {
+              "objectType": 2,
+              "id": -23,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": [],
+              "targetDefinitionId": "object:8"
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 8
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:15",
+          "index": 15,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 37,
+              "id": 83,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 1,
+                  "object": {
+                    "objectInfo": 0,
+                    "objectInfoList": 0,
+                    "objectType": 2,
+                    "targetDefinitionId": "object:8"
+                  }
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:14"
+            },
+            {
+              "objectType": 37,
+              "id": 80,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": [],
+              "targetDefinitionId": "object:14"
+            },
+            {
+              "objectType": 2,
+              "id": 2,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 140
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 37,
+              "id": 81,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": [],
+              "targetDefinitionId": "object:14"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:16",
+          "index": 16,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": 37,
+              "id": -81,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": [],
+              "targetDefinitionId": "object:14"
+            },
+            {
+              "objectType": 2,
+              "id": -26,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 23,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": 37,
+                      "id": 82,
+                      "dataSize": 10,
+                      "objectInfo": 0,
+                      "targetDefinitionId": "object:14"
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 9
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        }
+      ],
+      "eventQualifiers": [
+        {
+          "id": 5,
+          "qualifier": 7,
+          "name": "Group.Enemies",
+          "itemType": 2,
+          "definitionIds": [
+            "object:12",
+            "object:13"
+          ]
         }
       ]
     },
@@ -924,6 +1261,50 @@
         10
       ],
       "drawOrder": 1
+    },
+    {
+      "id": "frame:2/instance:19",
+      "definitionId": "object:11",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [
+        112,
+        48
+      ],
+      "drawOrder": 2
+    },
+    {
+      "id": "frame:2/instance:20",
+      "definitionId": "object:12",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [
+        40,
+        64
+      ],
+      "drawOrder": 3
+    },
+    {
+      "id": "frame:2/instance:21",
+      "definitionId": "object:13",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [
+        72,
+        64
+      ],
+      "drawOrder": 4
+    },
+    {
+      "id": "frame:2/instance:22",
+      "definitionId": "object:14",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [
+        200,
+        200
+      ],
+      "drawOrder": 5
     }
   ],
   "globals": {

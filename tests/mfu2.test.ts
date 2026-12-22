@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readMfu2 } from '../src/profiles/mfu2.ts';
 import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
-import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import { buildSyntheticEventArea, buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 import { convertMfu2Document } from '../src/convert/pipeline.ts';
 import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
@@ -61,7 +61,7 @@ describe('readMfu2', () => {
     expect(project?.header.editorVersion).toBe(2);
     expect(project?.header.editorBuild).toBe(257);
     expect(project?.header.language).toBe(0);
-    expect(project?.extensions).toEqual([{ name: 'Legacy', fileName: 'Legacy.mfx', subType: '' }]);
+    expect(project?.extensions).toEqual([{ handle: 0, name: 'Legacy', fileName: 'Legacy.mfx', subType: '' }]);
     expect(project?.frames).toHaveLength(1);
   });
 
@@ -120,8 +120,8 @@ describe('readMfu2', () => {
     );
     expect(read.project?.stage).toBe('complete');
     expect(read.project?.extensions).toEqual([
-      { name: 'Ini', fileName: 'kcini.mfx', subType: '' },
-      { name: 'The Big Box', fileName: 'bigbox.mfx', subType: '' },
+      { handle: 0, name: 'Ini', fileName: 'kcini.mfx', subType: '' },
+      { handle: 1, name: 'The Big Box', fileName: 'bigbox.mfx', subType: '' },
     ]);
     expect(read.project?.frames).toHaveLength(1);
   });
@@ -598,7 +598,13 @@ describe('mfu2ToConversion', () => {
     if (project === null) throw new Error('project missing');
     const conversion = mfu2ToConversion(bytes, project);
     expect(conversion?.ir.definitions).toEqual([
-      { id: 'frame:1/object:1', kind: 'empty', name: 'LogicActive', sourceType: 'active' },
+      {
+        id: 'frame:1/object:1',
+        kind: 'empty',
+        name: 'LogicActive',
+        sourceType: 'active',
+        collision: 'fine',
+      },
     ]);
     expect(conversion?.ir.instances).toHaveLength(1);
     expect(conversion?.ir.instances[0]?.position).toEqual([12, 34]);
@@ -954,5 +960,169 @@ describe('event name table', () => {
     expect(conditionName(2, -17)).toBeNull();
     expect(conditionName(-1, -9999)).toBeNull();
     expect(actionName(999, 999)).toBeNull();
+  });
+});
+
+describe('event qualifiers and backdrop obstacle metadata', () => {
+  function qualifierProject(): Uint8Array {
+    return buildSyntheticMfu2({
+      images: [{ handle: 1, width: 16, height: 16 }],
+      frames: [
+        {
+          name: 'Q',
+          width: 64,
+          height: 64,
+          background: [0, 0, 0, 255] as const,
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] as const }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 1,
+              name: 'A',
+              qualifiers: [7],
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+            {
+              kind: 'active',
+              handle: 2,
+              name: 'B',
+              qualifiers: [7],
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+            {
+              kind: 'backdrop',
+              handle: 3,
+              name: 'Ground',
+              obstacleType: 1,
+              collisionType: 1,
+              imageHandle: 1,
+            },
+          ],
+          instances: [
+            { objectHandle: 1, x: 0, y: 0, layer: 0 },
+            { objectHandle: 2, x: 20, y: 0, layer: 0 },
+            { objectHandle: 3, x: 0, y: 0, layer: 0 },
+          ],
+          eventsBytes: buildSyntheticEventArea({
+            events: [
+              {
+                conditions: [{ objectType: -1, id: -1 }],
+                actions: [
+                  {
+                    objectType: 2,
+                    id: 31,
+                    objectInfo: 10,
+                    parameters: [{ code: 50, short: 0 }, { code: 22, literal: 5, comparison: 0 }],
+                  },
+                ],
+              },
+            ],
+            eventObjects: [
+              {
+                handle: 10,
+                objectType: 3,
+                itemType: 2,
+                name: 'Group.Enemies',
+                typeName: 'Sprite',
+                systemQualifier: 7,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+  }
+
+  it('reads qualifier slots, project qualifier handles and EvOb group records', () => {
+    const read = readMfu2(qualifierProject());
+    const project = read.project;
+    if (project === null) throw new Error('project missing');
+    expect(project.qualifiers).toEqual(['敵']);
+    expect(project.qualifierHandles).toEqual([1]);
+    const frame = project.frames[0];
+    expect(frame?.objects.find((object) => object.name === 'A')?.qualifiers.filter((id) => id >= 0)).toEqual([7]);
+    expect(frame?.objects.find((object) => object.name === 'B')?.qualifiers.filter((id) => id >= 0)).toEqual([7]);
+    expect(frame?.eventObjects).toEqual([
+      {
+        handle: 10,
+        objectType: 3,
+        itemType: 2,
+        name: 'Group.Enemies',
+        typeName: 'Sprite',
+        systemQualifier: 7,
+      },
+    ]);
+    expect(frame?.events).toHaveLength(1);
+  });
+
+  it('reads backdrop obstacle and collision types with their picture handle', () => {
+    const read = readMfu2(qualifierProject());
+    const ground = read.project?.frames[0]?.objects.find((object) => object.name === 'Ground');
+    expect(ground).toMatchObject({
+      type: 1,
+      obstacleType: 1,
+      collisionType: 1,
+      imageHandles: [1],
+    });
+  });
+
+  it('resolves qualifier targets to member definitions and keeps collision metadata', () => {
+    const bytes = qualifierProject();
+    const read = readMfu2(bytes);
+    if (read.project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, read.project);
+    expect(conversion?.ir.frames[0]?.eventQualifiers).toEqual([
+      {
+        id: 10,
+        qualifier: 7,
+        name: 'Group.Enemies',
+        itemType: 2,
+        definitionIds: ['frame:1/object:1', 'frame:1/object:2'],
+      },
+    ]);
+    expect(conversion?.ir.frames[0]?.events?.[0]?.actions[0]).toMatchObject({
+      targetDefinitionIds: ['frame:1/object:1', 'frame:1/object:2'],
+      targetQualifierId: 10,
+    });
+    const ground = conversion?.ir.definitions.find((definition) => definition.name === 'Ground');
+    expect(ground).toMatchObject({
+      kind: 'active',
+      obstacle: 'solid',
+      collision: 'box',
+    });
+  });
+});
+
+describe('background collision mask completeness', () => {
+  it('flags a quick-backdrop obstacle that has no runtime collision shape', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [{ handle: 1, width: 16, height: 16 }],
+      frames: [
+        {
+          name: 'Q',
+          width: 64,
+          height: 64,
+          background: [0, 0, 0, 255] as const,
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] as const }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 1,
+              name: 'Logic',
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+            { kind: 'quick-backdrop', handle: 2, name: 'Quick', obstacleType: 1, collisionType: 1 },
+          ],
+          instances: [
+            { objectHandle: 1, x: 0, y: 0, layer: 0 },
+            { objectHandle: 2, x: 0, y: 0, layer: 0 },
+          ],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    expect(conversion?.ir.frames[0]?.collisionMasksIncomplete).toBe(true);
   });
 });

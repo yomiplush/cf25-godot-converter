@@ -251,7 +251,7 @@ export function mfu2EventAreaUnsupported(): Uint8Array {
   const condition = concat(
     u16(16),
     i16(2), // Active
-    i16(-23), // ISCOLBACK (not implemented)
+    i16(-12), // OUTPLAYFIELD (not implemented)
     u16(0), // event handle 0
     i16(0),
     u8(0),

@@ -43,6 +43,7 @@ Godot 4.5.2 は CI と開発機の検査にだけ使い、成果物には含め�
 | [CTFAK](https://github.com/CTFAK/CTFAK) | AGPL-3.0 | チャンク形式・オブジェクト/インスタンス/アニメーション・画像圧縮の確認。**コードは参照のみで複製していない**（AGPL のコードを混入させない） |
 | [Anaconda](https://github.com/fnmwolf/Anaconda) | GPL | チャンク形式の裏取り。**コードは参照のみで複製していない** |
 | [spindlymist/knytt_map_exporter](https://github.com/spindlymist/knytt_map_exporter)（`mmfparser/data/mfa.py`） | GPL-3.0 | 初期調査。ヘッダーの前提（`MMF2`）は実ファイルと一致せず、現在は使っていない |
+| Halo Zero R36S port（Chowdren 由来の Move Safely 2 解析メモと参照実装） | GPL-3.0 | Move Safely 2 の On Safety / Prepare / Commence / Push out / Add / Release と GetFixed の意味、ステップ計算の確認。**コードは参照のみで複製していない** |
 
 GPL のコードを混入させないため、参照実装からは「読む順序」と「意味」だけを記録し、実装は独立に書いている。条件が不明なものは取り込まない方針を維持する。
 

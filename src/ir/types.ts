@@ -161,6 +161,13 @@ export interface ActiveDefinitionIR {
    */
   readonly alterableValues?: readonly number[];
   readonly sourceRange?: ByteRange;
+  /** Obstacle role for collision-with-background tests (backdrop objects). */
+  readonly obstacle?: 'solid' | 'platform';
+  /** Collision shape Fusion uses for this object (fine = alpha mask). */
+  readonly collision?: 'box' | 'fine';
+  /** Extension identity, when the object was read from an extension type. */
+  readonly extensionName?: string;
+  readonly extensionFile?: string;
 }
 
 /**
@@ -216,6 +223,26 @@ export interface EmptyDefinitionIR {
   readonly sourceType: string;
   /** Initial alterable values for extension objects that expose them. */
   readonly alterableValues?: readonly number[];
+  /** Obstacle role for collision-with-background tests. */
+  readonly obstacle?: 'solid' | 'platform';
+  /** Collision shape Fusion uses for this object (fine = alpha mask). */
+  readonly collision?: 'box' | 'fine';
+  /** Extension identity, when the object was read from an extension type. */
+  readonly extensionName?: string;
+  readonly extensionFile?: string;
+}
+
+/**
+ * An event-editor object group / qualifier reference. `id` is the EvOb handle
+ * that event items point at; `qualifier` is the id stored in each object's
+ * qualifier slots. Members are resolved once at conversion time.
+ */
+export interface EventQualifierIR {
+  readonly id: number;
+  readonly qualifier: number;
+  readonly name: string;
+  readonly itemType: number;
+  readonly definitionIds: readonly string[];
 }
 
 export interface FrameIR {
@@ -233,6 +260,15 @@ export interface FrameIR {
    * turns GROUP/ENDGROUP lines into a tree.
    */
   readonly events?: readonly EventIR[];
+  /** Event-editor groups / qualifiers and their resolved member definitions. */
+  readonly eventQualifiers?: readonly EventQualifierIR[];
+  /**
+   * True when at least one background obstacle could not be represented as a
+   * collision shape (for example a quick backdrop or an image-less obstacle).
+   * Background-collision conditions in the frame stay unsupported instead of
+   * silently testing an incomplete mask.
+   */
+  readonly collisionMasksIncomplete?: boolean;
   readonly sourceRange?: ByteRange;
 }
 
@@ -248,6 +284,9 @@ export interface EventExpressionIR {
   readonly index?: number;
   /** Object expression target resolved through the frame's EvOb table. */
   readonly targetDefinitionId?: string;
+  /** Qualifier/group target: member definitions and the EvOb handle. */
+  readonly targetDefinitionIds?: readonly string[];
+  readonly targetQualifierId?: number;
 }
 
 export interface EventObjectReferenceIR {
@@ -256,12 +295,18 @@ export interface EventObjectReferenceIR {
   readonly objectType: number;
   /** Parameter object reference resolved through the frame's EvOb table. */
   readonly targetDefinitionId?: string;
+  /** Qualifier/group target: member definitions and the EvOb handle. */
+  readonly targetDefinitionIds?: readonly string[];
+  readonly targetQualifierId?: number;
 }
 
 export interface EventPositionIR {
   readonly objectInfoParent: number;
   /** Parent object resolved through the frame's EvOb table. */
   readonly parentDefinitionId?: string;
+  /** Qualifier/group parent: member definitions and the EvOb handle. */
+  readonly parentDefinitionIds?: readonly string[];
+  readonly parentQualifierId?: number;
   readonly flags: number;
   readonly x: number;
   readonly y: number;
@@ -279,6 +324,9 @@ export interface EventCreateIR {
   readonly objectInfo: number;
   /** Object to create, resolved through the frame's EvOb table. */
   readonly targetDefinitionId?: string;
+  /** Qualifier/group create target, when the CREATE action names a group. */
+  readonly targetDefinitionIds?: readonly string[];
+  readonly targetQualifierId?: number;
   readonly targetObjectType?: number;
 }
 
@@ -321,6 +369,9 @@ export interface EventItemIR {
   readonly identifier?: number;
   /** Resolved definition when the event targets a concrete object handle. */
   readonly targetDefinitionId?: string;
+  /** Qualifier/group target: member definitions and the EvOb handle. */
+  readonly targetDefinitionIds?: readonly string[];
+  readonly targetQualifierId?: number;
   /** True when the parameter list stopped early and is incomplete. */
   readonly parametersTruncated?: boolean;
 }

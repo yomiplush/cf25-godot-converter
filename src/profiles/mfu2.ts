@@ -191,6 +191,14 @@ export interface ObjectRecord {
   readonly counterMaximum?: number;
   /** Initial alterable values (numbers/strings turned into 0). */
   readonly alterableValues?: readonly number[];
+  /** COICommon qualifier slots, in file order (-1 = empty). */
+  readonly qualifiers: readonly number[];
+  /** Backdrop / quick backdrop obstacle type (EObstacleType). */
+  readonly obstacleType?: number;
+  /** Backdrop / quick backdrop collision type (ECollisionType: 0 fine, 1 box). */
+  readonly collisionType?: number;
+  /** Quick backdrop dimensions in pixels. */
+  readonly quickBackdropSize?: readonly [number, number];
 }
 
 export interface InstanceRecord {
@@ -259,8 +267,15 @@ export interface Mfu2Project {
     readonly projectVersion: string;
   };
   readonly globals: { readonly values: readonly ValueRecord[]; readonly strings: readonly ValueRecord[] };
-  readonly extensions: readonly { readonly name: string; readonly fileName: string; readonly subType: string }[];
+  readonly extensions: readonly {
+    readonly handle: number;
+    readonly name: string;
+    readonly fileName: string;
+    readonly subType: string;
+  }[];
   readonly qualifiers: readonly string[];
+  /** Handles paired with `qualifiers`, in file order. */
+  readonly qualifierHandles: readonly number[];
   readonly frames: readonly FrameRecord[];
   /** Offset of the CFrames section, for diagnostics and continuation. */
   readonly framesSectionOffset: number;
@@ -732,11 +747,15 @@ function readObjectCommon(cursor: Cursor): {
   objectFlags: number;
   newObjectFlags: number;
   alterableValues: number[];
+  qualifiers: number[];
 } {
   const objectFlags = cursor.u32();
   const newObjectFlags = cursor.u32();
   cursor.u32(); // background colour
-  cursor.skip(18); // nine 16-bit qualifier slots, the last always empty
+  // COICommon keeps 9 slots, but Fusion only defines 8; the last is padding.
+  const qualifiers: number[] = [];
+  for (let index = 0; index < 8; index += 1) qualifiers.push(cursor.i16());
+  cursor.i16(); // always empty
   const alterableValues = readNumberValueListBody(cursor); // alterable values
   readValueListBody(cursor); // alterable strings
   readMovements(cursor);
@@ -746,7 +765,7 @@ function readObjectCommon(cursor: Cursor): {
   if (hasFadeIn) readTransition(cursor);
   const hasFadeOut = cursor.u8() !== 0;
   if (hasFadeOut) readTransition(cursor);
-  return { objectFlags, newObjectFlags, alterableValues };
+  return { objectFlags, newObjectFlags, alterableValues, qualifiers };
 }
 
 interface AnimationsResult {
@@ -870,12 +889,17 @@ function readObject(cursor: Cursor): ObjectRecord {
   let counterMinimum: number | undefined;
   let counterMaximum: number | undefined;
   let alterableValues: number[] = [];
+  let qualifiers: number[] = [];
+  let obstacleType: number | undefined;
+  let collisionType: number | undefined;
+  let quickBackdropSize: [number, number] | undefined;
 
   if (type === 2) {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const result = readAnimations(cursor);
@@ -885,15 +909,16 @@ function readObject(cursor: Cursor): ObjectRecord {
       animations = [...result.animations];
     }
   } else if (type === 1) {
-    cursor.u32(); // obstacle type
-    cursor.u32(); // collision type
+    obstacleType = cursor.u32();
+    collisionType = cursor.u32();
     const pictureHandle = cursor.u32();
     if (pictureHandle !== 0xffffffff) imageHandles = [pictureHandle];
   } else if (type === 0) {
-    cursor.u32(); // obstacle type
-    cursor.u32(); // collision type
-    cursor.i32(); // width
-    cursor.i32(); // height
+    obstacleType = cursor.u32();
+    collisionType = cursor.u32();
+    const quickWidth = cursor.i32();
+    const quickHeight = cursor.i32();
+    quickBackdropSize = [quickWidth, quickHeight];
     cursor.i32(); // shape
     cursor.i32(); // border size
     cursor.u32(); // border colour
@@ -909,6 +934,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     const boxWidth = cursor.u32();
     const boxHeight = cursor.u32();
     fontHandle = cursor.u32();
@@ -934,6 +960,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     initialValue = cursor.i32(); // value
     counterMinimum = cursor.i32(); // minimum
     counterMaximum = cursor.i32(); // maximum
@@ -962,6 +989,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     cursor.u32(); // player
     if (type === 6) initialValue = 0;
     const imageCount = cursor.u32();
@@ -983,6 +1011,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     cursor.i32(); // width
     cursor.i32(); // height
     cursor.u32(); // flags
@@ -995,6 +1024,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     cursor.cstring(); // source application path
     cursor.i32(); // width
     cursor.i32(); // height
@@ -1008,6 +1038,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const result = readAnimations(cursor);
@@ -1059,6 +1090,10 @@ function readObject(cursor: Cursor): ObjectRecord {
     ...(counterMinimum === undefined ? {} : { counterMinimum }),
     ...(counterMaximum === undefined ? {} : { counterMaximum }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),
+    qualifiers: [...qualifiers],
+    ...(obstacleType === undefined ? {} : { obstacleType }),
+    ...(collisionType === undefined ? {} : { collisionType }),
+    ...(quickBackdropSize === undefined ? {} : { quickBackdropSize }),
   };
 }
 
@@ -1414,20 +1449,22 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: qualifierCount });
     }
     const qualifiers: string[] = [];
+    const qualifierHandles: number[] = [];
     for (let index = 0; index < qualifierCount; index += 1) {
       qualifiers.push(cursor.cstring().text);
-      cursor.u32(); // handle
+      qualifierHandles.push(cursor.u32());
     }
     (partial as { qualifiers: readonly string[] }).qualifiers = qualifiers;
+    (partial as { qualifierHandles: readonly number[] }).qualifierHandles = qualifierHandles;
     stage = 'extensions';
 
     const extensionCount = cursor.u32();
     if (extensionCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: extensionCount });
     }
-    const extensions: { name: string; fileName: string; subType: string }[] = [];
+    const extensions: { handle: number; name: string; fileName: string; subType: string }[] = [];
     for (let index = 0; index < extensionCount; index += 1) {
-      cursor.u32(); // handle
+      const extensionHandle = cursor.u32();
       const fileName = cursor.cstring().text;
       const extensionName = cursor.cstring().text;
       cursor.u32(); // magic number
@@ -1437,7 +1474,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       // as a UInt32. Reading one byte misaligns every following record. Legacy
       // MMF2 files have no such field.
       if (!legacy) cursor.u32(); // unicode flag
-      extensions.push({ name: extensionName, fileName, subType });
+      extensions.push({ handle: extensionHandle, name: extensionName, fileName, subType });
     }
     (partial as { extensions: Mfu2Project['extensions'] }).extensions = extensions;
     stage = 'frames';
@@ -1516,6 +1553,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       globals: partial.globals as Mfu2Project['globals'],
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
+      qualifierHandles: partial.qualifierHandles ?? [],
       frames,
       stage,
       framesSectionOffset: partial.framesSectionOffset ?? 0,
@@ -1556,6 +1594,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       globals: partial.globals ?? { values: [], strings: [] },
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
+      qualifierHandles: partial.qualifierHandles ?? [],
       frames: partial.frames ?? [],
       stage,
       framesSectionOffset: partial.framesSectionOffset ?? 0,

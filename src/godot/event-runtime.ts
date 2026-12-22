@@ -31,6 +31,9 @@ var _program: Array = []
 var _definitions: Dictionary = {}
 var _instances: Dictionary = {}
 var _instances_by_definition: Dictionary = {}
+var _target_groups: Dictionary = {}
+var _obstacle_instances: Array = []
+var _collision_masks: Dictionary = {}
 var _group_active: Dictionary = {}
 var _loop_count: int = 0
 var _delta_ms: float = 0.0
@@ -83,6 +86,15 @@ func _ready() -> void:
 	if _frame_data.is_empty():
 		return
 	_load_definitions(_frame_data.get("definitions", []))
+	for group in _frame_data.get("targetGroups", []):
+		if typeof(group) != TYPE_DICTIONARY:
+			continue
+		var group_key := str(group.get("key", ""))
+		var members = group.get("definitions", [])
+		if not group_key.is_empty() and typeof(members) == TYPE_ARRAY:
+			_target_groups[group_key] = (members as Array).duplicate()
+	_obstacle_instances.clear()
+	_collision_masks.clear()
 	_load_instances(_frame_data.get("instances", []))
 	_program = _frame_data.get("program", [])
 	_collect_groups(_program)
@@ -136,14 +148,25 @@ func _load_instances(instances: Array) -> void:
 		var node = root.get_node_or_null(NodePath(str(instance.get("node", ""))))
 		if node == null:
 			continue
-		_register_instance(instance_id, str(instance.get("definitionId", "")), node)
+		_register_instance(
+			instance_id,
+			str(instance.get("definitionId", "")),
+			node,
+			int(instance.get("layerIndex", -1))
+		)
 
 
-func _register_instance(instance_id: String, definition_id: String, node: Node) -> Dictionary:
+func _register_instance(
+	instance_id: String,
+	definition_id: String,
+	node: Node,
+	layer_index: int = -1
+) -> Dictionary:
 	var state := {
 		"node": node,
 		"definitionId": definition_id,
 		"alive": true,
+		"layer": layer_index,
 		"vars": {},
 		"flags": 0,
 		"direction": 0,
@@ -166,6 +189,25 @@ func _register_instance(instance_id: String, definition_id: String, node: Node) 
 	_next_fixed_id += 1
 	var definition: Dictionary = _definitions.get(definition_id, {})
 	var kind := str(definition.get("kind", ""))
+	if str(definition.get("extensionFile", "")).to_lower() == "movesafely2.mfx":
+		state["msEntries"] = []
+		state["msEntryIndex"] = 0
+		state["msTotal"] = 0
+		state["msMaxd"] = 0
+		state["msCur"] = 0
+		state["msObjStep"] = 0
+		state["msFirst"] = true
+		state["msFinished"] = false
+		state["msPushing"] = false
+		state["msPushAgain"] = false
+		state["msOutX"] = 0.0
+		state["msOutY"] = 0.0
+		state["msNewX"] = 0.0
+		state["msNewY"] = 0.0
+		state["msOldX"] = 0.0
+		state["msOldY"] = 0.0
+		state["msStep"] = 1
+		state["msCurrentFixed"] = 0
 	if kind == "active":
 		var values = definition.get("initialAlterableValues", [])
 		if typeof(values) == TYPE_ARRAY:
@@ -190,6 +232,8 @@ func _register_instance(instance_id: String, definition_id: String, node: Node) 
 	if not _instances_by_definition.has(definition_id):
 		_instances_by_definition[definition_id] = []
 	_instances_by_definition[definition_id].append(instance_id)
+	if str(definition.get("obstacle", "")) != "":
+		_obstacle_instances.append(instance_id)
 	_refresh_counter(instance_id)
 	return state
 
@@ -348,9 +392,9 @@ func _node_owns_trigger(node: Dictionary) -> bool:
 	return false
 
 
-func _run_trigger(kind: String, name: String) -> void:
+func _run_trigger(kind: String, name: String, seed_selected: Dictionary = {}) -> void:
 	_trigger_stack.append({"kind": kind, "name": name})
-	_run_trigger_nodes(_program, {})
+	_run_trigger_nodes(_program, seed_selected)
 	_trigger_stack.pop_back()
 
 
@@ -511,6 +555,8 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 			return _filter_target(condition, selected, negate, kind)
 		"overlap":
 			return _filter_overlap(condition, selected, negate)
+		"backgroundCollision":
+			return _filter_background(condition, selected, negate)
 	return false
 
 
@@ -695,6 +741,160 @@ func _filter_overlap(condition: Dictionary, selected: Dictionary, negate: bool) 
 			if rect.intersects(_state_rect(other_state)):
 				hit = true
 				break
+		if _negate(hit, negate):
+			kept.append(instance_id)
+	selected[target] = kept
+	return kept.size() > 0
+
+
+func _sprite_of_state(state: Dictionary) -> Node:
+	var node = state.get("node")
+	if node == null:
+		return null
+	return node.get_node_or_null("Sprite")
+
+
+func _state_texture(state: Dictionary) -> Texture2D:
+	var sprite = _sprite_of_state(state)
+	if sprite == null:
+		return null
+	if sprite is AnimatedSprite2D:
+		var animated := sprite as AnimatedSprite2D
+		if animated.sprite_frames == null:
+			return null
+		var animation := str(animated.animation)
+		if animated.sprite_frames.get_frame_count(animation) <= 0:
+			return null
+		return animated.sprite_frames.get_frame_texture(animation, animated.frame)
+	if sprite is Sprite2D:
+		return (sprite as Sprite2D).texture
+	return null
+
+
+func _collision_image_for_state(state: Dictionary) -> Image:
+	var texture := _state_texture(state)
+	if texture == null:
+		return null
+	var key := str(texture.resource_path)
+	if key.is_empty():
+		key = str(texture.get_instance_id())
+	if _collision_masks.has(key):
+		var cached = _collision_masks.get(key)
+		if cached is Image:
+			return cached as Image
+		return null
+	var image := texture.get_image()
+	if image == null:
+		_collision_masks[key] = null
+		return null
+	if image.is_compressed():
+		image.decompress()
+	_collision_masks[key] = image
+	return image
+
+
+func _collision_shape_for_state(state: Dictionary) -> Dictionary:
+	var node = state.get("node")
+	if not (node is Node2D):
+		return {}
+	var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
+	var fine := str(definition.get("collision", "fine")) != "box"
+	var image: Image = null
+	if fine:
+		image = _collision_image_for_state(state)
+	if image != null:
+		var sprite = _sprite_of_state(state)
+		var offset := Vector2.ZERO
+		if sprite != null and (sprite is Sprite2D or sprite is AnimatedSprite2D):
+			offset = sprite.offset
+		return {
+			"rect": Rect2((node as Node2D).position + offset, Vector2(image.get_width(), image.get_height())),
+			"image": image,
+		}
+	var width := float(definition.get("width", 0.0))
+	var height := float(definition.get("height", 0.0))
+	if width <= 0.0 or height <= 0.0:
+		return {}
+	var origin = definition.get("origin", [0, 0])
+	var origin_point := Vector2(float(origin[0]), float(origin[1]))
+	return {
+		"rect": Rect2((node as Node2D).position - origin_point, Vector2(width, height)),
+		"image": null,
+	}
+
+
+func _collision_masks_overlap(first: Dictionary, second: Dictionary) -> bool:
+	var first_rect: Rect2 = first.get("rect", Rect2())
+	var second_rect: Rect2 = second.get("rect", Rect2())
+	if not first_rect.intersects(second_rect):
+		return false
+	var first_image = first.get("image", null)
+	var second_image = second.get("image", null)
+	if not (first_image is Image) or not (second_image is Image):
+		return true
+	var first_pixels := first_image as Image
+	var second_pixels := second_image as Image
+	var x_start := int(ceil(max(first_rect.position.x, second_rect.position.x)))
+	var y_start := int(ceil(max(first_rect.position.y, second_rect.position.y)))
+	var x_end := int(floor(min(first_rect.position.x + first_rect.size.x, second_rect.position.x + second_rect.size.x)))
+	var y_end := int(floor(min(first_rect.position.y + first_rect.size.y, second_rect.position.y + second_rect.size.y)))
+	var first_x := int(round(first_rect.position.x))
+	var first_y := int(round(first_rect.position.y))
+	var second_x := int(round(second_rect.position.x))
+	var second_y := int(round(second_rect.position.y))
+	for y in range(y_start, y_end):
+		for x in range(x_start, x_end):
+			var ax := x - first_x
+			var ay := y - first_y
+			var bx := x - second_x
+			var by := y - second_y
+			if ax < 0 or ay < 0 or bx < 0 or by < 0:
+				continue
+			if ax >= first_pixels.get_width() or ay >= first_pixels.get_height():
+				continue
+			if bx >= second_pixels.get_width() or by >= second_pixels.get_height():
+				continue
+			if first_pixels.get_pixel(ax, ay).a > 0.0 and second_pixels.get_pixel(bx, by).a > 0.0:
+				return true
+	return false
+
+
+func _background_hit(instance_id: String, state: Dictionary) -> bool:
+	var shape := _collision_shape_for_state(state)
+	if shape.is_empty():
+		return false
+	var layer := int(state.get("layer", -1))
+	for obstacle_id in _obstacle_instances:
+		var obstacle_key := str(obstacle_id)
+		if obstacle_key == instance_id:
+			continue
+		var obstacle_state: Dictionary = _instances.get(obstacle_key, {})
+		if obstacle_state.is_empty() or not bool(obstacle_state.get("alive", false)):
+			continue
+		if layer >= 0 and int(obstacle_state.get("layer", -1)) != layer:
+			continue
+		var other_shape := _collision_shape_for_state(obstacle_state)
+		if other_shape.is_empty():
+			continue
+		if _collision_masks_overlap(shape, other_shape):
+			return true
+	return false
+
+
+func _filter_background(condition: Dictionary, selected: Dictionary, negate: bool) -> bool:
+	var target := str(condition.get("target", ""))
+	var ids: Array
+	if selected.has(target):
+		ids = selected[target]
+	else:
+		ids = _all_alive(target)
+		selected[target] = ids
+	var kept: Array = []
+	for instance_id in ids:
+		var state: Dictionary = _instances.get(str(instance_id), {})
+		if state.is_empty() or not bool(state.get("alive", false)):
+			continue
+		var hit := _background_hit(str(instance_id), state)
 		if _negate(hit, negate):
 			kept.append(instance_id)
 	selected[target] = kept
@@ -916,6 +1116,21 @@ func _eval_object_expression(instruction: Dictionary, selected: Dictionary, curr
 				return float(target_state.get("counterMinimum", 0.0))
 			82:
 				return float(target_state.get("counterMaximum", 0.0))
+	if object_type == 37:
+		match expression_id:
+			80:
+				return float(target_state.get("msOutX", 0.0))
+			81:
+				return float(target_state.get("msOutY", 0.0))
+			82:
+				return float(target_state.get("msCurrentFixed", 0))
+			83:
+				var ms_entries = target_state.get("msEntries", [])
+				return float(ms_entries.size()) if typeof(ms_entries) == TYPE_ARRAY else 0.0
+			84:
+				return float(target_state.get("msObjStep", 0))
+			85:
+				return float(target_state.get("msTotal", 0))
 	match expression_id:
 		1:
 			if node is Node2D:
@@ -1021,6 +1236,9 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 			continue
 		if kind == "centerDisplay":
 			_center_display_action(action, selected)
+			continue
+		if kind == "msPrepare" or kind == "msCommence" or kind == "msPushOut" or kind == "msAddObject" or kind == "msKeepIn" or kind == "msRelease":
+			_execute_move_safely_action(kind, action, selected)
 			continue
 		var target := str(action.get("target", ""))
 		var ids: Array
@@ -1219,6 +1437,215 @@ func _apply_action(kind: String, action: Dictionary, instance_id: String, state:
 				counter = clamp(counter, minimum, maximum)
 			state["counter"] = counter
 			_refresh_counter(instance_id)
+
+
+func _execute_move_safely_action(kind: String, action: Dictionary, selected: Dictionary) -> void:
+	var target := str(action.get("target", ""))
+	var ids: Array
+	if selected.has(target):
+		ids = selected[target]
+	else:
+		ids = _all_alive(target)
+	for instance_id in ids:
+		var state: Dictionary = _instances.get(str(instance_id), {})
+		if state.is_empty() or not bool(state.get("alive", false)):
+			continue
+		match kind:
+			"msPrepare":
+				_ms_prepare(state)
+			"msCommence":
+				_ms_commence(str(instance_id), state)
+			"msPushOut":
+				_ms_push_out(str(instance_id), state)
+			"msAddObject":
+				_ms_add_object(action, state, selected, target)
+			"msKeepIn":
+				_ms_keep_in(state)
+			"msRelease":
+				state["msEntries"] = []
+
+
+func _ms_entry_alive(entry: Dictionary) -> bool:
+	var protected_state: Dictionary = _instances.get(str(entry.get("instanceId", "")), {})
+	return not protected_state.is_empty() and bool(protected_state.get("alive", false))
+
+
+func _ms_current_entry(state: Dictionary) -> Dictionary:
+	var entries = state.get("msEntries", [])
+	if typeof(entries) != TYPE_ARRAY:
+		return {}
+	var index := int(state.get("msEntryIndex", 0))
+	if index < 0 or index >= (entries as Array).size():
+		return {}
+	var entry = entries[index]
+	return entry if typeof(entry) == TYPE_DICTIONARY else {}
+
+
+func _ms_prepare(state: Dictionary) -> void:
+	var entries = state.get("msEntries", [])
+	if typeof(entries) != TYPE_ARRAY:
+		return
+	for entry in entries:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		if not _ms_entry_alive(entry):
+			continue
+		var protected_state: Dictionary = _instances.get(str(entry.get("instanceId", "")), {})
+		var node = protected_state.get("node")
+		if node is Node2D:
+			entry["oldX"] = (node as Node2D).position.x
+			entry["oldY"] = (node as Node2D).position.y
+
+
+func _ms_add_object(action: Dictionary, state: Dictionary, selected: Dictionary, target: String) -> void:
+	var object_target := str(action.get("target2", ""))
+	if object_target.is_empty():
+		return
+	var ids: Array
+	if selected.has(object_target):
+		ids = selected[object_target]
+	else:
+		ids = _all_alive(object_target)
+	var step := int(round(_action_value(action, selected, state, target)))
+	if step < 1:
+		step = 1
+	var entries = state.get("msEntries", [])
+	if typeof(entries) != TYPE_ARRAY:
+		entries = []
+	for instance_id in ids:
+		var protected_state: Dictionary = _instances.get(str(instance_id), {})
+		if protected_state.is_empty() or not bool(protected_state.get("alive", false)):
+			continue
+		var node = protected_state.get("node")
+		if not (node is Node2D):
+			continue
+		entries.append({
+			"instanceId": str(instance_id),
+			"oldX": (node as Node2D).position.x,
+			"oldY": (node as Node2D).position.y,
+			"step": step,
+		})
+	state["msEntries"] = entries
+
+
+func _ms_keep_in(state: Dictionary) -> void:
+	if bool(state.get("msPushing", false)):
+		state["msPushAgain"] = true
+	else:
+		state["msCur"] = int(state.get("msMaxd", 0))
+
+
+func _ms_place(state: Dictionary, distance: int) -> void:
+	var maxd := int(state.get("msMaxd", 0))
+	if maxd <= 0:
+		return
+	var old_x := float(state.get("msOldX", 0.0))
+	var old_y := float(state.get("msOldY", 0.0))
+	var new_x := float(state.get("msNewX", 0.0))
+	var new_y := float(state.get("msNewY", 0.0))
+	var out_x := int(old_x) + int((new_x - old_x) * float(distance) / float(maxd))
+	var out_y := int(old_y) + int((new_y - old_y) * float(distance) / float(maxd))
+	state["msOutX"] = float(out_x)
+	state["msOutY"] = float(out_y)
+	var entry := _ms_current_entry(state)
+	if entry.is_empty():
+		return
+	var protected_state: Dictionary = _instances.get(str(entry.get("instanceId", "")), {})
+	if protected_state.is_empty() or not bool(protected_state.get("alive", false)):
+		return
+	var node = protected_state.get("node")
+	if node is Node2D:
+		(node as Node2D).position = Vector2(out_x, out_y)
+
+
+func _ms_trigger_safety(instance_id: String, state: Dictionary) -> void:
+	var definition_id := str(state.get("definitionId", ""))
+	if definition_id.is_empty():
+		return
+	var entry := _ms_current_entry(state)
+	if not entry.is_empty():
+		var protected_state: Dictionary = _instances.get(str(entry.get("instanceId", "")), {})
+		if not protected_state.is_empty():
+			state["msCurrentFixed"] = int(protected_state.get("fixed", 0))
+	_run_trigger("safety", definition_id, {definition_id: [instance_id]})
+
+
+func _ms_commence(instance_id: String, state: Dictionary) -> void:
+	var entries = state.get("msEntries", [])
+	if typeof(entries) != TYPE_ARRAY:
+		return
+	state["msTotal"] = 0
+	state["msEntryIndex"] = 0
+	for entry_index in range((entries as Array).size()):
+		state["msEntryIndex"] = entry_index
+		var entry = entries[entry_index]
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		if not _ms_entry_alive(entry):
+			continue
+		var protected_state: Dictionary = _instances.get(str(entry.get("instanceId", "")), {})
+		var node = protected_state.get("node")
+		if not (node is Node2D):
+			continue
+		var old_x := float(entry.get("oldX", 0.0))
+		var old_y := float(entry.get("oldY", 0.0))
+		var new_x := (node as Node2D).position.x
+		var new_y := (node as Node2D).position.y
+		var delta_x := absi(int(old_x) - int(new_x))
+		var delta_y := absi(int(old_y) - int(new_y))
+		var maxd := maxi(delta_x, delta_y)
+		state["msOldX"] = old_x
+		state["msOldY"] = old_y
+		state["msNewX"] = new_x
+		state["msNewY"] = new_y
+		state["msMaxd"] = maxd
+		state["msPushing"] = false
+		if maxd == 0:
+			continue
+		var step := maxi(1, int(entry.get("step", 1)))
+		state["msCur"] = 1
+		state["msFirst"] = true
+		state["msFinished"] = false
+		state["msObjStep"] = 0
+		while true:
+			if not _ms_entry_alive(entry):
+				break
+			if not bool(state.get("msFirst", true)):
+				state["msCur"] = int(state.get("msCur", 0)) + step
+			else:
+				state["msFirst"] = false
+			var current := int(state.get("msCur", 0))
+			if current >= maxd:
+				if bool(state.get("msFinished", false)):
+					break
+				state["msFinished"] = true
+				state["msCur"] = maxd
+				current = maxd
+			_ms_place(state, current)
+			state["msTotal"] = int(state.get("msTotal", 0)) + 1
+			state["msObjStep"] = int(state.get("msObjStep", 0)) + 1
+			_ms_trigger_safety(instance_id, state)
+		state["msPushing"] = false
+
+
+func _ms_push_out(instance_id: String, state: Dictionary) -> void:
+	state["msPushAgain"] = true
+	if bool(state.get("msPushing", false)):
+		return
+	var entry := _ms_current_entry(state)
+	if entry.is_empty():
+		return
+	state["msPushing"] = true
+	var k := 0
+	while true:
+		k += 1
+		state["msPushAgain"] = false
+		_ms_place(state, int(state.get("msCur", 0)) - k)
+		_ms_trigger_safety(instance_id, state)
+		if not bool(state.get("msPushAgain", false)):
+			break
+	state["msFinished"] = true
+	state["msCur"] = int(state.get("msMaxd", 0))
 
 
 func _first_selected_state(target: String, selected: Dictionary) -> Dictionary:
@@ -1663,6 +2090,19 @@ func _set_animation_frame(state: Dictionary, frame: int) -> void:
 
 func _all_alive(definition_id: String) -> Array:
 	var result: Array = []
+	if _target_groups.has(definition_id):
+		var members = _target_groups.get(definition_id, [])
+		if typeof(members) == TYPE_ARRAY:
+			var seen: Dictionary = {}
+			for member in members:
+				for instance_id in _instances_by_definition.get(str(member), []):
+					if seen.has(instance_id):
+						continue
+					seen[instance_id] = true
+					var member_state: Dictionary = _instances.get(instance_id, {})
+					if not member_state.is_empty() and bool(member_state.get("alive", false)):
+						result.append(instance_id)
+		return result
 	for instance_id in _instances_by_definition.get(definition_id, []):
 		var state: Dictionary = _instances.get(instance_id, {})
 		if not state.is_empty() and bool(state.get("alive", false)):

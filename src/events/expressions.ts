@@ -9,7 +9,8 @@
  * owns the expression unsupported rather than silently evaluated as zero.
  */
 
-import type { EventExpressionIR, ProjectIR } from '../ir/types.ts';
+import type { DefinitionIR, EventExpressionIR, ProjectIR } from '../ir/types.ts';
+import { qualifierTargetKey } from './targets.ts';
 
 export type RuntimeExpressionInstruction =
   | number
@@ -102,6 +103,23 @@ const OBJECT_EXPRESSION_TYPES: ReadonlyMap<string, ValueType> = new Map([
 
 const COUNTER_EXPRESSIONS = new Set([80, 81, 82]);
 
+/** Move Safely 2 (extension id 37) object expressions with known semantics. */
+const MOVE_SAFELY2_EXPRESSIONS: ReadonlyMap<number, ValueType> = new Map([
+  [80, 'number'], // GetX
+  [81, 'number'], // GetY
+  [82, 'number'], // GetFixed
+  [83, 'number'], // Numberofobjects
+  [84, 'number'], // Getloopindex
+  [85, 'number'], // GetDistance
+]);
+
+function isMoveSafely2Definition(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  const name = definition.extensionName?.toLowerCase() ?? '';
+  return file === 'movesafely2.mfx' || name.includes('move safely 2');
+}
+
 /** True when an expression can carry the final value expected by the caller. */
 export function expressionResultType(
   expressions: readonly EventExpressionIR[] | undefined,
@@ -192,15 +210,34 @@ function compileTokens(
       return 'number';
     }
     if (token.objectType > 0) {
-      const target = token.targetDefinitionId;
-      if (target === undefined) return undefined;
-      const definition = project?.definitions.find((entry) => entry.id === target);
-      if (project !== undefined && definition === undefined) return undefined;
+      const targetKey =
+        token.targetDefinitionId !== undefined
+          ? token.targetDefinitionId
+          : token.targetQualifierId !== undefined
+            ? qualifierTargetKey(token.targetQualifierId)
+            : undefined;
+      if (targetKey === undefined) return undefined;
+      const targetIds =
+        token.targetDefinitionIds ?? (token.targetDefinitionId === undefined ? [] : [token.targetDefinitionId]);
+      if (targetIds.length === 0) return undefined;
+      const definitions: DefinitionIR[] = [];
+      for (const target of targetIds) {
+        const definition = project?.definitions.find((entry) => entry.id === target);
+        if (project !== undefined && definition === undefined) return undefined;
+        if (definition !== undefined) definitions.push(definition);
+      }
+      if (project !== undefined && definitions.length !== targetIds.length) return undefined;
       const counter = token.objectType === 7 && COUNTER_EXPRESSIONS.has(token.id);
       if (counter) {
-        if (definition === undefined || definition.kind !== 'text' || definition.sourceType !== 'counter') {
+        if (
+          !definitions.every(
+            (definition) => definition.kind === 'text' && definition.sourceType === 'counter',
+          )
+        ) {
           return undefined;
         }
+      } else if (token.objectType === 37 && MOVE_SAFELY2_EXPRESSIONS.has(token.id)) {
+        if (!definitions.every(isMoveSafely2Definition)) return undefined;
       } else {
         // Generic object expressions (coordinates, alterable values, ...)
         // are understood for the object kinds whose runtime data this
@@ -219,11 +256,15 @@ function compileTokens(
         op: 'object',
         objectType: token.objectType,
         id: token.id,
-        target,
+        target: targetKey,
         ...(token.index === undefined ? {} : { index: token.index }),
       });
       if (counter) return 'number';
-      return OBJECT_EXPRESSION_TYPES.get(String(token.id)) ?? 'number';
+      return (
+        MOVE_SAFELY2_EXPRESSIONS.get(token.id) ??
+        OBJECT_EXPRESSION_TYPES.get(String(token.id)) ??
+        'number'
+      );
     }
     return undefined;
   }
@@ -231,6 +272,20 @@ function compileTokens(
   function parseUnary(): ValueType | undefined {
     const token = tokenAt();
     if (token === undefined) return undefined;
+    // Fusion encodes unary minus/plus with the same token ids as subtraction
+    // and addition. Only at the start of a unary expression are they unambiguous.
+    if (token.objectType === 0 && (token.id === 4 || token.id === 2)) {
+      const kind = token.id;
+      cursor += 1;
+      const programStart = program.length;
+      const operand = parseUnary();
+      if (operand !== 'number') return undefined;
+      if (kind === 4) {
+        program.splice(programStart, 0, 0);
+        program.push({ op: 'binary', id: 4 });
+      }
+      return 'number';
+    }
     if (token.objectType === -1 && FUNCTIONS.has(token.id)) {
       const spec = FUNCTIONS.get(token.id);
       if (spec === undefined) return undefined;

@@ -19,6 +19,7 @@ import {
   type EventItemIR,
   type EventParameterIR,
   type EventPositionIR,
+  type EventQualifierIR,
   type ProjectIR,
   type Vec2,
 } from './types.ts';
@@ -166,6 +167,64 @@ function readOptionalInt(
   return result === null ? undefined : result;
 }
 
+function readOptionalStringArray(
+  value: unknown,
+  collector: Collector,
+  path: string,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  const raw = readArray(value, collector, path);
+  if (raw === null) return undefined;
+  const result: string[] = [];
+  for (const [index, item] of raw.entries()) {
+    const parsed = readString(item, collector, `${path}[${index}]`, 128);
+    if (parsed === null) return undefined;
+    result.push(parsed);
+  }
+  return result;
+}
+
+function readDefinitionExtras(
+  entry: Record<string, unknown>,
+  collector: Collector,
+  path: string,
+): {
+  obstacle?: 'solid' | 'platform';
+  collision?: 'box' | 'fine';
+  extensionName?: string;
+  extensionFile?: string;
+} {
+  const extras: {
+    obstacle?: 'solid' | 'platform';
+    collision?: 'box' | 'fine';
+    extensionName?: string;
+    extensionFile?: string;
+  } = {};
+  if (entry['obstacle'] !== undefined) {
+    if (entry['obstacle'] !== 'solid' && entry['obstacle'] !== 'platform') {
+      collector.fail('E_IR_INVALID', { path: `${path}.obstacle`, expected: 'solid or platform' }, `ir:${path}`);
+    } else {
+      extras.obstacle = entry['obstacle'];
+    }
+  }
+  if (entry['collision'] !== undefined) {
+    if (entry['collision'] !== 'box' && entry['collision'] !== 'fine') {
+      collector.fail('E_IR_INVALID', { path: `${path}.collision`, expected: 'box or fine' }, `ir:${path}`);
+    } else {
+      extras.collision = entry['collision'];
+    }
+  }
+  if (entry['extensionName'] !== undefined) {
+    const value = readString(entry['extensionName'], collector, `${path}.extensionName`, 256);
+    if (value !== null) extras.extensionName = value;
+  }
+  if (entry['extensionFile'] !== undefined) {
+    const value = readString(entry['extensionFile'], collector, `${path}.extensionFile`, 256);
+    if (value !== null) extras.extensionFile = value;
+  }
+  return extras;
+}
+
 function readEventString(
   value: unknown,
   collector: Collector,
@@ -206,6 +265,18 @@ function readEventPosition(
     value['parentDefinitionId'] === undefined
       ? undefined
       : readString(value['parentDefinitionId'], collector, `${path}.parentDefinitionId`, 128) ?? undefined;
+  const parentDefinitionIds = readOptionalStringArray(
+    value['parentDefinitionIds'],
+    collector,
+    `${path}.parentDefinitionIds`,
+  );
+  const parentQualifierId = readOptionalInt(
+    value['parentQualifierId'],
+    collector,
+    `${path}.parentQualifierId`,
+    0,
+    65535,
+  );
   if (
     objectInfoParent === null ||
     flags === null ||
@@ -232,6 +303,8 @@ function readEventPosition(
     objectInfoList,
     layer,
     ...(parentDefinitionId === undefined ? {} : { parentDefinitionId }),
+    ...(parentDefinitionIds === undefined ? {} : { parentDefinitionIds }),
+    ...(parentQualifierId === undefined ? {} : { parentQualifierId }),
   };
 }
 
@@ -255,6 +328,18 @@ function readEventExpression(
     value['targetDefinitionId'] === undefined
       ? undefined
       : readString(value['targetDefinitionId'], collector, `${path}.targetDefinitionId`, 128) ?? undefined;
+  const targetDefinitionIds = readOptionalStringArray(
+    value['targetDefinitionIds'],
+    collector,
+    `${path}.targetDefinitionIds`,
+  );
+  const targetQualifierId = readOptionalInt(
+    value['targetQualifierId'],
+    collector,
+    `${path}.targetQualifierId`,
+    0,
+    65535,
+  );
   let literal: number | string | undefined;
   const rawValue = value['value'];
   if (rawValue !== undefined) {
@@ -273,6 +358,8 @@ function readEventExpression(
     ...(objectInfoList === undefined ? {} : { objectInfoList }),
     ...(index === undefined ? {} : { index }),
     ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+    ...(targetDefinitionIds === undefined ? {} : { targetDefinitionIds }),
+    ...(targetQualifierId === undefined ? {} : { targetQualifierId }),
     ...(literal === undefined ? {} : { value: literal }),
   };
 }
@@ -317,12 +404,26 @@ function readEventParameter(
         raw['targetDefinitionId'] === undefined
           ? undefined
           : readString(raw['targetDefinitionId'], collector, `${path}.object.targetDefinitionId`, 128) ?? undefined;
+      const targetDefinitionIds = readOptionalStringArray(
+        raw['targetDefinitionIds'],
+        collector,
+        `${path}.object.targetDefinitionIds`,
+      );
+      const targetQualifierId = readOptionalInt(
+        raw['targetQualifierId'],
+        collector,
+        `${path}.object.targetQualifierId`,
+        0,
+        65535,
+      );
       if (objectInfo !== null && objectInfoList !== null && objectType !== null) {
         object = {
           objectInfo,
           objectInfoList,
           objectType,
           ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+          ...(targetDefinitionIds === undefined ? {} : { targetDefinitionIds }),
+          ...(targetQualifierId === undefined ? {} : { targetQualifierId }),
         };
       }
     }
@@ -381,6 +482,18 @@ function readEventParameter(
         raw['targetDefinitionId'] === undefined
           ? undefined
           : readString(raw['targetDefinitionId'], collector, `${path}.create.targetDefinitionId`, 128) ?? undefined;
+      const targetDefinitionIds = readOptionalStringArray(
+        raw['targetDefinitionIds'],
+        collector,
+        `${path}.create.targetDefinitionIds`,
+      );
+      const targetQualifierId = readOptionalInt(
+        raw['targetQualifierId'],
+        collector,
+        `${path}.create.targetQualifierId`,
+        0,
+        65535,
+      );
       const targetObjectType = readOptionalInt(raw['targetObjectType'], collector, `${path}.create.targetObjectType`, -32768, 32767);
       if (createPosition !== null && objectInstances !== null && objectInfo !== null) {
         create = {
@@ -388,6 +501,8 @@ function readEventParameter(
           objectInstances,
           objectInfo,
           ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+          ...(targetDefinitionIds === undefined ? {} : { targetDefinitionIds }),
+          ...(targetQualifierId === undefined ? {} : { targetQualifierId }),
           ...(targetObjectType === undefined ? {} : { targetObjectType }),
         };
       }
@@ -467,6 +582,29 @@ function readEventItem(
       );
     }
   }
+  const targetDefinitionIds = readOptionalStringArray(
+    value['targetDefinitionIds'],
+    collector,
+    `${path}.targetDefinitionIds`,
+  );
+  if (targetDefinitionIds !== undefined) {
+    for (const [targetIndex, targetId] of targetDefinitionIds.entries()) {
+      if (!definitionIds.includes(targetId)) {
+        collector.fail(
+          'E_UNRESOLVED_REFERENCE',
+          { path: `${path}.targetDefinitionIds[${targetIndex}]`, target: targetId },
+          `ir:${path}`,
+        );
+      }
+    }
+  }
+  const targetQualifierId = readOptionalInt(
+    value['targetQualifierId'],
+    collector,
+    `${path}.targetQualifierId`,
+    0,
+    65535,
+  );
   if (value['parametersTruncated'] !== undefined && typeof value['parametersTruncated'] !== 'boolean') {
     collector.fail('E_IR_INVALID', { path: `${path}.parametersTruncated`, expected: 'boolean' }, `ir:${path}`);
   }
@@ -481,6 +619,8 @@ function readEventItem(
     ...(definitionType === undefined ? {} : { definitionType }),
     ...(identifier === undefined ? {} : { identifier }),
     ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+    ...(targetDefinitionIds === undefined ? {} : { targetDefinitionIds }),
+    ...(targetQualifierId === undefined ? {} : { targetQualifierId }),
     ...(value['parametersTruncated'] === true ? { parametersTruncated: true } : {}),
   };
 }
@@ -810,6 +950,15 @@ export function validateIr(document: unknown): IrValidation {
 
   const definitionIds: string[] = [];
   const animationsByDefinition = new Map<number, ActiveAnimationIR[]>();
+  const definitionExtras = new Map<
+    number,
+    {
+      obstacle?: 'solid' | 'platform';
+      collision?: 'box' | 'fine';
+      extensionName?: string;
+      extensionFile?: string;
+    }
+  >();
   const assetIdSet = new Set(imageAssetIds);
   for (const [index, entry] of definitions.entries()) {
     const path = `definitions[${index}]`;
@@ -818,6 +967,9 @@ export function validateIr(document: unknown): IrValidation {
       continue;
     }
     const definitionId = readString(entry['id'], collector, `${path}.id`, 128);
+    if (entry['kind'] === 'active' || entry['kind'] === 'empty') {
+      definitionExtras.set(index, readDefinitionExtras(entry, collector, path));
+    }
     if (entry['kind'] === 'text') {
       readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
       readString(entry['text'], collector, `${path}.text`, limitValue('maxStringBytes'));
@@ -919,6 +1071,8 @@ export function validateIr(document: unknown): IrValidation {
   const frameIndexes = new Set<number>();
   const layerIdsByFrame = new Map<string, Set<string>>();
   const eventsByFrame = new Map<string, EventIR[]>();
+  const qualifiersByFrame = new Map<string, EventQualifierIR[]>();
+  const collisionMasksIncompleteByFrame = new Map<string, boolean>();
   for (const [index, entry] of frames.entries()) {
     const path = `frames[${index}]`;
     if (!isRecord(entry)) {
@@ -960,6 +1114,55 @@ export function validateIr(document: unknown): IrValidation {
       const parsedEvents = readEvents(entry['events'], collector, `${path}.events`, definitionIds);
       if (parsedEvents !== null) {
         if (frameId !== null) eventsByFrame.set(frameId, parsedEvents);
+      }
+    }
+    if (entry['collisionMasksIncomplete'] !== undefined) {
+      if (typeof entry['collisionMasksIncomplete'] !== 'boolean') {
+        collector.fail(
+          'E_IR_INVALID',
+          { path: `${path}.collisionMasksIncomplete`, expected: 'boolean' },
+          `ir:${path}`,
+        );
+      } else if (frameId !== null && entry['collisionMasksIncomplete']) {
+        collisionMasksIncompleteByFrame.set(frameId, true);
+      }
+    }
+    if (entry['eventQualifiers'] !== undefined) {
+      const rawQualifiers = readArray(entry['eventQualifiers'], collector, `${path}.eventQualifiers`);
+      if (rawQualifiers !== null) {
+        const qualifiers: EventQualifierIR[] = [];
+        for (const [qualifierIndex, rawQualifier] of rawQualifiers.entries()) {
+          const qualifierPath = `${path}.eventQualifiers[${qualifierIndex}]`;
+          if (!isRecord(rawQualifier)) {
+            collector.fail('E_IR_INVALID', { path: qualifierPath, expected: 'object' }, `ir:${qualifierPath}`);
+            continue;
+          }
+          const qualifier = readInt(rawQualifier['qualifier'], collector, `${qualifierPath}.qualifier`, 0, 65535);
+          const handle = readInt(rawQualifier['id'], collector, `${qualifierPath}.id`, 0, 65535);
+          const itemType = readInt(rawQualifier['itemType'], collector, `${qualifierPath}.itemType`, -32768, 32767);
+          const name = readString(rawQualifier['name'], collector, `${qualifierPath}.name`, 256);
+          const members = readOptionalStringArray(rawQualifier['definitionIds'], collector, `${qualifierPath}.definitionIds`);
+          if (qualifier === null || handle === null || itemType === null || name === null || members === undefined) {
+            continue;
+          }
+          for (const [memberIndex, member] of members.entries()) {
+            if (!definitionIds.includes(member)) {
+              collector.fail(
+                'E_UNRESOLVED_REFERENCE',
+                { path: `${qualifierPath}.definitionIds[${memberIndex}]`, target: member },
+                `ir:${qualifierPath}`,
+              );
+            }
+          }
+          qualifiers.push({
+            id: handle,
+            qualifier,
+            name,
+            itemType,
+            definitionIds: members,
+          });
+        }
+        if (frameId !== null && qualifiers.length > 0) qualifiersByFrame.set(frameId, qualifiers);
       }
     }
     if (frameId !== null) {
@@ -1126,6 +1329,7 @@ export function validateIr(document: unknown): IrValidation {
             : {}),
         };
       }
+      const extras = definitionExtras.get(definitionIndex) ?? {};
       if (record['kind'] === 'empty') {
         return {
           id: String(record['id']),
@@ -1135,6 +1339,7 @@ export function validateIr(document: unknown): IrValidation {
           ...(Array.isArray(record['alterableValues'])
             ? { alterableValues: record['alterableValues'] as readonly number[] }
             : {}),
+          ...extras,
         };
       }
       return {
@@ -1151,6 +1356,7 @@ export function validateIr(document: unknown): IrValidation {
         ...(animationsByDefinition.has(definitionIndex)
           ? { animations: animationsByDefinition.get(definitionIndex) ?? [] }
           : {}),
+        ...extras,
       };
     }),
     frames: frames.map((entry) => {
@@ -1174,6 +1380,12 @@ export function validateIr(document: unknown): IrValidation {
         layers,
         ...(eventsByFrame.has(String(record['id']))
           ? { events: eventsByFrame.get(String(record['id'])) }
+          : {}),
+        ...(qualifiersByFrame.has(String(record['id']))
+          ? { eventQualifiers: qualifiersByFrame.get(String(record['id'])) }
+          : {}),
+        ...(collisionMasksIncompleteByFrame.get(String(record['id'])) === true
+          ? { collisionMasksIncomplete: true }
           : {}),
       };
     }),

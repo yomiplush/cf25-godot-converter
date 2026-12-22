@@ -147,6 +147,11 @@ export interface EventObjectRecord {
   /** Real frame object handle, for editor entries that describe one. */
   readonly frameHandle?: number;
   readonly instanceHandle?: number;
+  /**
+   * ObjectType 3 only: the stored qualifier/system identifier. Event-editor
+   * object groups use this field as their group id.
+   */
+  readonly systemQualifier?: number;
 }
 
 function ascii(bytes: Uint8Array, offset: number, length: number): string | null {
@@ -642,6 +647,7 @@ function readEventObjects(
     cursor += 2; // flags
     let frameHandle: number | undefined;
     let instanceHandle: number | undefined;
+    let systemQualifier: number | undefined;
     if (objectType === 1) {
       if (cursor + 8 > end) return null;
       frameHandle = view.getUint32(cursor, true);
@@ -658,6 +664,7 @@ function readEventObjects(
       }
     } else if (objectType === 3) {
       if (cursor + 2 > end) return null;
+      systemQualifier = view.getUint16(cursor, true);
       cursor += 2;
     }
     objects.push({
@@ -668,6 +675,7 @@ function readEventObjects(
       typeName: typeName.text,
       ...(frameHandle === undefined ? {} : { frameHandle }),
       ...(instanceHandle === undefined ? {} : { instanceHandle }),
+      ...(systemQualifier === undefined ? {} : { systemQualifier }),
     });
   }
   return { objects, next: cursor };

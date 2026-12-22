@@ -14,6 +14,7 @@
 
 import type {
   ActiveDefinitionIR,
+  DefinitionIR,
   EventExpressionIR,
   EventIR,
   EventItemIR,
@@ -28,8 +29,9 @@ import {
   evaluateNumericExpressionTokens,
   type RuntimeExpression,
 } from './expressions.ts';
+import { qualifierTargetKey } from './targets.ts';
 
-export type SupportReason = 'not-implemented' | 'parameters' | 'target';
+export type SupportReason = 'not-implemented' | 'parameters' | 'target' | 'mask';
 
 export interface RuntimeCondition {
   readonly kind:
@@ -51,6 +53,7 @@ export interface RuntimeCondition {
     | 'frameCompare'
     | 'fixedCompare'
     | 'overlap'
+    | 'backgroundCollision'
     | 'or'
     | 'orLogical'
     | 'once'
@@ -127,6 +130,12 @@ export interface RuntimeAction {
     | 'goToFrame'
     | 'restartFrame'
     | 'centerDisplay'
+    | 'msPrepare'
+    | 'msCommence'
+    | 'msPushOut'
+    | 'msAddObject'
+    | 'msKeepIn'
+    | 'msRelease'
     | 'groupActivate'
     | 'groupDeactivate'
     | 'playSample'
@@ -250,9 +259,9 @@ const CONDITION_HANDLERS = new Set([
   '2:-26', // Compare fixed value
   '2:-25', // Alterable flag is set
   '2:-24', // Alterable flag is reset
-  '2:-23', // Collision with the backdrop (still unsupported)
+  '2:-23', // Is overlapping a background/obstacle
   '2:-14', // Collision with another object
-  '2:-13', // Collision with the backdrop (still unsupported)
+  '2:-13', // Collision with the background (trigger variant)
   '2:-8', // Facing direction
   '2:-4', // Is overlapping another object
   '2:-3', // Animation is playing
@@ -263,6 +272,7 @@ const CONDITION_HANDLERS = new Set([
   '37:-27', // Extension: compare alterable value
   '37:-25', // Extension: alterable flag is set
   '37:-24', // Extension: alterable flag is reset
+  '37:-81', // Move Safely 2: On Safety trigger
 ]);
 
 const ACTION_HANDLERS = new Set([
@@ -320,6 +330,12 @@ const ACTION_HANDLERS = new Set([
   '37:33', // Extension: subtract alterable value
   '37:35', // Extension: set alterable flag
   '37:36', // Extension: clear alterable flag
+  '37:80', // Move Safely 2: Prepare Safety
+  '37:81', // Move Safely 2: Commence Safety Procedure
+  '37:82', // Move Safely 2: Stop Safety Procedure and push out
+  '37:83', // Move Safely 2: Add object to protection
+  '37:84', // Move Safely 2: Stop and keep in obstacle
+  '37:86', // Move Safely 2: Release protected objects
 ]);
 
 export const SUPPORTED_CONDITION_KEYS: readonly string[] = [...CONDITION_HANDLERS].sort();
@@ -450,13 +466,76 @@ function stringSupport(
     : { expression: compiled.expression };
 }
 
-function targetActive(item: EventItemIR, ir: ProjectIR): string | undefined {
-  if (item.targetDefinitionId === undefined) return undefined;
-  const definition = ir.definitions.find((entry) => entry.id === item.targetDefinitionId);
-  if (definition === undefined) return undefined;
-  if (definition.kind === 'active') return definition.id;
-  if (definition.kind === 'empty' && definition.sourceType === 'active') return definition.id;
-  return undefined;
+interface ResolvedTarget {
+  /** Target key used in the runtime JSON (definition id or qualifier:<id>). */
+  readonly key: string;
+  readonly definitionIds: readonly string[];
+  readonly qualifier: boolean;
+}
+
+interface TargetFields {
+  readonly targetDefinitionId?: string;
+  readonly targetDefinitionIds?: readonly string[];
+  readonly targetQualifierId?: number;
+}
+
+function resolveTargetFields(
+  fields: TargetFields,
+  ir: ProjectIR,
+): ResolvedTarget | undefined {
+  if (fields.targetDefinitionId !== undefined) {
+    const exists = ir.definitions.some((entry) => entry.id === fields.targetDefinitionId);
+    return exists
+      ? {
+          key: fields.targetDefinitionId,
+          definitionIds: [fields.targetDefinitionId],
+          qualifier: false,
+        }
+      : undefined;
+  }
+  if (
+    fields.targetDefinitionIds === undefined ||
+    fields.targetQualifierId === undefined ||
+    fields.targetDefinitionIds.length === 0
+  ) {
+    return undefined;
+  }
+  const known = new Set(ir.definitions.map((entry) => entry.id));
+  if (!fields.targetDefinitionIds.every((id) => known.has(id))) return undefined;
+  return {
+    key: qualifierTargetKey(fields.targetQualifierId),
+    definitionIds: fields.targetDefinitionIds,
+    qualifier: true,
+  };
+}
+
+function itemTarget(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  return resolveTargetFields(item, ir);
+}
+
+function definitionsOf(target: ResolvedTarget, ir: ProjectIR): DefinitionIR[] | undefined {
+  const definitions: DefinitionIR[] = [];
+  for (const id of target.definitionIds) {
+    const definition = ir.definitions.find((entry) => entry.id === id);
+    if (definition === undefined) return undefined;
+    definitions.push(definition);
+  }
+  return definitions;
+}
+
+function isActiveLike(definition: DefinitionIR): boolean {
+  return (
+    definition.kind === 'active' ||
+    (definition.kind === 'empty' && definition.sourceType === 'active')
+  );
+}
+
+function targetActive(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || !definitions.every(isActiveLike)) return undefined;
+  return target;
 }
 
 function hasDrawableAnimation(definition: ActiveDefinitionIR): boolean {
@@ -465,11 +544,17 @@ function hasDrawableAnimation(definition: ActiveDefinitionIR): boolean {
   );
 }
 
-function targetAnimatedActive(item: EventItemIR, ir: ProjectIR): ActiveDefinitionIR | undefined {
-  if (item.targetDefinitionId === undefined) return undefined;
-  const definition = ir.definitions.find((entry) => entry.id === item.targetDefinitionId);
+function targetAnimatedActive(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined) return undefined;
+  if (target.qualifier) {
+    return definitions.every(isActiveLike) ? target : undefined;
+  }
+  const definition = definitions[0];
   if (definition === undefined || definition.kind !== 'active') return undefined;
-  return hasDrawableAnimation(definition) ? definition : undefined;
+  return hasDrawableAnimation(definition) ? target : undefined;
 }
 
 function directionParameter(
@@ -509,18 +594,71 @@ function directionParameter(
     : { directionExpression: compiled.expression };
 }
 
-function targetCounter(item: EventItemIR, ir: ProjectIR): string | undefined {
-  if (item.targetDefinitionId === undefined) return undefined;
-  const definition = ir.definitions.find((entry) => entry.id === item.targetDefinitionId);
-  if (definition === undefined || definition.kind !== 'text') return undefined;
-  return definition.sourceType === 'counter' ? definition.id : undefined;
+function targetCounter(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined) return undefined;
+  const allCounters = definitions.every(
+    (definition) => definition.kind === 'text' && definition.sourceType === 'counter',
+  );
+  return allCounters ? target : undefined;
 }
 
-function targetAny(item: EventItemIR, ir: ProjectIR): string | undefined {
-  if (item.targetDefinitionId === undefined) return undefined;
-  return ir.definitions.some((entry) => entry.id === item.targetDefinitionId)
-    ? item.targetDefinitionId
-    : undefined;
+function targetAny(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  return itemTarget(item, ir);
+}
+
+function isMoveSafely2(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  const name = definition.extensionName?.toLowerCase() ?? '';
+  return file === 'movesafely2.mfx' || name.includes('move safely 2');
+}
+
+function targetMoveSafely2(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || !definitions.every(isMoveSafely2)) return undefined;
+  return target;
+}
+
+interface PositionTarget {
+  readonly supported: boolean;
+  readonly target?: ResolvedTarget;
+}
+
+function positionParentTarget(position: EventPositionIR, ir: ProjectIR): PositionTarget {
+  if (position.objectInfoParent === 0xffff) return { supported: true };
+  if (position.parentDefinitionId !== undefined) {
+    const target = resolveTargetFields(
+      { targetDefinitionId: position.parentDefinitionId },
+      ir,
+    );
+    return target === undefined ? { supported: false } : { supported: true, target };
+  }
+  if (
+    position.parentDefinitionIds !== undefined &&
+    position.parentQualifierId !== undefined
+  ) {
+    const target = resolveTargetFields(
+      {
+        targetDefinitionIds: position.parentDefinitionIds,
+        targetQualifierId: position.parentQualifierId,
+      },
+      ir,
+    );
+    return target === undefined ? { supported: false } : { supported: true, target };
+  }
+  return { supported: false };
+}
+
+function runtimePosition(
+  position: EventPositionIR,
+  parent: ResolvedTarget | undefined,
+): EventPositionIR {
+  return parent === undefined ? position : { ...position, parentDefinitionId: parent.key };
 }
 
 type AudioSupport =
@@ -557,6 +695,7 @@ function conditionSupport(
   condition: EventItemIR,
   ir: ProjectIR,
   structural: boolean,
+  frame: FrameIR,
 ): OccurrenceAnalysis {
   const key = keyOf(condition.objectType, condition.id);
   if (!CONDITION_HANDLERS.has(key)) {
@@ -678,7 +817,7 @@ function conditionSupport(
         compiled: {
           kind: 'counterCompare',
           negate,
-          target,
+          target: target.key,
           comparison: comparison.comparison,
           ...(comparison.value === undefined ? {} : { value: comparison.value }),
           ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
@@ -698,7 +837,7 @@ function conditionSupport(
         compiled: {
           kind: 'varCompare',
           negate,
-          target,
+          target: target.key,
           ...(index.valueIndex === undefined ? {} : { valueIndex: index.valueIndex }),
           ...(index.indexExpression === undefined ? {} : { indexExpression: index.indexExpression }),
           comparison: comparison.comparison,
@@ -724,7 +863,7 @@ function conditionSupport(
         compiled: {
           kind: set ? 'flagSet' : 'flagReset',
           negate,
-          target,
+          target: target.key,
           ...(flagValue.value === undefined ? {} : { flagIndex: Math.trunc(flagValue.value) }),
           ...(flagValue.expression === undefined ? {} : { indexExpression: flagValue.expression }),
         },
@@ -740,7 +879,7 @@ function conditionSupport(
         compiled: {
           kind: 'fixedCompare',
           negate,
-          target,
+          target: target.key,
           comparison: comparison.comparison,
           ...(comparison.value === undefined ? {} : { value: comparison.value }),
           ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
@@ -754,7 +893,7 @@ function conditionSupport(
       if (parameter?.int === undefined || parameter.int < 0) return unsupported('parameters');
       return {
         supported: true,
-        compiled: { kind: 'facing', negate, target, directionMask: parameter.int },
+        compiled: { kind: 'facing', negate, target: target.key, directionMask: parameter.int },
       };
     }
     case '2:-17':
@@ -768,7 +907,7 @@ function conditionSupport(
         compiled: {
           kind: 'posCompare',
           negate,
-          target,
+          target: target.key,
           axis: key === '2:-17' ? 'x' : 'y',
           comparison: comparison.comparison,
           ...(comparison.value === undefined ? {} : { value: comparison.value }),
@@ -786,7 +925,7 @@ function conditionSupport(
         compiled: {
           kind: 'animPlaying',
           negate,
-          target: target.id,
+          target: target.key,
           ...(animation.animationIndex === undefined ? {} : { animationIndex: animation.animationIndex }),
           ...(animation.expression === undefined ? {} : { animationExpression: animation.expression }),
         },
@@ -802,7 +941,7 @@ function conditionSupport(
         compiled: {
           kind: 'animEnded',
           negate,
-          target: target.id,
+          target: target.key,
           ...(animation.animationIndex === undefined ? {} : { animationIndex: animation.animationIndex }),
           ...(animation.expression === undefined ? {} : { animationExpression: animation.expression }),
         },
@@ -818,7 +957,7 @@ function conditionSupport(
         compiled: {
           kind: 'frameCompare',
           negate,
-          target: target.id,
+          target: target.key,
           comparison: comparison.comparison,
           ...(comparison.value === undefined ? {} : { value: comparison.value }),
           ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
@@ -828,13 +967,29 @@ function conditionSupport(
     case '2:-4':
     case '2:-14': {
       const target = targetActive(condition, ir);
-      const other = findParameter(condition, 1)?.object?.targetDefinitionId;
+      const reference = findParameter(condition, 1)?.object;
+      const other = reference === undefined ? undefined : resolveTargetFields(reference, ir);
       if (target === undefined) return unsupported('target');
       if (other === undefined) return unsupported('target');
       return {
         supported: true,
-        compiled: { kind: 'overlap', negate, target, target2: other },
+        compiled: { kind: 'overlap', negate, target: target.key, target2: other.key },
       };
+    }
+    case '2:-23':
+    case '2:-13': {
+      if (frame.collisionMasksIncomplete === true) return unsupported('mask');
+      const target = targetActive(condition, ir);
+      if (target === undefined) return unsupported('target');
+      return {
+        supported: true,
+        compiled: { kind: 'backgroundCollision', negate, target: target.key },
+      };
+    }
+    case '37:-81': {
+      const target = targetMoveSafely2(condition, ir);
+      if (target === undefined) return unsupported('target');
+      return { supported: true, compiled: { kind: 'onSafety', negate, target: target.key } };
     }
     default:
       return { supported: false, reason: 'not-implemented' };
@@ -972,12 +1127,8 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   if (key === '-5:0') {
     const create = findParameter(action, 9)?.create;
     if (create?.targetDefinitionId === undefined) return unsupported(create === undefined ? 'parameters' : 'target');
-    if (
-      create.position.objectInfoParent !== 0xffff &&
-      create.position.parentDefinitionId === undefined
-    ) {
-      return unsupported('target');
-    }
+    const parent = positionParentTarget(create.position, ir);
+    if (!parent.supported) return unsupported('target');
     if (!ir.definitions.some((definition) => definition.id === create.targetDefinitionId)) {
       return unsupported('target');
     }
@@ -986,7 +1137,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       compiled: {
         kind: 'create',
         createTarget: create.targetDefinitionId,
-        createPosition: create.position,
+        createPosition: runtimePosition(create.position, parent.target),
         objectInstances: create.objectInstances,
       },
     };
@@ -1001,7 +1152,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: key === '7:80' ? 'setCounter' : key === '7:81' ? 'addCounter' : 'subCounter',
-        target,
+        target: target.key,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
@@ -1035,7 +1186,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind,
-        target,
+        target: target.key,
         ...(index.valueIndex === undefined ? {} : { valueIndex: index.valueIndex }),
         ...(index.indexExpression === undefined ? {} : { indexExpression: index.indexExpression }),
         ...(value.value === undefined ? {} : { value: value.value }),
@@ -1061,7 +1212,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: key.endsWith(':35') ? 'setFlag' : 'clrFlag',
-        target,
+        target: target.key,
         ...(flag.value === undefined ? {} : { flagIndex: Math.trunc(flag.value) }),
         ...(flag.expression === undefined ? {} : { indexExpression: flag.expression }),
       },
@@ -1070,7 +1221,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
 
   if (key === '2:23' || key === '2:18') {
     const target =
-      key === '2:18' ? targetAnimatedActive(action, ir)?.id : targetActive(action, ir);
+      key === '2:18' ? targetAnimatedActive(action, ir) : targetActive(action, ir);
     if (target === undefined) return unsupported('target');
     const parameter = directionParameter(action, ir);
     if (parameter === undefined) return unsupported('parameters');
@@ -1078,7 +1229,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: key === '2:23' ? 'setDirection' : 'forceDirection',
-        target,
+        target: target.key,
         ...(parameter.direction === undefined ? {} : { direction: parameter.direction }),
         ...(parameter.directionExpression === undefined
           ? {}
@@ -1094,19 +1245,24 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     const animation = animationSupport(action, ir);
     if (animation === undefined) return unsupported('parameters');
     if (animation.animationIndex !== undefined) {
-      const entry = target.animations?.[animation.animationIndex];
-      if (
-        entry === undefined ||
-        !entry.directions.some((direction) => direction.frames.length > 0)
-      ) {
-        return unsupported('parameters');
+      const definitions = definitionsOf(target, ir);
+      if (definitions === undefined) return unsupported('target');
+      for (const definition of definitions) {
+        if (definition.kind !== 'active') continue;
+        const entry = definition.animations?.[animation.animationIndex];
+        if (
+          entry === undefined ||
+          !entry.directions.some((direction) => direction.frames.length > 0)
+        ) {
+          return unsupported('parameters');
+        }
       }
     }
     return {
       supported: true,
       compiled: {
         kind: 'setAnimation',
-        target: target.id,
+        target: target.key,
         ...(animation.animationIndex === undefined
           ? {}
           : { animationIndex: animation.animationIndex }),
@@ -1126,7 +1282,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: 'setFrame',
-        target: target.id,
+        target: target.key,
         ...(frame.frame === undefined ? {} : { frame: frame.frame }),
         ...(frame.expression === undefined ? {} : { frameExpression: frame.expression }),
       },
@@ -1148,7 +1304,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
               : key === '2:22'
                 ? 'restoreAnimationSpeed'
                 : 'restoreFrame';
-    return { supported: true, compiled: { kind, target: target.id } };
+    return { supported: true, compiled: { kind, target: target.key } };
   }
 
   if (key === '2:19') {
@@ -1160,9 +1316,51 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: 'setAnimationSpeed',
-        target: target.id,
+        target: target.key,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (
+    key === '37:80' ||
+    key === '37:81' ||
+    key === '37:82' ||
+    key === '37:84' ||
+    key === '37:86'
+  ) {
+    const target = targetMoveSafely2(action, ir);
+    if (target === undefined) return unsupported('target');
+    const kind =
+      key === '37:80'
+        ? 'msPrepare'
+        : key === '37:81'
+          ? 'msCommence'
+          : key === '37:82'
+            ? 'msPushOut'
+            : key === '37:84'
+              ? 'msKeepIn'
+              : 'msRelease';
+    return { supported: true, compiled: { kind, target: target.key } };
+  }
+
+  if (key === '37:83') {
+    const target = targetMoveSafely2(action, ir);
+    if (target === undefined) return unsupported('target');
+    const reference = findParameter(action, 1)?.object;
+    const other = reference === undefined ? undefined : resolveTargetFields(reference, ir);
+    if (other === undefined) return unsupported('target');
+    const step = compileValue(findParameter(action, 22), ir);
+    if (step === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'msAddObject',
+        target: target.key,
+        target2: other.key,
+        ...(step.value === undefined ? {} : { value: step.value }),
+        ...(step.expression === undefined ? {} : { expression: step.expression }),
       },
     };
   }
@@ -1180,7 +1378,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: 'setSpeed',
-        target,
+        target: target.key,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
@@ -1196,7 +1394,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: 'setDeceleration',
-        target,
+        target: target.key,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
@@ -1212,7 +1410,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind: key === '2:2' ? 'setX' : 'setY',
-        target,
+        target: target.key,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
@@ -1224,21 +1422,22 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     if (target === undefined) return unsupported('target');
     const parameter = findParameter(action, 16);
     if (parameter?.position === undefined) return unsupported('parameters');
+    const parent = positionParentTarget(parameter.position, ir);
+    if (!parent.supported) return unsupported('target');
     if (parameter.position.objectInfoParent === 0xffff) {
       return {
         supported: true,
         compiled: {
           kind: 'setPosition',
-          target,
+          target: target.key,
           x: parameter.position.x,
           y: parameter.position.y,
         },
       };
     }
-    if (parameter.position.parentDefinitionId === undefined) return unsupported('target');
     return {
       supported: true,
-      compiled: { kind: 'setPosition', target, position: parameter.position },
+      compiled: { kind: 'setPosition', target: target.key, position: runtimePosition(parameter.position, parent.target) },
     };
   }
 
@@ -1247,23 +1446,23 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     if (target === undefined) return unsupported('target');
     const position = findParameter(action, 16)?.position;
     if (position === undefined) return unsupported('parameters');
-    if (position.objectInfoParent !== 0xffff && position.parentDefinitionId === undefined) {
-      return unsupported('target');
-    }
-    return { supported: true, compiled: { kind: 'lookAt', target, position } };
+    const parent = positionParentTarget(position, ir);
+    if (!parent.supported) return unsupported('target');
+    return { supported: true, compiled: { kind: 'lookAt', target: target.key, position: runtimePosition(position, parent.target) } };
   }
 
   if (key === '2:59' || key === '2:60') {
     const target = targetAny(action, ir);
-    const other = findParameter(action, 1)?.object?.targetDefinitionId;
+    const reference = findParameter(action, 1)?.object;
+    const other = reference === undefined ? undefined : resolveTargetFields(reference, ir);
     if (target === undefined) return unsupported('target');
     if (other === undefined) return unsupported('target');
     return {
       supported: true,
       compiled: {
         kind: key === '2:59' ? 'moveBefore' : 'moveAfter',
-        target,
-        target2: other,
+        target: target.key,
+        target2: other.key,
       },
     };
   }
@@ -1287,7 +1486,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
             : key === '2:57'
               ? 'moveToFront'
               : 'moveToBack';
-    return { supported: true, compiled: { kind, target } };
+    return { supported: true, compiled: { kind, target: target.key } };
   }
 
   return { supported: false, reason: 'not-implemented' };
@@ -1297,7 +1496,7 @@ function isSkipAction(action: EventItemIR): boolean {
   return action.objectType === -1 && action.id === 0;
 }
 
-function analyzeLine(event: EventIR, ir: ProjectIR): EventLineAnalysis {
+function analyzeLine(event: EventIR, ir: ProjectIR, frame: FrameIR): EventLineAnalysis {
   const groupCondition = event.conditions.find(
     (condition) => condition.objectType === -1 && condition.id === -10,
   );
@@ -1335,7 +1534,7 @@ function analyzeLine(event: EventIR, ir: ProjectIR): EventLineAnalysis {
 
   const structural = false;
   const conditions = event.conditions.map((condition) =>
-    conditionSupport(condition, ir, structural),
+    conditionSupport(condition, ir, structural, frame),
   );
   const actions = event.actions.map((action) => actionSupport(action, ir));
   const allSupported =
@@ -1443,7 +1642,7 @@ function buildFrameAnalysis(
 
 export function analyzeProjectEvents(ir: ProjectIR): EventAnalysis {
   const frames = ir.frames.map((frame) => {
-    const lines = (frame.events ?? []).map((event) => analyzeLine(event, ir));
+    const lines = (frame.events ?? []).map((event) => analyzeLine(event, ir, frame));
     return buildFrameAnalysis(frame, lines);
   });
   const totals = {

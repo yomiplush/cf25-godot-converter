@@ -78,6 +78,7 @@ export type SyntheticObject =
       readonly handle?: number;
       readonly name?: string;
       readonly animations?: readonly SyntheticAnimation[];
+      readonly qualifiers?: readonly number[];
     }
   | {
       readonly kind: 'extension';
@@ -86,6 +87,32 @@ export type SyntheticObject =
       readonly animations?: readonly SyntheticAnimation[];
       readonly extensionName?: string;
       readonly fileName?: string;
+      readonly qualifiers?: readonly number[];
+    }
+  | {
+      readonly kind: 'backdrop';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly obstacleType?: number;
+      readonly collisionType?: number;
+      readonly imageHandle?: number;
+    }
+  | {
+      readonly kind: 'quick-backdrop';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly obstacleType?: number;
+      readonly collisionType?: number;
+      readonly width?: number;
+      readonly height?: number;
+      readonly shape?: number;
+      readonly borderSize?: number;
+      readonly borderColor?: number;
+      readonly fillType?: number;
+      readonly color1?: number;
+      readonly color2?: number;
+      readonly flags?: number;
+      readonly imageHandle?: number;
     }
   | {
       readonly kind: 'score';
@@ -395,6 +422,166 @@ export function buildSyntheticAudioEventArea(
   return area.toBytes();
 }
 
+export interface SyntheticEventParameterSpec {
+  readonly code: number;
+  /** Comparison for expression-bearing parameter codes. */
+  readonly comparison?: number;
+  /** One LONG literal expression token; omit for non-expression parameters. */
+  readonly literal?: number;
+  readonly short?: number;
+  readonly int?: number;
+  readonly object?: {
+    readonly objectInfo: number;
+    readonly objectInfoList: number;
+    readonly objectType: number;
+  };
+}
+
+export interface SyntheticEventItemSpec {
+  readonly objectType: number;
+  readonly id: number;
+  readonly flags?: number;
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
+  readonly definitionType?: number;
+  readonly identifier?: number;
+  readonly parameters?: readonly SyntheticEventParameterSpec[];
+}
+
+export interface SyntheticEventSpec {
+  readonly conditions: readonly SyntheticEventItemSpec[];
+  readonly actions: readonly SyntheticEventItemSpec[];
+  readonly flags?: number;
+  readonly level?: number;
+}
+
+export interface SyntheticEventObjectSpec {
+  readonly handle: number;
+  readonly objectType: number;
+  readonly itemType: number;
+  readonly name: string;
+  readonly typeName: string;
+  readonly frameHandle?: number;
+  readonly instanceHandle?: number;
+  readonly systemQualifier?: number;
+}
+
+const EXPRESSION_PARAMETER_CODES: ReadonlySet<number> = new Set([
+  15, 22, 23, 27, 28, 45, 46, 52, 53, 54, 59, 62,
+]);
+
+function writeSyntheticParameter(
+  writer: Writer,
+  parameter: SyntheticEventParameterSpec,
+): void {
+  if (EXPRESSION_PARAMETER_CODES.has(parameter.code) && parameter.literal !== undefined) {
+    const size = 4 + 2 + 10 + 4;
+    writer.u16(size).u16(parameter.code);
+    writer.i16(parameter.comparison ?? 0);
+    writer.i16(-1).i16(0).u16(10).i32(parameter.literal);
+    writer.i16(0).i16(0);
+    return;
+  }
+  if (parameter.code === 1 && parameter.object !== undefined) {
+    writer.u16(10).u16(parameter.code);
+    writer.i16(parameter.object.objectInfoList);
+    writer.u16(parameter.object.objectInfo);
+    writer.i16(parameter.object.objectType);
+    return;
+  }
+  if (parameter.short !== undefined) {
+    writer.u16(6).u16(parameter.code).i16(parameter.short);
+    return;
+  }
+  if (parameter.int !== undefined) {
+    writer.u16(8).u16(parameter.code).i32(parameter.int);
+    return;
+  }
+  writer.u16(4).u16(parameter.code);
+}
+
+function writeSyntheticEventItem(
+  writer: Writer,
+  item: SyntheticEventItemSpec,
+  condition: boolean,
+): void {
+  const parameters = item.parameters ?? [];
+  const header = condition ? 16 : 14;
+  const parameterBytes = parameters.reduce((sum, parameter) => {
+    if (EXPRESSION_PARAMETER_CODES.has(parameter.code) && parameter.literal !== undefined) return sum + 20;
+    if (parameter.code === 1 && parameter.object !== undefined) return sum + 10;
+    if (parameter.short !== undefined) return sum + 6;
+    if (parameter.int !== undefined) return sum + 8;
+    return sum + 4;
+  }, 0);
+  writer.u16(header + parameterBytes);
+  writer.i16(item.objectType);
+  writer.i16(item.id);
+  writer.u16(item.objectInfo ?? 0);
+  writer.i16(item.objectInfoList ?? 0);
+  writer.u16(item.flags ?? 0);
+  writer.u8(parameters.length);
+  writer.u8(item.definitionType ?? 0);
+  if (condition) writer.u16(item.identifier ?? 0);
+  for (const parameter of parameters) writeSyntheticParameter(writer, parameter);
+}
+
+/**
+ * Builds a frame event area with conditions, actions and an EvOb table.
+ * Only the parameter encodings used by the tests are emitted; unsupported
+ * parameter shapes simply produce an empty parameter record.
+ */
+export function buildSyntheticEventArea(options: {
+  readonly events: readonly SyntheticEventSpec[];
+  readonly eventObjects: readonly SyntheticEventObjectSpec[];
+  readonly unicode?: boolean;
+}): Uint8Array {
+  const unicode = options.unicode ?? true;
+  const eventsWriter = new Writer();
+  for (const event of options.events) {
+    const body = new Writer();
+    for (const condition of event.conditions) writeSyntheticEventItem(body, condition, true);
+    for (const action of event.actions) writeSyntheticEventItem(body, action, false);
+    const bodyBytes = body.toBytes();
+    const size = 14 + bodyBytes.length;
+    eventsWriter.i16(-size);
+    eventsWriter.u8(event.conditions.length);
+    eventsWriter.u8(event.actions.length);
+    eventsWriter.u16(event.flags ?? 0);
+    eventsWriter.u16(0);
+    eventsWriter.u16(event.level ?? 0);
+    eventsWriter.u32(0);
+    eventsWriter.push(bodyBytes);
+  }
+  const events = eventsWriter.toBytes();
+  const area = new Writer();
+  area.u16(1); // event area version
+  area.u16(0); // frame type
+  area.ascii('Evts');
+  area.u32(events.length);
+  area.push(events);
+  const objectsWriter = new Writer();
+  objectsWriter.u32(options.eventObjects.length);
+  for (const object of options.eventObjects) {
+    objectsWriter.u32(object.handle);
+    objectsWriter.u16(object.objectType);
+    objectsWriter.u16(object.itemType);
+    objectsWriter.cstring(object.name, unicode);
+    objectsWriter.cstring(object.typeName, unicode);
+    objectsWriter.u16(0); // flags
+    if (object.objectType === 1) {
+      objectsWriter.u32(object.frameHandle ?? 0);
+      objectsWriter.u32(object.instanceHandle ?? 0xffffffff);
+    } else if (object.objectType === 3) {
+      objectsWriter.u16(object.systemQualifier ?? 0);
+    }
+  }
+  area.ascii('EvOb');
+  area.push(objectsWriter.toBytes());
+  area.ascii('!DNE');
+  return area.toBytes();
+}
+
 function writeUtf16Fixed(writer: Writer, text: string, units: number): void {
   for (let index = 0; index < units; index += 1) {
     writer.u16(index < text.length ? text.charCodeAt(index) : 0);
@@ -450,9 +637,10 @@ function writeAudioBank(writer: Writer, header: string, records: readonly Synthe
 }
 
 /** COICommon: flags, background, qualifiers, alterable lists, movements/behaviours, fades. */
-function writeObjectCommon(writer: Writer): void {
+function writeObjectCommon(writer: Writer, qualifiers: readonly number[] = []): void {
   writer.u32(0).u32(0).u32(0); // object flags, new object flags, background colour
-  for (let index = 0; index < 9; index += 1) writer.u16(0xffff); // qualifier slots
+  for (let index = 0; index < 8; index += 1) writer.u16(qualifiers[index] ?? 0xffff); // qualifier slots
+  writer.u16(0xffff); // ninth slot (always empty)
   writer.u32(0); // alterable values
   writer.u32(0); // alterable strings
   writer.u32(0); // movements
@@ -497,11 +685,11 @@ function writeAnimations(writer: Writer, animations: readonly SyntheticAnimation
 function writeObject(writer: Writer, object: SyntheticObject, handle: number, unicode: boolean): void {
   if (object.kind === 'active') {
     writeObjectHeader(writer, 2, handle, object.name ?? 'Active', unicode);
-    writeObjectCommon(writer);
+    writeObjectCommon(writer, object.qualifiers ?? []);
     writeAnimations(writer, object.animations ?? [], unicode);
   } else if (object.kind === 'extension') {
     writeObjectHeader(writer, 32, handle, object.name ?? 'Extension', unicode);
-    writeObjectCommon(writer);
+    writeObjectCommon(writer, object.qualifiers ?? []);
     writeAnimations(writer, object.animations ?? [], unicode);
     writer.i32(-1); // extension type: identity block follows
     writer.cstring(object.extensionName ?? 'Test', unicode);
@@ -514,6 +702,26 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
     writer.u32(0); // version
     writer.u32(0); // id
     writer.u32(0); // private
+  } else if (object.kind === 'backdrop') {
+    writeObjectHeader(writer, 1, handle, object.name ?? 'Backdrop', unicode);
+    writer.u32(object.obstacleType ?? 0);
+    writer.u32(object.collisionType ?? 0);
+    writer.u32(object.imageHandle ?? 0xffffffff);
+  } else if (object.kind === 'quick-backdrop') {
+    writeObjectHeader(writer, 0, handle, object.name ?? 'Quick Backdrop', unicode);
+    writer.u32(object.obstacleType ?? 0);
+    writer.u32(object.collisionType ?? 0);
+    writer.i32(object.width ?? 64);
+    writer.i32(object.height ?? 64);
+    writer.i32(object.shape ?? 0);
+    writer.i32(object.borderSize ?? 0);
+    writer.u32(object.borderColor ?? 0);
+    writer.i32(object.fillType ?? 0);
+    writer.u32(object.color1 ?? 0);
+    writer.u32(object.color2 ?? 0);
+    writer.i32(object.flags ?? 0);
+    const image = object.imageHandle ?? -1;
+    writer.i32(image);
   } else if (object.kind === 'score') {
     writeObjectHeader(writer, 5, handle, object.name ?? 'Score', unicode);
     writeObjectCommon(writer);

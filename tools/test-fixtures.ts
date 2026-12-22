@@ -618,7 +618,18 @@ async function main(): Promise<void> {
     runtimeExpectation: [
       {
         instanceId: 'frame:2/instance:17',
-        vars: { '0': 42, '1': 5, '2': 1, '3': 9, '4': 3, '5': 10, '6': 3, '7': 0 },
+        vars: {
+          '0': 42,
+          '1': 5,
+          '2': 1,
+          '3': 9,
+          '4': 3,
+          '5': 10,
+          '6': 3,
+          '7': 0,
+          '8': 1,
+          '9': 1,
+        },
         flags: 2,
         direction: 5,
         forcedDirection: 0,
@@ -627,6 +638,8 @@ async function main(): Promise<void> {
         frame: 1,
       },
       { instanceId: 'frame:2/instance:18', counter: 7 },
+      { instanceId: 'frame:2/instance:20', vars: { '0': 9 } },
+      { instanceId: 'frame:2/instance:21', vars: { '0': 9 } },
       {
         instanceId: 'runtime:created:1',
         vars: { '0': 77 },

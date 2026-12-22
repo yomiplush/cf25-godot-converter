@@ -24,8 +24,8 @@
 | project | 著者・版・会社・著作権、画面サイズ、フラグ、初期スコア・ライフ、フレームレート、ビルド種別、各種パス | 読む |
 | installer | サイズ指定の不透明ブロック | スキップ |
 | globals | グローバル値・文字列（CValue） | 読む |
-| qualifiers | 修飾子名 | 読む |
-| extensions | 拡張の一覧（末尾の Unicode フラグは UInt32） | 読む |
+| qualifiers | 修飾子名と handle | 読む |
+| extensions | 拡張の一覧（handle・fileName・name・subType、末尾の Unicode フラグは UInt32） | 読む |
 | frames | フレーム表（オフセット）→ 各フレームの名前・サイズ・背景・パレット・レイヤー・フェード・**オブジェクト定義・フォルダ・配置** | 読む |
 | events | イベントプログラム（`Evts` / `EvOb` / `Rems` / `EvEd`） | **一部実行**。`EvOb` で対象オブジェクトを解決し、対応した条件・アクションだけ `game/custom/events/events.json` と同梱 GDScript に出力する（`docs/formats/mfu2-events.md`） |
 
@@ -36,6 +36,7 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 | 対象 | 条件 | 確認した形 |
 |---|---|---|
 | CExtension の末尾 | MFU2 | Unicode フラグは **UInt32**（4 バイト、実測値は 0 または 1）。公開文書も 4 バイト Boolean と記載している |
+| CExtension の handle | 全ビルド | オブジェクト型 32 以上から 32 を引いた値と照合する。`veterok.mfa` は handle 0,1,2,3,5,6 で 4 が欠けており、並び順（0 始まりの index）とは一致しない |
 | CFrame の password 直後 | editor build 291 以下 | `0x80000000`（空の Unicode CString の長さ語、バイト列は `00 00 00 80`） |
 | 同上 | editor build 292 以上 | 長さ `12` に続く 12 バイトの `Ibs\0` + UInt32 2 個（例: `0c 00 00 00 49 62 73 00 ...`） |
 | COIExtension | 全ビルド | COICommon の直後に `hasAnimations`（u8）。真なら CAnimations、その後ろに拡張種別・同一性・データ |
@@ -54,8 +55,8 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 
 | 型 | 名前 | 読み取り |
 |---|---|---|
-| 0 | クイック背景 | 角丸・塗り・画像ハンドル |
-| 1 | 背景 | 障害物種別・画像ハンドル |
+| 0 | クイック背景 | 障害物種別・衝突種別・幅/高さ・shape・塗り・画像ハンドル |
+| 1 | 背景 | 障害物種別・衝突種別・画像ハンドル |
 | 2 | アクティブ | COICommon + CAnimations（アニメーション→方向→速度・ループ・フレームの画像ハンドル）。全アニメーションを IR に保持し、最初にフレームを持つ (アニメーション, 方向) を初期表示に使う |
 | 3 | 文字列 | COICommon + ボックス・フォントハンドル・色・配置フラグ・段落（本文を Label にする） |
 | 5 | スコア | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（Label 近似） |
@@ -63,9 +64,42 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 | 7 | カウンター | COICommon + 範囲・表示設定・色 1/2・画像・フォントハンドル・幅・高さ（初期値を Label にする） |
 | 8 | フォーマット済みテキスト | COICommon + ボックス・色・RTF 本文（Godot では未表現） |
 | 9 | サブアプリ | COICommon + パス・サイズ・フラグ（Internal ならフレームハンドル）・末尾の語（Godot では未表現） |
-| 32 以上 | 拡張 | COICommon + 任意の CAnimations + 拡張の同一性 + 長さ付きデータ（中身は保持しない）。画像があればスプライト、なければ空プレースホルダー |
+| 32 以上 | 拡張 | COICommon + 任意の CAnimations + 拡張の同一性 + 長さ付きデータ（中身は保持しない）。拡張は型番号 32 以上から 32 を引いた値と拡張レコードの handle を照合する。画像があればスプライト、なければ空プレースホルダー |
 
 Q&A（型 4）は未対応で、当たるとそのフレーム以降の解析を止めて位置を報告する。スコア・フォーマット済みテキスト・サブアプリは読むが、Godot のシーンにはまだ表さない（配置は警告付きで落ちる）。
+
+### 修飾子（qualifier）とイベント用グループ
+
+プロジェクトの qualifiers セクションは `CQualifier`（名前 CString + handle UInt32）の列で、
+リーダーは名前と handle を別々に保持する（`Mfu2Project.qualifiers` / `qualifierHandles`）。
+各オブジェクトの COICommon には qualifier スロットが 9 個分（Int16 × 9、実質 8 + 余白）あり、
+所属する qualifier の id が入る。イベントの `EvOb` では ObjectType 3 が qualifier / グループ参照で、
+`SystemQualifier` がスロットの id、`ItemType` がオブジェクト種別、名前が `Group.霧` などの
+表示名になる。これは実行時に参照できるグループであり、編集専用のラベルではない。
+`mfu2ToConversion` は同じ種別でスロットに id を持つオブジェクト定義をメンバーとして
+`FrameIR.eventQualifiers` に展開し、条件・アクション・式・位置・CREATE の親を
+`targetDefinitionIds` / `targetQualifierId`（位置は `parentDefinitionIds` / `parentQualifierId`）へ
+解決する。実行 JSON では `qualifier:<EvOb handle>` をキーに `targetGroups` でメンバー定義を引く。
+
+`veterok.mfa` と `Platformer Engine.mfa` ではプロジェクト側の qualifier 一覧は 0 件で、
+実際にイベントが参照するグループは EvOb ObjectType 3 にだけ存在した。組み込み qualifier のように
+オブジェクトのスロットへ id が書かれないものは、この方式ではメンバーを解決できない。
+
+### 背景の障害物と衝突マスク
+
+背景（型 1、COIBackdrop）は障害物種別（EObstacleType: 0 none / 1 solid / 2 platform / 3 ladder /
+4 transparent）、衝突種別（ECollisionType: 0 fine / 1 box）、画像ハンドルを持つ。クイック背景
+（型 0、COIQuickBackdrop）は同じ 2 種別に加えて幅・高さ・shape・枠・塗り・画像ハンドルを持つ。
+IR の Active / Empty 定義には、背景由来なら `obstacle`（solid / platform のみ）と `collision`
+（box / fine）を、拡張なら `extensionName` / `extensionFile` を入れる。Active や拡張でも
+`OEFLAG_BACKGROUND` (0x2) と障害物ビット（newObjectFlags の 0x10 solid / 0x20 platform）が
+立っていれば障害物として扱い、0x4 で box 衝突になる。
+
+実行時の `2:-23` / `2:-13` は、対象と同じレイヤーの solid / platform 障害物だけを対象にする。
+none / ladder / transparent は障害物として数えない。box は矩形、fine は生成したテクスチャの
+アルファ面で判定する。Fusion のプリコンパイル済み colMask は再現しない。クイック背景や画像の
+ない障害物は実行時の形状を作れないため、そのフレームには `collisionMasksIncomplete` が付き、
+背景衝突条件は `reason: "mask"` で実行しない。
 
 ### 画像のないオブジェクト
 

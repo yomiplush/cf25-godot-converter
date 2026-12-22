@@ -157,6 +157,37 @@ describe('Fusion expression evaluation', () => {
     expect(evaluateNumericExpression([number(1), op(8), number(0)])).toBeUndefined();
     expect(evaluateNumericExpression([{ objectType: -1, id: 46 }])).toBeUndefined();
   });
+  it('supports unary minus tokens and the RANDOMRANGE argument encoding', () => {
+    expect(evaluateNumericExpression([op(4), number(6)])).toBe(-6);
+    expect(
+      compileNumericExpression(
+        [
+          objectExpression(11, 'object:8'),
+          op(2),
+          { objectType: -1, id: 65 },
+          op(4),
+          number(6),
+          { objectType: -1, id: -3 },
+          number(6),
+          { objectType: -1, id: -2 },
+        ],
+        eventIr(),
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: {
+        program: [
+          { op: 'object', objectType: 2, id: 11, target: 'object:8' },
+          0,
+          6,
+          { op: 'binary', id: 4 },
+          6,
+          { op: 'call', id: 65, argc: 2 },
+          { op: 'binary', id: 2 },
+        ],
+      },
+    });
+  });
 });
 
 describe('runtime expression programs', () => {
@@ -176,14 +207,14 @@ describe('event support analysis', () => {
   it('counts supported and executable occurrences separately', () => {
     const analysis = analyzeProjectEvents(eventIr());
     expect(analysis.totals).toEqual({
-      eventLines: 12,
-      executableLines: 11,
-      conditionOccurrences: 15,
-      actionOccurrences: 19,
-      supportedConditionOccurrences: 15,
-      supportedActionOccurrences: 19,
-      executedConditionOccurrences: 14,
-      executedActionOccurrences: 19,
+      eventLines: 16,
+      executableLines: 15,
+      conditionOccurrences: 21,
+      actionOccurrences: 26,
+      supportedConditionOccurrences: 21,
+      supportedActionOccurrences: 26,
+      executedConditionOccurrences: 20,
+      executedActionOccurrences: 26,
     });
     expect(analysis.frames[0]?.unsupported).toEqual([]);
   });
@@ -197,7 +228,7 @@ describe('event support analysis', () => {
       conditions: [
         {
           objectType: 2,
-          id: -23,
+          id: -12,
           flags: 0,
           parameterCount: 0,
           parameters: [],
@@ -229,13 +260,13 @@ describe('event support analysis', () => {
       ),
     };
     const analysis = analyzeProjectEvents(patched);
-    expect(analysis.totals.executableLines).toBe(11);
-    expect(analysis.totals.executedConditionOccurrences).toBe(14);
-    expect(analysis.totals.executedActionOccurrences).toBe(19);
+    expect(analysis.totals.executableLines).toBe(15);
+    expect(analysis.totals.executedConditionOccurrences).toBe(20);
+    expect(analysis.totals.executedActionOccurrences).toBe(26);
     const unsupported = analysis.frames[0]?.unsupported ?? [];
     expect(unsupported).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'condition', objectType: 2, id: -23, reason: 'not-implemented', count: 1 }),
+        expect.objectContaining({ kind: 'condition', objectType: 2, id: -12, reason: 'not-implemented', count: 1 }),
         expect.objectContaining({ kind: 'action', objectType: 2, id: 31, reason: 'parameters', count: 1 }),
       ]),
     );
@@ -500,7 +531,15 @@ describe('new event semantics', () => {
     );
     expect(collision?.conditions[0]?.compiled).toMatchObject({ kind: 'overlap', target2: 'object:10' });
     const background = analyzeExtraCondition(activeCondition(-23, []));
-    expect(background?.conditions[0]).toMatchObject({ supported: false, reason: 'not-implemented' });
+    expect(background?.conditions[0]).toMatchObject({
+      supported: true,
+      compiled: { kind: 'backgroundCollision', target: 'object:8', negate: false },
+    });
+    const backgroundTrigger = analyzeExtraCondition(activeCondition(-13, []));
+    expect(backgroundTrigger?.conditions[0]).toMatchObject({
+      supported: true,
+      compiled: { kind: 'backgroundCollision', target: 'object:8', negate: false },
+    });
   });
 
   it('compiles dynamic comparisons, loop markers and extension alterable values', () => {
@@ -807,7 +846,7 @@ describe('runtime event data', () => {
     ]);
     expect(data.frames).toHaveLength(1);
     const frame = data.frames[0];
-    expect(frame?.program).toHaveLength(10);
+    expect(frame?.program).toHaveLength(14);
     expect(frame?.program[0]).toMatchObject({
       kind: 'event',
       id: 'frame:2/event:1',
@@ -836,7 +875,15 @@ describe('runtime event data', () => {
       'Layer_0001/Instance_0001',
       'Layer_0001/Instance_0002',
     ]);
-    expect(frame?.definitions.map((definition) => definition['id'])).toEqual(['object:10', 'object:8', 'object:9']);
+    expect(frame?.definitions.map((definition) => definition['id'])).toEqual([
+      'object:10',
+      'object:11',
+      'object:12',
+      'object:13',
+      'object:14',
+      'object:8',
+      'object:9',
+    ]);
     const playerDefinition = frame?.definitions.find((definition) => definition['id'] === 'object:8');
     expect(playerDefinition?.['animations']).toEqual([
       {
@@ -856,5 +903,150 @@ describe('runtime event data', () => {
     ]);
     expect(playerDefinition?.['initialAnimation']).toBe(0);
     expect(playerDefinition?.['initialDirection']).toBe(0);
+  });
+});
+
+describe('qualifiers, backdrop collisions and Move Safely 2', () => {
+  it('compiles qualifier targets, background tests and Move Safely 2 events', () => {
+    const frame = analyzeProjectEvents(eventIr()).frames[0];
+    const line = (index: number) => frame?.lines.find((entry) => entry.event.index === index);
+
+    expect(line(13)?.actions[0]?.compiled).toEqual({
+      kind: 'setVar',
+      target: 'qualifier:5',
+      valueIndex: 0,
+      value: 9,
+    });
+    expect(line(14)?.conditions[1]?.compiled).toEqual({
+      kind: 'backgroundCollision',
+      negate: false,
+      target: 'object:8',
+    });
+
+    const moveSafely = line(15);
+    expect(moveSafely?.actions.map((action) => action.compiled?.kind)).toEqual([
+      'msAddObject',
+      'msPrepare',
+      'setX',
+      'msCommence',
+    ]);
+    expect(moveSafely?.actions[0]?.compiled).toEqual({
+      kind: 'msAddObject',
+      target: 'object:14',
+      target2: 'object:8',
+      value: 1,
+    });
+
+    expect(line(16)?.conditions[0]?.compiled).toEqual({
+      kind: 'onSafety',
+      negate: false,
+      target: 'object:14',
+    });
+    expect(line(16)?.conditions[1]?.compiled).toMatchObject({
+      kind: 'fixedCompare',
+      target: 'object:8',
+      comparison: 0,
+      expression: {
+        program: [{ op: 'object', objectType: 37, id: 82, target: 'object:14' }],
+      },
+    });
+  });
+
+  it('compiles GetFixed only for a Move Safely 2 target', () => {
+    expect(
+      compileNumericExpression(
+        [{ objectType: 37, id: 82, objectInfo: 0, targetDefinitionId: 'object:14' }],
+        eventIr(),
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'object', objectType: 37, id: 82, target: 'object:14' }] },
+    });
+    expect(
+      compileNumericExpression(
+        [{ objectType: 37, id: 82, objectInfo: 0, targetDefinitionId: 'object:8' }],
+        eventIr(),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('serializes qualifier target groups and Move Safely 2 actions', () => {
+    const ir = eventIr();
+    const analysis = analyzeProjectEvents(ir);
+    const data = buildEventRuntimeData(ir, analysis, [
+      {
+        frameId: 'frame:2',
+        instanceNodePaths: new Map([
+          ['frame:2/instance:17', 'Layer_0001/Instance_0001'],
+          ['frame:2/instance:18', 'Layer_0001/Instance_0002'],
+        ]),
+      },
+    ]);
+    const frame = data.frames[0];
+    expect(frame?.targetGroups).toEqual([
+      {
+        key: 'qualifier:5',
+        name: 'Group.Enemies',
+        itemType: 2,
+        definitions: ['object:12', 'object:13'],
+      },
+    ]);
+    expect(frame?.program.find((node) => node.id === 'frame:2/event:13')?.actions).toEqual([
+      { kind: 'setVar', target: 'qualifier:5', valueIndex: 0, value: 9 },
+    ]);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:15')?.actions?.map((action) => action.kind),
+    ).toEqual(['msAddObject', 'msPrepare', 'setX', 'msCommence']);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:16')?.conditions?.map((condition) => condition.kind),
+    ).toEqual(['onSafety', 'fixedCompare']);
+  });
+
+  it('does not accept Move Safely 2 actions on a non-extension target', () => {
+    const base = eventIr();
+    const line: EventIR = {
+      id: 'frame:2/event:extra',
+      index: 99,
+      flags: 0,
+      conditions: [
+        { objectType: -1, id: -1, flags: 0, parameterCount: 0, parameters: [] },
+      ],
+      actions: [
+        {
+          objectType: 37,
+          id: 80,
+          flags: 0,
+          parameterCount: 0,
+          parameters: [],
+          targetDefinitionId: 'object:8',
+        },
+      ],
+    };
+    const patched: ProjectIR = {
+      ...base,
+      frames: base.frames.map((frame) =>
+        frame.id === 'frame:2'
+          ? { ...frame, events: [...(frame.events ?? []), line] }
+          : frame,
+      ),
+    };
+    const analysis = analyzeProjectEvents(patched);
+    const extra = analysis.frames[0]?.lines.find((entry) => entry.event.index === 99);
+    expect(extra?.actions[0]).toMatchObject({ supported: false, reason: 'target' });
+  });
+});
+
+describe('background collision mask completeness', () => {
+  it('keeps background conditions unsupported when obstacle masks are incomplete', () => {
+    const base = eventIr();
+    const patched: ProjectIR = {
+      ...base,
+      frames: base.frames.map((frame) =>
+        frame.id === 'frame:2' ? { ...frame, collisionMasksIncomplete: true } : frame,
+      ),
+    };
+    const analysis = analyzeProjectEvents(patched);
+    const background = analysis.frames[0]?.lines.find((line) => line.event.index === 14);
+    expect(background?.conditions[1]).toMatchObject({ supported: false, reason: 'mask' });
   });
 });
