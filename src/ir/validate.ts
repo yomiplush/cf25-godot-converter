@@ -232,6 +232,14 @@ export function validateIr(document: unknown): IrValidation {
       continue;
     }
     const definitionId = readString(entry['id'], collector, `${path}.id`, 128);
+    if (entry['kind'] === 'text') {
+      const definitionId = readString(entry['id'], collector, `${path}.id`, 128);
+      readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
+      readString(entry['text'], collector, `${path}.text`, limitValue('maxStringBytes'));
+      readInt(entry['fontSize'], collector, `${path}.fontSize`, 1, 512);
+      if (definitionId !== null) definitionIds.push(definitionId);
+      continue;
+    }
     if (entry['kind'] !== 'active') {
       collector.fail('E_IR_INVALID', { path: `${path}.kind`, expected: 'active' }, `ir:${path}`);
       continue;
@@ -378,6 +386,22 @@ export function validateIr(document: unknown): IrValidation {
     }),
     definitions: definitions.map((entry) => {
       const record = entry as Record<string, unknown>;
+      if (record['kind'] === 'text') {
+        const box = record['boxSize'] as Record<string, unknown> | undefined;
+        const color = record['color'] as readonly [number, number, number] | undefined;
+        return {
+          id: String(record['id']),
+          kind: 'text' as const,
+          name: String(record['name']),
+          text: String(record['text']),
+          color: color ?? [255, 255, 255],
+          boxSize: {
+            width: Number(box?.['width'] ?? 100),
+            height: Number(box?.['height'] ?? 24),
+          },
+          fontSize: Number(record['fontSize']),
+        };
+      }
       return {
         id: String(record['id']),
         kind: 'active' as const,

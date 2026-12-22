@@ -25,8 +25,12 @@ describe('demo fixture', () => {
     const ir = demoIr();
     expect(ir.instances[0]?.id).toBe('frame:2/instance:17');
     expect(ir.instances[0]?.position).toEqual([120, 64]);
-    expect(ir.definitions[0]?.origin).toEqual([8, 16]);
-    expect(ir.definitions[0]?.actionPoint).toEqual([22, 10]);
+    const definition = ir.definitions[0];
+    expect(definition?.kind).toBe('active');
+    if (definition?.kind === 'active') {
+      expect(definition.origin).toEqual([8, 16]);
+      expect(definition.actionPoint).toEqual([22, 10]);
+    }
   });
 
   it('parses from text', () => {

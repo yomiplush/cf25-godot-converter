@@ -11,7 +11,16 @@
 
 import { issue, type Issue } from '../core/diagnostics.ts';
 import type { RgbaImage } from '../convert/png.ts';
-import type { AssetIR, DefinitionIR, FrameIR, InstanceIR, LayerIR, ProjectIR } from '../ir/types.ts';
+import type {
+  ActiveDefinitionIR,
+  AssetIR,
+  DefinitionIR,
+  FrameIR,
+  InstanceIR,
+  LayerIR,
+  ProjectIR,
+  TextDefinitionIR,
+} from '../ir/types.ts';
 import { decodeMfaImage } from './mfu2-images.ts';
 import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
 
@@ -134,7 +143,24 @@ function buildDefinition(
   issues: Issue[],
 ): DefinitionIR | null {
   const imageHandle = object.imageHandles[0];
-  if (imageHandle === undefined) return null;
+  if (imageHandle === undefined) {
+    // Objects without artwork still have a place in the scene when they draw
+    // text; Fusion's renderer is replaced by a Label (an approximation).
+    const labelText =
+      object.text ?? (object.initialValue !== undefined ? String(object.initialValue) : undefined);
+    if (labelText === undefined) return null;
+    const box = object.textSize ?? [160, 24];
+    const definition: TextDefinitionIR = {
+      id: `${frameId}/object:${object.handle}`,
+      kind: 'text',
+      name: object.name,
+      text: labelText,
+      color: object.textColor ?? [255, 255, 255],
+      boxSize: { width: box[0] > 0 ? box[0] : 160, height: box[1] > 0 ? box[1] : 24 },
+      fontSize: object.type === 3 ? 14 : 16,
+    };
+    return definition;
+  }
   const record = imageById.get(imageHandle);
   if (record === undefined) {
     issues.push(
@@ -168,7 +194,7 @@ function buildDefinition(
     assetByImage.set(imageHandle, asset);
   }
 
-  return {
+  const definition: ActiveDefinitionIR = {
     id: `${frameId}/object:${object.handle}`,
     kind: 'active',
     name: object.name,
@@ -177,4 +203,5 @@ function buildDefinition(
     actionPoint: [record.actionPoint[0], record.actionPoint[1]],
     frameIndex: 0,
   };
+  return definition;
 }

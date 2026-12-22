@@ -13,6 +13,7 @@ import { applyColorKey, encodePng, generateImage, type RgbaImage } from '../conv
 import {
   bool,
   color,
+  str,
   extResource,
   num,
   resourceId,
@@ -139,6 +140,48 @@ export function buildGodotProject(
   const definitionById = new Map(ir.definitions.map((definition) => [definition.id, definition]));
 
   for (const [index, definition] of ir.definitions.entries()) {
+    if (definition.kind === 'text') {
+      const used = new Set<string>();
+      const scenePath = `res://objects/${definitionFileName(index)}`;
+      const rootName = definitionNodeName(index);
+      definitionSceneById.set(definition.id, scenePath);
+      const textScene = serializeScene({
+        extResources: [],
+        nodes: [
+          { name: rootName, type: 'Node2D' },
+          {
+            name: 'Label',
+            type: 'Label',
+            parent: '.',
+            props: [
+              ['offset_left', num(0)],
+              ['offset_top', num(0)],
+              ['offset_right', num(definition.boxSize.width)],
+              ['offset_bottom', num(definition.boxSize.height)],
+              ['text', str(definition.text)],
+              ['theme_override_colors/font_color', color(...definition.color.map((c) => c / 255) as [number, number, number], 1)],
+              ['theme_override_font_sizes/font_size', num(definition.fontSize)],
+            ],
+          },
+        ],
+      });
+      files.push({
+        path: `game/objects/${definitionFileName(index)}`,
+        bytes: encodeText(textScene),
+        mediaType: 'text/plain',
+        sourceIds: [definition.id],
+        state: 'approximate',
+      });
+      expectations.push({
+        scenePath,
+        nodes: [
+          { path: rootName, type: 'Node2D', siblingIndex: 0 },
+          { path: `${rootName}/Label`, type: 'Label', siblingIndex: 0 },
+        ],
+      });
+      void used;
+      continue;
+    }
     const assetIndex = assetOrder.get(definition.assetId);
     if (assetIndex === undefined) {
       throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
@@ -372,6 +415,15 @@ function buildFrameScene(
         siblingIndex: instanceSibling,
       });
       instanceSibling += 1;
+
+      if (definition.kind === 'text') {
+        expectedNodes.push({
+          path: `${rootName}/${nodePath}/Label`,
+          type: 'Label',
+          siblingIndex: 0,
+        });
+        continue;
+      }
 
       const origin = instance.originOverride ?? definition.origin;
       if (instance.originOverride !== undefined) {

@@ -102,6 +102,12 @@ export interface ObjectRecord {
   readonly imageHandles: readonly number[];
   readonly animationNames: readonly string[];
   readonly directionCount: number;
+  /** Text objects: the label body and its colour. */
+  readonly text?: string;
+  readonly textColor?: readonly [number, number, number];
+  readonly textSize?: readonly [number, number];
+  /** Counter and lives objects: the value the object starts with. */
+  readonly initialValue?: number;
 }
 
 export interface InstanceRecord {
@@ -460,6 +466,12 @@ interface AnimationsResult {
   readonly imageHandles: readonly number[];
   readonly animationNames: readonly string[];
   readonly directionCount: number;
+  /** Text objects: the label body and its colour. */
+  readonly text?: string;
+  readonly textColor?: readonly [number, number, number];
+  readonly textSize?: readonly [number, number];
+  /** Counter and lives objects: the value the object starts with. */
+  readonly initialValue?: number;
 }
 
 /** CAnimations for an active object: animations -> directions -> image handles. */
@@ -534,6 +546,10 @@ function readObject(cursor: Cursor): ObjectRecord {
   let imageHandles: number[] = [];
   let animationNames: string[] = [];
   let directionCount = 0;
+  let text: string | undefined;
+  let textColor: [number, number, number] | undefined;
+  let textSize: [number, number] | undefined;
+  let initialValue: number | undefined;
 
   if (type === 2) {
     const common = readObjectCommon(cursor);
@@ -570,26 +586,31 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
-    cursor.u32(); // width
-    cursor.u32(); // height
+    const boxWidth = cursor.u32();
+    const boxHeight = cursor.u32();
     cursor.u32(); // font handle
-    cursor.u32(); // colour
+    const textRgba = cursor.u32();
     cursor.u32(); // flags
     cursor.u32(); // reserved
     const paragraphs = cursor.u32();
+    let collected = '';
     if (paragraphs > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: paragraphs });
     }
     for (let index = 0; index < paragraphs; index += 1) {
-      cursor.cstring();
+      const paragraph = cursor.cstring().text;
       cursor.u32();
+      if (collected.length === 0) collected = paragraph;
     }
+    text = collected;
+    textColor = [textRgba & 0xff, (textRgba >> 8) & 0xff, (textRgba >> 16) & 0xff];
+    textSize = [boxWidth, boxHeight];
   } else if (type === 7) {
     // Counter: common, value range, display settings, images, font.
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
-    cursor.i32(); // value
+    initialValue = cursor.i32(); // value
     cursor.i32(); // minimum
     cursor.i32(); // maximum
     cursor.u32(); // display type
@@ -612,6 +633,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     cursor.u32(); // player
+    initialValue = 0;
     const imageCount = cursor.i32();
     if (imageCount < 0 || imageCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'lives image count' });
@@ -662,6 +684,8 @@ function readObject(cursor: Cursor): ObjectRecord {
     imageHandles,
     animationNames,
     directionCount,
+    ...(text === undefined ? {} : { text, textColor, textSize }),
+    ...(initialValue === undefined ? {} : { initialValue }),
   };
 }
 

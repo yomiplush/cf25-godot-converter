@@ -66,7 +66,9 @@ export interface GeneratedCheckerSource {
   readonly colors: readonly [string, string];
 }
 
-export interface DefinitionIR {
+export type DefinitionIR = ActiveDefinitionIR | TextDefinitionIR;
+
+export interface ActiveDefinitionIR {
   readonly id: string;
   readonly kind: 'active';
   readonly name: string;
@@ -78,6 +80,20 @@ export interface DefinitionIR {
   /** Displayed frame of the animation; P3 replaces this with full animations. */
   readonly frameIndex: number;
   readonly sourceRange?: ByteRange;
+}
+
+/**
+ * A text-bearing object (string, counter, lives). Fusion draws these with its
+ * own renderer, so Godot gets a Label with an approximation of the box.
+ */
+export interface TextDefinitionIR {
+  readonly id: string;
+  readonly kind: 'text';
+  readonly name: string;
+  readonly text: string;
+  readonly color: readonly [number, number, number];
+  readonly boxSize: { readonly width: number; readonly height: number };
+  readonly fontSize: number;
 }
 
 export interface FrameIR {

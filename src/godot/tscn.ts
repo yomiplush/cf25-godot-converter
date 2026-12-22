@@ -19,6 +19,7 @@ export type PropValue =
   | { readonly kind: 'nodePath'; readonly value: string }
   | { readonly kind: 'extResource'; readonly id: string };
 
+export const str = (value: string): PropValue => ({ kind: 'string', value });
 export const num = (value: number): PropValue => ({ kind: 'number', value });
 export const bool = (value: boolean): PropValue => ({ kind: 'bool', value });
 export const vec2 = (x: number, y: number): PropValue => ({ kind: 'vector2', x, y });

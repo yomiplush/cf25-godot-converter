@@ -54,7 +54,7 @@ export function composeFrame(
     for (const instance of instances) {
       if (instance.visible === false) continue;
       const definition = definitionById.get(instance.definitionId);
-      if (definition === undefined) continue;
+      if (definition === undefined || definition.kind !== 'active') continue;
       const image = images.get(definition.assetId);
       if (image === undefined) continue;
       const origin = instance.originOverride ?? definition.origin;

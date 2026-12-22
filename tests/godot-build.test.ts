@@ -94,6 +94,47 @@ describe('buildGodotProject', () => {
     expect(build.files.find((file) => file.path === 'game/frames/f_0002.tscn')?.state).toBe('approximate');
   });
 
+  it('emits a Label scene for a text definition', () => {
+    const ir = demoIr();
+    const patched = {
+      ...ir,
+      definitions: [
+        ...ir.definitions,
+        {
+          id: 'object:text',
+          kind: 'text' as const,
+          name: 'Score',
+          text: 'SCORE 0',
+          color: [255, 255, 255] as const,
+          boxSize: { width: 120, height: 20 },
+          fontSize: 14,
+        },
+      ],
+      instances: [
+        ...ir.instances,
+        {
+          id: 'frame:2/instance:19',
+          definitionId: 'object:text',
+          frameId: 'frame:2',
+          layerId: 'frame:2/layer:1',
+          position: [10, 10] as const,
+          drawOrder: 9,
+        },
+      ],
+    };
+    const build = buildGodotProject(patched);
+    const scene = text(build.files, 'game/objects/o_0002.tscn');
+    expect(scene).toContain('type="Label"');
+    expect(scene).toContain('text = "SCORE 0"');
+    expect(scene).toContain('theme_override_font_sizes/font_size = 14');
+    // The Label exists in the object scene and again inside the frame scene.
+    const labelScenes = build.expectations
+      .filter((entry) => entry.nodes.some((node) => node.type === 'Label'))
+      .map((entry) => entry.scenePath)
+      .sort();
+    expect(labelScenes).toEqual(['res://frames/f_0002.tscn', 'res://objects/o_0002.tscn']);
+  });
+
   it('reuses the supplied image data instead of regenerating it', () => {
     const ir = demoIr();
     const asset = ir.assets[0]!;
