@@ -37,7 +37,7 @@ npm run build       # 成功。dist の最大ファイルは worker チャンク
 npx playwright test # 8 passed (Chromium 4 + Firefox 4)
 ```
 
-CI（GitHub Actions `ci`、run 51039884060）でも同じ内容が通った: typecheck / 92 tests / build / `check:dist` / ブラウザ試験 8 件 / Godot 受入試験。所要 52 秒。
+CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 92 tests / build / `check:dist` / ブラウザ試験 8 件 / Godot 受入試験。所要 1〜2 分。
 
 合格:
 
