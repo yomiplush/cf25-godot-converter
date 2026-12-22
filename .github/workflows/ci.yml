@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned deliberately: the fixture test compares Godot's output across runs.
+  GODOT_VERSION: 4.5.2-stable
+  GODOT_ZIP: Godot_v4.5.2-stable_linux.x86_64.zip
+  GODOT_SHA256: 87f6e6be292929e363d15ed9052f277b2ba4e95ed994e1e099048097be2dfd03
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install from the lockfile
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit and regression tests
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+      - name: Check the Pages 25 MiB per-file limit
+        run: npm run check:dist
+
+      - name: Install the browsers used by the browser test
+        run: npx playwright install --with-deps chromium firefox
+
+      - name: Browser test (production bundle, zero network, CSP)
+        run: npm run test:e2e
+
+      - name: Install the pinned Godot
+        run: |
+          curl -sSLo godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${GODOT_ZIP}"
+          echo "${GODOT_SHA256}  godot.zip" | sha256sum -c -
+          unzip -q godot.zip -d "$HOME/godot"
+          binary="$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          chmod +x "$binary"
+          echo "GODOT=$binary" >> "$GITHUB_ENV"
+
+      - name: Godot fixture acceptance test
+        run: npm run test:fixtures
+
+      - name: Keep the Godot log when something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixture-output
+          path: build/fixture
+          if-no-files-found: ignore

@@ -1,0 +1,128 @@
+extends SceneTree
+
+## Dumps what Godot actually loaded so the Node side can compare it with the IR.
+## Read-only: it never edits the generated project.
+##
+## Usage:
+##   godot --headless --path <project> --script res://verify.gd
+##   godot --headless --path <project> --script res://verify.gd -- --manifest=res://foo.json
+
+const DEFAULT_MANIFEST := "res://verify-manifest.json"
+
+
+func _initialize() -> void:
+	var manifest_path := DEFAULT_MANIFEST
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--manifest="):
+			manifest_path = argument.substr("--manifest=".length())
+
+	var manifest_text := FileAccess.get_file_as_string(manifest_path)
+	if manifest_text.is_empty():
+		_finish({"errors": ["manifest unreadable: " + manifest_path]}, 2)
+		return
+
+	var parsed: Variant = JSON.parse_string(manifest_text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_finish({"errors": ["manifest is not a JSON object"]}, 2)
+		return
+	var manifest: Dictionary = parsed
+
+	var result := {"scenes": {}, "textures": {}, "errors": []}
+
+	for scene_path in manifest.get("scenes", []):
+		if typeof(scene_path) != TYPE_STRING:
+			result["errors"].append("scene path is not a string")
+			continue
+		var resource: Variant = load(scene_path)
+		if resource == null or not (resource is PackedScene):
+			result["errors"].append("scene did not load: " + str(scene_path))
+			continue
+		var instance: Node = (resource as PackedScene).instantiate()
+		if instance == null:
+			result["errors"].append("scene did not instantiate: " + str(scene_path))
+			continue
+		get_root().add_child(instance)
+		var dump: Array = []
+		_dump(instance, "", dump)
+		result["scenes"][scene_path] = dump
+		instance.queue_free()
+
+	var sample_points: Array = manifest.get("samplePoints", [])
+	for texture_path in manifest.get("textures", []):
+		if typeof(texture_path) != TYPE_STRING:
+			continue
+		var texture: Variant = load(texture_path)
+		if texture == null or not (texture is Texture2D):
+			result["errors"].append("texture did not load: " + str(texture_path))
+			continue
+		var image: Image = (texture as Texture2D).get_image()
+		if image == null:
+			result["errors"].append("texture has no image: " + str(texture_path))
+			continue
+		var samples: Array = []
+		for point in sample_points:
+			var x := int(point[0])
+			var y := int(point[1])
+			if x < 0 or y < 0 or x >= image.get_width() or y >= image.get_height():
+				continue
+			var pixel := image.get_pixel(x, y)
+			samples.append([
+				x,
+				y,
+				int(round(pixel.r * 255.0)),
+				int(round(pixel.g * 255.0)),
+				int(round(pixel.b * 255.0)),
+				int(round(pixel.a * 255.0)),
+			])
+		result["textures"][texture_path] = {
+			"width": image.get_width(),
+			"height": image.get_height(),
+			"samples": samples,
+		}
+
+	_finish(result, 0)
+
+
+func _dump(node: Node, prefix: String, out: Array) -> void:
+	var node_path := str(node.name) if prefix == "" else prefix + "/" + str(node.name)
+	var entry := {
+		"path": node_path,
+		"class": node.get_class(),
+		"sibling": node.get_index(),
+		"visible": node.visible,
+	}
+	if node is Node2D:
+		var position := (node as Node2D).position
+		entry["position"] = [_round(position.x), _round(position.y)]
+	if node is Sprite2D:
+		var sprite := node as Sprite2D
+		entry["offset"] = [_round(sprite.offset.x), _round(sprite.offset.y)]
+		entry["centered"] = sprite.centered
+		entry["texture"] = sprite.texture.resource_path if sprite.texture != null else ""
+	if node is Marker2D:
+		var marker := node as Marker2D
+		entry["markerPosition"] = [_round(marker.position.x), _round(marker.position.y)]
+	if node is Control:
+		var control := node as Control
+		entry["offsetRight"] = _round(control.offset_right)
+		entry["offsetBottom"] = _round(control.offset_bottom)
+	if node is ColorRect:
+		var rect_color := (node as ColorRect).color
+		entry["color"] = [
+			_round(rect_color.r),
+			_round(rect_color.g),
+			_round(rect_color.b),
+			_round(rect_color.a),
+		]
+	out.append(entry)
+	for child in node.get_children():
+		_dump(child, node_path, out)
+
+
+func _round(value: float) -> float:
+	return snappedf(value, 0.001)
+
+
+func _finish(result: Dictionary, code: int) -> void:
+	print("VERIFY_JSON:" + JSON.stringify(result))
+	quit(code)

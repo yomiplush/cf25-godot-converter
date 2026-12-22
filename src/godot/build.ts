@@ -1,0 +1,411 @@
+/**
+ * IR -> Godot project files.
+ *
+ * Every generated scene is described twice: once as TSCN text, and once as a
+ * `SceneExpectation` that the Godot verification tool compares against the scene
+ * actually loaded by the engine. If the serializer and the expectation disagree,
+ * the fixture test fails instead of the mismatch shipping in a ZIP.
+ */
+
+import { DiagnosticError, issue, type ConversionState, type Issue } from '../core/diagnostics.ts';
+import type { DefinitionIR, FrameIR, ProjectIR, Vec2 } from '../ir/types.ts';
+import { applyColorKey, encodePng, generateImage, type RgbaImage } from '../convert/png.ts';
+import {
+  bool,
+  color,
+  extResource,
+  num,
+  resourceId,
+  serializeProjectSettings,
+  serializeScene,
+  vec2,
+  type ExtResource,
+  type PropValue,
+  type SceneNode,
+} from './tscn.ts';
+
+export interface GeneratedFile {
+  readonly path: string;
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  readonly sourceIds: readonly string[];
+  readonly state: ConversionState;
+}
+
+export interface SceneExpectation {
+  readonly scenePath: string;
+  readonly nodes: readonly ExpectedNode[];
+}
+
+export interface ExpectedNode {
+  /** Path from the scene root, e.g. "Layer_0001/Instance_0001". */
+  readonly path: string;
+  readonly type: string;
+  readonly position?: Vec2;
+  readonly offset?: Vec2;
+  readonly texturePath?: string;
+  /** 0-based index among siblings; draw order is tree order. */
+  readonly siblingIndex: number;
+}
+
+export interface ProjectBuild {
+  readonly files: readonly GeneratedFile[];
+  readonly issues: readonly Issue[];
+  readonly expectations: readonly SceneExpectation[];
+  readonly counts: {
+    readonly frames: number;
+    readonly definitions: number;
+    readonly instances: number;
+    readonly assets: number;
+    readonly transparentPixels: number;
+  };
+}
+
+const encoder = new TextEncoder();
+
+function encodeText(text: string): Uint8Array {
+  return encoder.encode(text);
+}
+
+export function frameFileName(frame: FrameIR): string {
+  return `f_${String(frame.index).padStart(4, '0')}.tscn`;
+}
+
+function definitionFileName(position: number): string {
+  return `o_${String(position + 1).padStart(4, '0')}.tscn`;
+}
+
+function assetFileName(position: number): string {
+  return `a_${String(position + 1).padStart(4, '0')}.png`;
+}
+
+function layerNodeName(position: number): string {
+  return `Layer_${String(position + 1).padStart(4, '0')}`;
+}
+
+/** `position` is already 1-based; callers increment the per-frame counter. */
+function instanceNodeName(position: number): string {
+  return `Instance_${String(position).padStart(4, '0')}`;
+}
+
+function definitionNodeName(position: number): string {
+  return `O_${String(position + 1).padStart(4, '0')}`;
+}
+
+function toColorChannel(value: number): number {
+  return Math.round((value / 255) * 1000) / 1000;
+}
+
+function offsetFor(origin: Vec2): Vec2 {
+  return [-origin[0], -origin[1]];
+}
+
+export function frameSceneName(frame: FrameIR): string {
+  return `Frame_${String(frame.index).padStart(4, '0')}`;
+}
+
+export function buildGodotProject(
+  ir: ProjectIR,
+  images?: ReadonlyMap<string, RgbaImage>,
+): ProjectBuild {
+  const issues: Issue[] = [];
+  const files: GeneratedFile[] = [];
+  const expectations: SceneExpectation[] = [];
+
+  const assetOrder = new Map<string, number>();
+  const assetPathById = new Map<string, string>();
+  let transparentPixels = 0;
+
+  for (const [index, asset] of ir.assets.entries()) {
+    assetOrder.set(asset.id, index);
+    let image = images?.get(asset.id) ?? generateImage(asset);
+    if (asset.transparentColor !== undefined) {
+      const keyed = applyColorKey(image, asset.transparentColor);
+      image = keyed.image;
+      transparentPixels += keyed.transparentPixels;
+    }
+    const path = `game/assets/images/${assetFileName(index)}`;
+    assetPathById.set(asset.id, `res://assets/images/${assetFileName(index)}`);
+    files.push({
+      path,
+      bytes: encodePng(image),
+      mediaType: 'image/png',
+      sourceIds: [asset.id],
+      state: 'native',
+    });
+  }
+
+  const definitionSceneById = new Map<string, string>();
+  const definitionById = new Map(ir.definitions.map((definition) => [definition.id, definition]));
+
+  for (const [index, definition] of ir.definitions.entries()) {
+    const assetIndex = assetOrder.get(definition.assetId);
+    if (assetIndex === undefined) {
+      throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
+    }
+    const used = new Set<string>();
+    const texturePath = `res://assets/images/${assetFileName(assetIndex)}`;
+    const scenePath = `res://objects/${definitionFileName(index)}`;
+    definitionSceneById.set(definition.id, scenePath);
+
+    const textureId = resourceId('Texture2D', texturePath, used);
+    const rootName = definitionNodeName(index);
+    const actionPointOffset: Vec2 = [
+      definition.actionPoint[0] - definition.origin[0],
+      definition.actionPoint[1] - definition.origin[1],
+    ];
+
+    const text = serializeScene({
+      extResources: [{ type: 'Texture2D', path: texturePath, id: textureId }],
+      nodes: [
+        { name: rootName, type: 'Node2D' },
+        {
+          name: 'Sprite',
+          type: 'Sprite2D',
+          parent: '.',
+          props: [
+            ['texture', extResource(textureId)],
+            ['centered', bool(false)],
+            ['offset', vec2(...offsetFor(definition.origin))],
+          ],
+        },
+        {
+          name: 'ActionPoint',
+          type: 'Marker2D',
+          parent: '.',
+          props: [['position', vec2(...actionPointOffset)]],
+        },
+      ],
+    });
+
+    files.push({
+      path: `game/objects/${definitionFileName(index)}`,
+      bytes: encodeText(text),
+      mediaType: 'text/plain',
+      sourceIds: [definition.id],
+      state: 'native',
+    });
+
+    expectations.push({
+      scenePath,
+      nodes: [
+        { path: rootName, type: 'Node2D', siblingIndex: 0 },
+        {
+          path: `${rootName}/Sprite`,
+          type: 'Sprite2D',
+          offset: offsetFor(definition.origin),
+          texturePath,
+          siblingIndex: 0,
+        },
+        {
+          path: `${rootName}/ActionPoint`,
+          type: 'Marker2D',
+          position: actionPointOffset,
+          siblingIndex: 1,
+        },
+      ],
+    });
+  }
+
+  for (const frame of ir.frames) {
+    const built = buildFrameScene(ir, frame, {
+      definitionSceneById,
+      definitionById,
+      assetPathById,
+      issues,
+    });
+    files.push({
+      path: `game/frames/${frameFileName(frame)}`,
+      bytes: encodeText(built.text),
+      mediaType: 'text/plain',
+      sourceIds: [frame.id, ...built.instanceIds],
+      state: built.state,
+    });
+    expectations.push(built.expectation);
+  }
+
+  const startFrame = ir.frames.find((frame) => frame.id === ir.startFrame);
+  if (startFrame === undefined) {
+    throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: ir.startFrame });
+  }
+
+  const used = new Set<string>();
+  const startPath = `res://frames/${frameFileName(startFrame)}`;
+  const mainExt = resourceId('PackedScene', startPath, used);
+  const mainScene = serializeScene({
+    extResources: [{ type: 'PackedScene', path: startPath, id: mainExt }],
+    nodes: [
+      { name: 'Main', type: 'Node2D' },
+      { name: frameSceneName(startFrame), parent: '.', instance: mainExt },
+    ],
+  });
+  files.push({
+    path: 'game/main.tscn',
+    bytes: encodeText(mainScene),
+    mediaType: 'text/plain',
+    sourceIds: [ir.id, startFrame.id],
+    state: 'native',
+  });
+
+  const clear = startFrame.background;
+  files.push({
+    path: 'game/project.godot',
+    bytes: encodeText(
+      serializeProjectSettings({
+        name: ir.title,
+        mainScene: 'res://main.tscn',
+        viewportWidth: ir.frameSize.width,
+        viewportHeight: ir.frameSize.height,
+        clearColor: [toColorChannel(clear[0]), toColorChannel(clear[1]), toColorChannel(clear[2]), 1],
+      }),
+    ),
+    mediaType: 'text/plain',
+    sourceIds: [ir.id],
+    state: 'native',
+  });
+
+  return {
+    files,
+    issues,
+    expectations,
+    counts: {
+      frames: ir.frames.length,
+      definitions: ir.definitions.length,
+      instances: ir.instances.length,
+      assets: ir.assets.length,
+      transparentPixels,
+    },
+  };
+}
+
+interface FrameBuildContext {
+  readonly definitionSceneById: ReadonlyMap<string, string>;
+  readonly definitionById: ReadonlyMap<string, DefinitionIR>;
+  readonly assetPathById: ReadonlyMap<string, string>;
+  readonly issues: Issue[];
+}
+
+function buildFrameScene(
+  ir: ProjectIR,
+  frame: FrameIR,
+  context: FrameBuildContext,
+): { text: string; expectation: SceneExpectation; instanceIds: string[]; state: ConversionState } {
+  const used = new Set<string>();
+  const extResources: ExtResource[] = [];
+  const nodes: SceneNode[] = [];
+  const expectedNodes: ExpectedNode[] = [];
+  const rootName = frameSceneName(frame);
+  const background = frame.background;
+
+  nodes.push({ name: rootName, type: 'Node2D' });
+
+  // Backdrop first so every layer draws on top of it.
+  nodes.push({
+    name: 'Backdrop',
+    type: 'ColorRect',
+    parent: '.',
+    props: [
+      ['offset_right', num(ir.frameSize.width)],
+      ['offset_bottom', num(ir.frameSize.height)],
+      ['color', color(toColorChannel(background[0]), toColorChannel(background[1]), toColorChannel(background[2]), 1)],
+      ['mouse_filter', num(2)],
+    ],
+  });
+  expectedNodes.push({ path: `${rootName}/Backdrop`, type: 'ColorRect', siblingIndex: 0 });
+
+  const orderedLayers = [...frame.layers].sort((left, right) => left.index - right.index);
+  const instanceIds: string[] = [];
+  let frameInstancePosition = 0;
+  let layerSibling = 1;
+  let state: ConversionState = 'native';
+
+  for (const [layerPosition, layer] of orderedLayers.entries()) {
+    const layerName = layerNodeName(layerPosition);
+    if (layer.scroll[0] !== 1 || layer.scroll[1] !== 1) {
+      context.issues.push(
+        issue('W_APPROXIMATE', { layerId: layer.id, effect: 'scroll-coefficient' }, { sourceId: layer.id }),
+      );
+      state = 'approximate';
+    }
+    nodes.push({
+      name: layerName,
+      type: 'Node2D',
+      parent: '.',
+      props: layer.visible ? [] : [['visible', bool(false)]],
+    });
+    expectedNodes.push({ path: `${rootName}/${layerName}`, type: 'Node2D', siblingIndex: layerSibling });
+    layerSibling += 1;
+
+    const layerInstances = ir.instances
+      .filter((instance) => instance.frameId === frame.id && instance.layerId === layer.id)
+      .sort((left, right) => left.drawOrder - right.drawOrder);
+
+    let instanceSibling = 0;
+    for (const instance of layerInstances) {
+      frameInstancePosition += 1;
+      const nodeName = instanceNodeName(frameInstancePosition);
+      const nodePath = `${layerName}/${nodeName}`;
+      const definition = context.definitionById.get(instance.definitionId);
+      if (definition === undefined) {
+        throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: instance.definitionId });
+      }
+      const scenePath = context.definitionSceneById.get(definition.id);
+      if (scenePath === undefined) {
+        throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.id });
+      }
+      let extId = extResources.find((resource) => resource.path === scenePath)?.id;
+      if (extId === undefined) {
+        extId = resourceId('PackedScene', scenePath, used);
+        extResources.push({ type: 'PackedScene', path: scenePath, id: extId });
+      }
+
+      const props: (readonly [string, PropValue])[] = [['position', vec2(...instance.position)]];
+      if (instance.visible === false) props.push(['visible', bool(false)]);
+      nodes.push({ name: nodeName, parent: layerName, instance: extId, props });
+      instanceIds.push(instance.id);
+
+      expectedNodes.push({
+        path: `${rootName}/${nodePath}`,
+        type: 'Node2D',
+        position: instance.position,
+        siblingIndex: instanceSibling,
+      });
+      instanceSibling += 1;
+
+      const origin = instance.originOverride ?? definition.origin;
+      if (instance.originOverride !== undefined) {
+        // Overriding an instanced child is how Fusion's per-placement origin is
+        // preserved without duplicating the object scene.
+        nodes.push({
+          name: 'Sprite',
+          parent: nodePath,
+          index: 0,
+          props: [['offset', vec2(...offsetFor(origin))]],
+        });
+        nodes.push({
+          name: 'ActionPoint',
+          parent: nodePath,
+          index: 1,
+          props: [
+            ['position', vec2(definition.actionPoint[0] - origin[0], definition.actionPoint[1] - origin[1])],
+          ],
+        });
+      }
+
+      expectedNodes.push({
+        path: `${rootName}/${nodePath}/Sprite`,
+        type: 'Sprite2D',
+        offset: offsetFor(origin),
+        texturePath: context.assetPathById.get(definition.assetId) ?? '',
+        siblingIndex: 0,
+      });
+    }
+  }
+
+  return {
+    text: serializeScene({ extResources, nodes }),
+    expectation: { scenePath: `res://frames/${frameFileName(frame)}`, nodes: expectedNodes },
+    instanceIds,
+    state,
+  };
+}

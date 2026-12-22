@@ -1,0 +1,120 @@
+# 作業状況
+
+最終更新: 2026-12-22 / 対象段階: P0・P1
+
+設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。**実 MFA の本文解析は未実装**であり、実 MFA は形式判定のあとで意図的に停止する。
+
+## 実行環境（この記録を取った環境）
+
+| 項目 | 値 |
+|---|---|
+| OS | Linux (x86_64) |
+| Node | 24.23.0 |
+| npm | 11.21.3 |
+| Godot | 4.5.2.stable.official.6ce3de25a |
+| Godot 配布物 | `Godot_v4.5.2-stable_linux.x86_64.zip` / sha256 `87f6e6be292929e363d15ed9052f277b2ba4e95ed994e1e099048097be2dfd03` |
+| ブラウザ試験 | Playwright 1.66.1 / Chromium・Firefox（ヘッドレス） |
+
+Godot は開発機と CI の検査にだけ使い、変換時に呼ばない。
+
+## P0: 基盤と形式判定 — 一部合格
+
+実装したもの:
+
+- Vite 8 + TypeScript 7（strict、`noUncheckedIndexedAccess`）+ Preact 11。依存はすべて固定版（`package.json` に完全一致、`package-lock.json` をコミット）。
+- `src/core/bytes.ts`: `File.slice` 前提の `ByteSource` と、境界・符号・桁あふれを検査する `Cursor`。
+- `src/core/limits.ts`: 上限を 1 か所に集約。値は `budget`（設計上の目標）と `measured`（実測）を区別する。現時点で `measured` は無い。
+- `src/profiles/detect.ts`: `MMF2` マジックとヘッダー 5 項目の読み取り、未知入力の拒否。
+- `src/ui`、`src/worker`: 「準備完了」まで入力を無効化し、以降は Worker とだけ通信する画面。
+
+実行したコマンドと結果:
+
+```sh
+npm ci
+npm run typecheck   # 成功（アプリ・ツールの 2 プロジェクト）
+npm run test        # 87 tests passed
+npm run build       # 成功。dist の最大ファイルは worker チャンク 208 KiB
+npx playwright test # 8 passed (Chromium 4 + Firefox 4)
+```
+
+合格:
+
+- 空・切断・非 MFA（ZIP など）を例外ではなく診断コードで停止する（`tests/detect.test.ts`、`tests/bytes.test.ts`）。
+- 保存ボタンまで通信が 0 件（`e2e/convert.spec.ts` が production ビルドで `request` を監視）。
+- `public/_headers` の本番 CSP を実際に付けて動作する（CSP 違反 0 件）。`connect-src 'none'` でも Worker・Blob プレビュー・ZIP 保存が通る。
+- Chromium と Firefox の両方で、デモ変換・保存 ZIP の中身・MFA 拒否・言語切替が通る。
+
+未合格・未検証:
+
+- **実 MFA での確認は 0 件。** `VERIFIED_PROFILES` は空で、実 MFA は必ず `E_PROFILE_UNVERIFIED` で止まる。読めたヘッダー値は画面に出すので、ビルド番号の採取には使える。
+- `MMF2` 以降のレイアウトは第三者の参照実装から得た仮説であり、実物で確かめていない（`docs/formats/mfa-header.md`）。
+- WebKit と iPad Safari は未実行。
+
+次の作業:
+
+1. `docs/fixtures/how-to-make-minimal-mfa.md` の手順で最小サンプルを採取し、`fixtures/manifest.json` に記録する。
+2. 採取したビルドだけ `VERIFIED_PROFILES` に追加する。
+3. ヘッダー以降のセクション境界を `docs/formats/` に追記する（P2 の前提）。
+
+## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
+
+実装したもの:
+
+- `src/ir`: schemaVersion 1 の型と実行時検査。ID 重複、参照切れ、座標、上限、制御文字を拒否する。
+- `src/convert/png.ts`: fflate を使った決定的な PNG 書き出し（フィルタ 0 固定）。色キー透過に対応。
+- `src/godot/tscn.ts` / `build.ts`: `format=3` の TSCN 直列化。オブジェクト定義と配置を分け、配置ごとの原点はインスタンスの子プロパティ上書きで表現する。
+- `src/output/zip.ts`: zip.js による決定的 ZIP（固定日時、パス順、PNG は無圧縮）。ブラウザ間で差が出る `CompressionStream` は使わない。
+- `src/report`: `summary.md`、`items.json`（各ファイルの SHA-256）、`issues.json`、`source-map.json`、`README-ja.md`。
+- `tools/test-fixtures.ts`: 生成 ZIP を実際に展開し、Godot でインポート・シーン読み込み・起動まで行い、期待値と比較する。
+
+実行したコマンドと結果:
+
+```sh
+npm run test:fixtures
+# PASS scenes=3 textures=1 nodes=22 zipBytes=5413  (約 9.5 秒)
+```
+
+Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と期待値の一致）:
+
+| 確認項目 | 結果 |
+|---|---|
+| `main.tscn` から開始場面がインスタンス化される | 一致 |
+| 個体 1 の位置 (120,64)、原点 (8,16) → 画像左上 (112,48) | 一致 |
+| 発射点 (22,10) → 場面座標 (134,58)。Marker2D のローカル (14,−6) | 一致 |
+| 個体 2 の原点上書き (16,16) → Sprite の offset (−16,−16)、Marker2D (6,−6) | 一致（Godot が子プロパティ上書きを適用） |
+| 描画順: `Instance_0001` が兄弟索引 0、`Instance_0002` が 1 | 一致 |
+| Sprite2D の `centered=false` とテクスチャ `res://assets/images/a_0001.png` | 一致 |
+| 画像の画素（(0,0)(8,0)(0,8)(8,8)(31,31)）を Godot のインポーター経由で比較 | 完全一致 |
+| `--quit-after 5` で起動し、スクリプト・参照エラーが出ない | 一致 |
+| 同じ入力から 2 回生成した ZIP がバイト一致 | 一致（`tests/pipeline.test.ts`） |
+
+未対応・未検証:
+
+- 実 MFA からの入力（P2）。開発デモは画面にも「開発デモ」と表示する。
+- アニメーション（P3）、音声、テキスト・カウンター等の UI オブジェクト、原点以外の個体差、フォント。
+- レイヤーのスクロール係数が (1,1) 以外のときは `W_APPROXIMATE` を出して Node2D のまま出す（CanvasLayer 化は未実装）。
+- フレームごとの背景は ColorRect 1 枚で表現している。Camera2D、視差、フレーム切替、イベントは未実装。
+- 実行ロジックの一致は一切判定していない。プレビューは静止画である。
+- 出力はメモリ上で組み立てる（上限 128 MiB）。`showSaveFilePicker` があれば完成済みバッファを書き込むが、**ストリーミング ZIP は未実装**（P6 の課題）。OPFS、Service Worker、ZIP 分割も未実装。
+- 大量の場面・巨大画像・ZIP64 の読み戻しは未試験。
+
+## 設計書からの意図的な差分
+
+| 設計書 | 実装 | 理由 |
+|---|---|---|
+| 保存は出力ストリームを確保 | 完成バッファを書き込む | Worker から UI へストリームを渡す経路が未実装。上限判定は実装済み |
+| Camera2D を含む場面階層 | 今回は Camera2D なし | 画面サイズ＝フレームサイズの基準テストに不要。P3 で追加 |
+| `templates/godot` に固定 GDScript | 未作成 | P1 に実行時スクリプトが無いため。イベント層（P4）で追加 |
+| `src/core/reader` を先に用意 | 形式判定のみ | 実サンプルが無い状態で本文パーサーを書くと推測実装になるため |
+
+## 再現手順
+
+```sh
+npm ci
+npm run typecheck
+npm run test
+npm run build
+npx playwright test
+GODOT=/path/to/Godot_v4.5.2-stable_linux.x86_64 npm run test:fixtures
+npm run demo:build   # build/demo と build/demo.zip を手元で確認する用
+```

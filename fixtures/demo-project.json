@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "project:demo",
+  "title": "CF2.5 変換デモ",
+  "frameSize": { "width": 320, "height": 240 },
+  "frameRate": 60,
+  "startFrame": "frame:2",
+  "assets": [
+    {
+      "id": "image:1",
+      "kind": "image",
+      "width": 32,
+      "height": 32,
+      "source": {
+        "kind": "generated",
+        "generator": "checker",
+        "cell": 8,
+        "colors": ["#2f6f4f", "#8fd6a8"]
+      },
+      "sourceRange": { "offset": 3896, "length": 4104 }
+    }
+  ],
+  "definitions": [
+    {
+      "id": "object:8",
+      "kind": "active",
+      "name": "プレイヤー",
+      "assetId": "image:1",
+      "origin": [8, 16],
+      "actionPoint": [22, 10],
+      "frameIndex": 0,
+      "sourceRange": { "offset": 2048, "length": 512 }
+    }
+  ],
+  "frames": [
+    {
+      "id": "frame:2",
+      "index": 2,
+      "name": "ステージ 1",
+      "background": [24, 28, 36],
+      "layers": [
+        {
+          "id": "frame:2/layer:1",
+          "index": 0,
+          "name": "背景と個体",
+          "visible": true,
+          "scroll": [1, 1]
+        }
+      ],
+      "sourceRange": { "offset": 8192, "length": 256 }
+    }
+  ],
+  "instances": [
+    {
+      "id": "frame:2/instance:17",
+      "definitionId": "object:8",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [120, 64],
+      "drawOrder": 3,
+      "sourceRange": { "offset": 4096, "length": 24 }
+    },
+    {
+      "id": "frame:2/instance:18",
+      "definitionId": "object:8",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [200, 100],
+      "drawOrder": 7,
+      "originOverride": [16, 16],
+      "sourceRange": { "offset": 4120, "length": 24 }
+    }
+  ]
+}

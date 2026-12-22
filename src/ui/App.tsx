@@ -1,0 +1,379 @@
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import type { Issue } from '../core/diagnostics.ts';
+import { ISSUE_TEXT, UI_TEXT, issueText, type Language } from '../report/messages.ts';
+import type { Stage } from '../worker/protocol.ts';
+import demoDocument from '../../fixtures/demo-project.json';
+import { ConversionClient, type StartInput } from './worker-client.ts';
+import { EXTRA_TEXT, STAGE_TEXT, interpolateCounts, text } from './i18n.ts';
+
+type Phase = 'booting' | 'idle' | 'probing' | 'converting' | 'done' | 'failed' | 'canceled';
+
+interface Counts {
+  readonly frames: number;
+  readonly definitions: number;
+  readonly instances: number;
+  readonly assets: number;
+}
+
+interface ProfileFacts {
+  readonly mfaBuild: number;
+  readonly product: number;
+  readonly buildVersion: number;
+  readonly languageId: number | null;
+  readonly name: string;
+  readonly bankMarker: string;
+}
+
+interface SaveFilePickerWindow extends Window {
+  showSaveFilePicker?: (options: {
+    suggestedName?: string;
+    types?: { description: string; accept: Record<string, string[]> }[];
+  }) => Promise<{
+    createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+  }>;
+}
+
+const DEMO_TEXT = JSON.stringify(demoDocument);
+const PREFIX_BYTES = 64 * 1024;
+
+export function App() {
+  const [language, setLanguage] = useState<Language>('ja');
+  const [phase, setPhase] = useState<Phase>('booting');
+  const [sourceName, setSourceName] = useState<string | null>(null);
+  const [demo, setDemo] = useState(false);
+  const [issues, setIssues] = useState<readonly Issue[]>([]);
+  const [progress, setProgress] = useState<{ stage: Stage; done: number; total: number } | null>(null);
+  const [counts, setCounts] = useState<Counts | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [archive, setArchive] = useState<{ blob: Blob; name: string } | null>(null);
+  const [profile, setProfile] = useState<ProfileFacts | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const client = useRef<ConversionClient | null>(null);
+  const previewRef = useRef<string | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+
+  const t = useCallback((key: keyof typeof UI_TEXT) => UI_TEXT[key][language], [language]);
+  const x = useCallback((key: keyof typeof EXTRA_TEXT) => text(key, language), [language]);
+
+  const releasePreview = useCallback(() => {
+    if (previewRef.current !== null) {
+      URL.revokeObjectURL(previewRef.current);
+      previewRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const created = new ConversionClient();
+    client.current = created;
+    created
+      .whenReady()
+      .then(() => setPhase('idle'))
+      .catch(() => setFailure(EXTRA_TEXT.workerFailed.ja));
+    return () => {
+      created.dispose();
+      releasePreview();
+    };
+  }, [releasePreview]);
+
+  const reset = useCallback(() => {
+    releasePreview();
+    setPreviewUrl(null);
+    setArchive(null);
+    setIssues([]);
+    setCounts(null);
+    setProgress(null);
+    setProfile(null);
+    setFailure(null);
+  }, [releasePreview]);
+
+  const begin = useCallback(
+    (input: StartInput) => {
+      const active = client.current;
+      if (active === null) return;
+      reset();
+      setSourceName(input.name);
+      setDemo(input.kind === 'demo-json');
+      setPhase(input.kind === 'demo-json' ? 'converting' : 'probing');
+
+      active.start(input, {
+        onInventory: (message) => {
+          setCounts(message.counts);
+        },
+        onProgress: (stage, done, total) => {
+          setProgress({ stage, done, total });
+        },
+        onIssue: (entry) => {
+          setIssues((previous) => [...previous, entry]);
+        },
+        onPreview: (url) => {
+          releasePreview();
+          previewRef.current = url;
+          setPreviewUrl(url);
+        },
+        onDone: (blob, fileName) => {
+          setArchive({ blob, name: fileName });
+          setPhase('done');
+        },
+        onFailed: (failedIssues, facts) => {
+          setIssues(failedIssues);
+          if (facts !== undefined) setProfile(facts);
+          setPhase('failed');
+        },
+      });
+    },
+    [releasePreview, reset],
+  );
+
+  const handleFile = useCallback(
+    async (file: File) => {
+      const isJson = file.name.toLowerCase().endsWith('.json');
+      if (isJson) {
+        begin({ kind: 'demo-json', name: file.name, text: await file.text() });
+        return;
+      }
+      const prefix = await file.slice(0, PREFIX_BYTES).arrayBuffer();
+      begin({ kind: 'mfa', name: file.name, prefix, size: file.size });
+    },
+    [begin],
+  );
+
+  const onDrop = useCallback(
+    (event: DragEvent) => {
+      event.preventDefault();
+      const file = event.dataTransfer?.files?.[0];
+      if (file !== undefined) void handleFile(file);
+    },
+    [handleFile],
+  );
+
+  const cancel = useCallback(() => {
+    client.current?.cancel();
+    setPhase('canceled');
+    setProgress(null);
+  }, []);
+
+  const discard = useCallback(() => {
+    client.current?.cancel();
+    reset();
+    setSourceName(null);
+    setPhase('idle');
+  }, [reset]);
+
+  const save = useCallback(async () => {
+    if (archive === null) return;
+    const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
+    if (picker !== undefined) {
+      try {
+        const handle = await picker({
+          suggestedName: archive.name,
+          types: [{ description: 'ZIP', accept: { 'application/zip': ['.zip'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(archive.blob);
+        await writable.close();
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        // Fall through to the download path when the picker is unavailable.
+      }
+    }
+    const url = URL.createObjectURL(archive.blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = archive.name;
+    anchor.rel = 'noopener';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }, [archive]);
+
+  const busy = phase === 'converting' || phase === 'probing';
+  const canChoose = phase !== 'booting';
+  const stageLabel = progress === null ? t('preparing') : STAGE_TEXT[progress.stage][language];
+  const percent =
+    progress === null || progress.total === 0
+      ? 0
+      : Math.min(100, Math.round((progress.done / progress.total) * 100));
+
+  return (
+    <div class="app">
+      <header class="app__header">
+        <h1>{t('title')}</h1>
+        <button
+          type="button"
+          class="button button--ghost"
+          onClick={() => setLanguage(language === 'ja' ? 'en' : 'ja')}
+          lang={language === 'ja' ? 'en' : 'ja'}
+        >
+          {t('languageToggle')}
+        </button>
+      </header>
+
+      <p class={`badge badge--${phase === 'booting' ? 'pending' : 'ready'}`} role="status">
+        {phase === 'booting' ? t('preparing') : t('ready')}
+      </p>
+
+      <section class="picker" aria-labelledby="picker-title">
+        <h2 id="picker-title">{x('chooseFile')}</h2>
+        <div
+          class="dropzone"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={onDrop}
+          data-testid="dropzone"
+        >
+          <p>{x('dropzone')}</p>
+          <input
+            ref={fileInput}
+            id="mfa-file"
+            class="visually-hidden"
+            type="file"
+            accept=".mfa,.json,application/json"
+            disabled={!canChoose || busy}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              if (file !== undefined) void handleFile(file);
+              event.currentTarget.value = '';
+            }}
+          />
+          <label class="button" for="mfa-file" aria-disabled={!canChoose || busy}>
+            {t('selectFile')}
+          </label>
+          <button
+            type="button"
+            class="button"
+            disabled={!canChoose || busy}
+            onClick={() => begin({ kind: 'demo-json', name: 'demo-project.json', text: DEMO_TEXT })}
+          >
+            {x('runDemo')}
+          </button>
+        </div>
+        <p class="hint">{x('demoNote')}</p>
+        <p class="hint">{x('mfaNote')}</p>
+      </section>
+
+      {busy && (
+        <section class="panel" aria-live="polite">
+          <div class="row">
+            <span>{t('progress')}</span>
+            <span data-testid="stage">{stageLabel}</span>
+            <button type="button" class="button button--ghost" onClick={cancel}>
+              {t('cancel')}
+            </button>
+          </div>
+          <div
+            class="progressbar"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent}
+            aria-label={t('progress')}
+          >
+            <span class="progressbar__fill" style={{ width: `${percent}%` }} />
+          </div>
+          <p class="hint">
+            {progress === null
+              ? ''
+              : `${stageLabel}: ${progress.done} / ${progress.total === 0 ? '?' : progress.total}`}
+          </p>
+        </section>
+      )}
+
+      <p class="visually-hidden" role="status" data-testid="phase">
+        {phase}
+      </p>
+
+      {phase === 'canceled' && <p class="panel">{x('canceled')}</p>}
+
+      {failure !== null && (
+        <p class="panel panel--error" role="alert">
+          {failure}
+        </p>
+      )}
+
+      {sourceName !== null && (
+        <section class="panel">
+          <h2>{t('inventory')}</h2>
+          <p class="row">
+            <span class="mono" data-testid="source-name">
+              {sourceName}
+            </span>
+            {demo && <span class="badge badge--demo">{x('demoBadge')}</span>}
+            {phase === 'done' && <span class="badge badge--warn">{x('unverifiedBadge')}</span>}
+          </p>
+          {counts !== null && (
+            <p data-testid="counts">
+              {interpolateCounts(x('counts'), counts)}
+            </p>
+          )}
+          {profile !== null && (
+            <dl class="facts" data-testid="profile">
+              <dt>{x('profile')}</dt>
+              <dd>
+                {`mfaBuild=${profile.mfaBuild} product=${profile.product} buildVersion=${profile.buildVersion} language=${profile.languageId ?? '-'} bank=${profile.bankMarker} name=${profile.name}`}
+              </dd>
+            </dl>
+          )}
+        </section>
+      )}
+
+      {previewUrl !== null && (
+        <section class="panel">
+          <h2>{t('preview')}</h2>
+          <img class="preview" src={previewUrl} alt={t('preview')} data-testid="preview" />
+          <p class="hint">{t('unverified')}</p>
+        </section>
+      )}
+
+      <section class="panel">
+        <h2>
+          {t('issues')} ({issues.length})
+        </h2>
+        {issues.length === 0 ? (
+          <p>{t('noIssues')}</p>
+        ) : (
+          <ul class="issues" data-testid="issues">
+            {issues.map((entry, index) => (
+              <li key={`${entry.code}-${index}`} class={`issue issue--${entry.severity}`}>
+                <span class="mono">{entry.code}</span>
+                <span>{issueText(entry, language)}</span>
+                {entry.sourceId !== undefined && <span class="mono hint">{entry.sourceId}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {phase === 'done' && archive !== null && (
+        <section class="panel actions">
+          <button type="button" class="button" onClick={() => void save()} data-testid="save">
+            {t('save')}
+          </button>
+          <button type="button" class="button button--ghost" onClick={discard}>
+            {t('discard')}
+          </button>
+          <p class="hint">{x('saveHint')}</p>
+        </section>
+      )}
+
+      {phase === 'failed' && (
+        <section class="panel actions">
+          <button type="button" class="button button--ghost" onClick={discard}>
+            {t('discard')}
+          </button>
+        </section>
+      )}
+
+      <footer class="app__footer">
+        <p class="hint">
+          {language === 'ja'
+            ? '入力とログは端末の外へ送りません。初期ロード後はすべてオフラインで動作します。'
+            : 'Input and logs never leave the device. Everything runs offline after the first load.'}
+        </p>
+        <p class="hint">
+          {Object.keys(ISSUE_TEXT).length} diagnostic codes /{' '}
+          {language === 'ja' ? '中間データ schemaVersion 1' : 'IR schemaVersion 1'}
+        </p>
+      </footer>
+    </div>
+  );
+}

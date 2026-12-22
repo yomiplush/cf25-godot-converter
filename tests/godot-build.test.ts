@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { buildGodotProject } from '../src/godot/build.ts';
+import { generateImage } from '../src/convert/png.ts';
+import { demoIr } from './helpers.ts';
+
+function text(files: ReturnType<typeof buildGodotProject>['files'], path: string): string {
+  const file = files.find((entry) => entry.path === path);
+  if (file === undefined) throw new Error(`missing ${path}`);
+  return new TextDecoder().decode(file.bytes);
+}
+
+describe('buildGodotProject', () => {
+  it('emits the documented project layout', () => {
+    const build = buildGodotProject(demoIr());
+    expect(build.files.map((file) => file.path).sort()).toEqual([
+      'game/assets/images/a_0001.png',
+      'game/frames/f_0002.tscn',
+      'game/main.tscn',
+      'game/objects/o_0001.tscn',
+      'game/project.godot',
+    ]);
+  });
+
+  it('applies the design document example: origin (8,16), position (120,64)', () => {
+    const build = buildGodotProject(demoIr());
+    const object = text(build.files, 'game/objects/o_0001.tscn');
+    expect(object).toContain('centered = false');
+    expect(object).toContain('offset = Vector2(-8, -16)');
+    // Action point (22,10) minus origin (8,16).
+    expect(object).toContain('position = Vector2(14, -6)');
+
+    const instance = build.expectations
+      .flatMap((expectation) => expectation.nodes)
+      .find((node) => node.path === 'Frame_0002/Layer_0001/Instance_0001');
+    expect(instance?.position).toEqual([120, 64]);
+  });
+
+  it('keeps the draw order as sibling order', () => {
+    const build = buildGodotProject(demoIr());
+    const frame = text(build.files, 'game/frames/f_0002.tscn');
+    expect(frame.indexOf('Instance_0001')).toBeLessThan(frame.indexOf('Instance_0002'));
+    const expected = build.expectations.find((entry) => entry.scenePath.includes('frames'));
+    const order = expected?.nodes
+      .filter((node) => /\/Instance_\d+$/.test(node.path))
+      .map((node) => node.path);
+    expect(order).toEqual(['Frame_0002/Layer_0001/Instance_0001', 'Frame_0002/Layer_0001/Instance_0002']);
+  });
+
+  it('writes a per-placement origin override instead of duplicating the object', () => {
+    const build = buildGodotProject(demoIr());
+    const frame = text(build.files, 'game/frames/f_0002.tscn');
+    expect(frame).toContain('[node name="Sprite" parent="Layer_0001/Instance_0002" index="0"]');
+    expect(frame).toContain('offset = Vector2(-16, -16)');
+    expect(frame).toContain('[node name="ActionPoint" parent="Layer_0001/Instance_0002" index="1"]');
+    expect(frame).toContain('position = Vector2(6, -6)');
+  });
+
+  it('sets the backdrop to the frame size and colour', () => {
+    const build = buildGodotProject(demoIr());
+    const frame = text(build.files, 'game/frames/f_0002.tscn');
+    expect(frame).toContain('offset_right = 320');
+    expect(frame).toContain('offset_bottom = 240');
+    expect(frame).toContain('color = Color(0.094, 0.11, 0.141, 1)');
+  });
+
+  it('starts on the requested frame', () => {
+    const build = buildGodotProject(demoIr());
+    expect(text(build.files, 'game/project.godot')).toContain('run/main_scene="res://main.tscn"');
+    expect(text(build.files, 'game/main.tscn')).toContain('path="res://frames/f_0002.tscn"');
+  });
+
+  it('is byte-identical across runs', () => {
+    const first = buildGodotProject(demoIr());
+    const second = buildGodotProject(demoIr());
+    expect(first.files.map((file) => [file.path, file.bytes.length])).toEqual(
+      second.files.map((file) => [file.path, file.bytes.length]),
+    );
+    for (const [index, file] of first.files.entries()) {
+      expect([...file.bytes]).toEqual([...second.files[index]!.bytes]);
+    }
+  });
+
+  it('reports a scroll coefficient as an approximation instead of faking it', () => {
+    const ir = demoIr();
+    const patched = {
+      ...ir,
+      frames: ir.frames.map((frame) => ({
+        ...frame,
+        layers: frame.layers.map((layer) => ({ ...layer, scroll: [0.5, 1] as const })),
+      })),
+    };
+    const build = buildGodotProject(patched);
+    expect(build.issues.map((entry) => entry.code)).toContain('W_APPROXIMATE');
+    expect(build.files.find((file) => file.path === 'game/frames/f_0002.tscn')?.state).toBe('approximate');
+  });
+
+  it('reuses the supplied image data instead of regenerating it', () => {
+    const ir = demoIr();
+    const asset = ir.assets[0]!;
+    const tinted = generateImage(asset);
+    tinted.data[0] = 0x11;
+    const withImages = buildGodotProject(ir, new Map([[asset.id, tinted]]));
+    const withoutImages = buildGodotProject(ir);
+    const a = withImages.files.find((file) => file.path.endsWith('.png'))!;
+    const b = withoutImages.files.find((file) => file.path.endsWith('.png'))!;
+    expect([...a.bytes]).not.toEqual([...b.bytes]);
+  });
+});

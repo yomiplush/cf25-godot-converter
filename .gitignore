@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.DS_Store
+
+# Real MFA samples stay outside the repository (see docs/fixtures/how-to-make-minimal-mfa.md).
+fixtures/local/

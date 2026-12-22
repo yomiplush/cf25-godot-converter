@@ -1,0 +1,73 @@
+/**
+ * Interface text. Japanese is the default, English is one click away, and both
+ * live here so no component holds a stray sentence (design section 2).
+ */
+
+import type { Language } from '../report/messages.ts';
+import type { Stage } from '../worker/protocol.ts';
+
+export const STAGE_TEXT: Record<Stage, { ja: string; en: string }> = {
+  probe: { ja: '形式判定', en: 'Identifying' },
+  validate: { ja: '中間データの検査', en: 'Validating' },
+  assets: { ja: '素材の変換', en: 'Assets' },
+  scenes: { ja: 'シーンの構築', en: 'Scenes' },
+  report: { ja: '変換明細', en: 'Report' },
+  zip: { ja: 'ZIP の作成', en: 'Packing' },
+};
+
+export const EXTRA_TEXT = {
+  dropzone: {
+    ja: 'ここに .mfa（実物）または .json（開発デモ）をドロップ',
+    en: 'Drop an .mfa (real project) or a .json (developer demo) here',
+  },
+  chooseFile: { ja: 'ファイルを選ぶ', en: 'Choose a file' },
+  runDemo: { ja: '開発デモを実行', en: 'Run the developer demo' },
+  demoNote: {
+    ja: '開発デモは合成した中間データです。実 MFA の変換結果ではありません。',
+    en: 'The demo uses synthetic intermediate data and is not a real MFA conversion.',
+  },
+  mfaNote: {
+    ja: '実 MFA の本文解析はまだ実装していません。形式判定だけを行い、読めた値を表示します。',
+    en: 'Parsing a real MFA body is not implemented yet. Only the format probe runs and the read values are shown.',
+  },
+  profile: { ja: '読めたヘッダー', en: 'Header fields read' },
+  saveHint: {
+    ja: '保存した ZIP を展開し、Godot のインポートから game/project.godot を選びます。',
+    en: 'Unpack the saved ZIP, then import game/project.godot from Godot.',
+  },
+  canceling: { ja: '中止しています…', en: 'Canceling…' },
+  canceled: { ja: '変換を中止しました。', en: 'Conversion canceled.' },
+  counts: {
+    ja: '{frames} 場面 / {definitions} 定義 / {instances} 配置 / {assets} 素材',
+    en: '{frames} frames / {definitions} definitions / {instances} instances / {assets} assets',
+  },
+  failedTitle: { ja: '変換できませんでした', en: 'Conversion failed' },
+  noPreview: { ja: 'プレビューはありません。', en: 'No preview.' },
+  session: { ja: 'セッション', en: 'Session' },
+  workerFailed: {
+    ja: '変換処理を起動できませんでした。ページを再読み込みしてください。',
+    en: 'The conversion worker could not start. Reload the page.',
+  },
+  unverifiedBadge: {
+    ja: 'Godot 動作未確認',
+    en: 'Not verified in Godot',
+  },
+  demoBadge: { ja: '開発デモ', en: 'Developer demo' },
+} as const;
+
+export type TextKey = keyof typeof EXTRA_TEXT;
+
+export function text(key: TextKey, language: Language): string {
+  return EXTRA_TEXT[key][language];
+}
+
+export function interpolateCounts(
+  template: string,
+  counts: { frames: number; definitions: number; instances: number; assets: number },
+): string {
+  return template
+    .replace('{frames}', String(counts.frames))
+    .replace('{definitions}', String(counts.definitions))
+    .replace('{instances}', String(counts.instances))
+    .replace('{assets}', String(counts.assets));
+}

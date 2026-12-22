@@ -1,0 +1,10 @@
+# Production headers for Cloudflare Pages (copied to dist/_headers by Vite).
+#
+# connect-src 'none' is the point of the whole design: after the first load the
+# page has no reason to talk to any server. Verify it with a real browser's
+# network log, not with this file alone.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { parseIrDocument, validateIr } from '../src/ir/validate.ts';
+import { demoDocument, demoDocumentText, demoIr } from './helpers.ts';
+
+function withPatch(mutate: (document: Record<string, unknown>) => void): Record<string, unknown> {
+  const document = demoDocument();
+  mutate(document);
+  return document;
+}
+
+function codesOf(document: unknown): string[] {
+  return validateIr(document).issues.map((entry) => entry.code);
+}
+
+describe('demo fixture', () => {
+  it('validates', () => {
+    const result = validateIr(demoDocument());
+    expect(result.issues).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.ir?.frames).toHaveLength(1);
+    expect(result.ir?.instances).toHaveLength(2);
+  });
+
+  it('keeps the identifiers from the design document', () => {
+    const ir = demoIr();
+    expect(ir.instances[0]?.id).toBe('frame:2/instance:17');
+    expect(ir.instances[0]?.position).toEqual([120, 64]);
+    expect(ir.definitions[0]?.origin).toEqual([8, 16]);
+    expect(ir.definitions[0]?.actionPoint).toEqual([22, 10]);
+  });
+
+  it('parses from text', () => {
+    const result = parseIrDocument(demoDocumentText());
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe('validation failures', () => {
+  it('refuses malformed JSON with a code, not an exception', () => {
+    const result = parseIrDocument('{ not json');
+    expect(result.ok).toBe(false);
+    expect(result.issues.map((entry) => entry.code)).toEqual(['E_IR_INVALID']);
+  });
+
+  it('refuses another schema version', () => {
+    const document = withPatch((entry) => {
+      entry['schemaVersion'] = 2;
+    });
+    expect(codesOf(document)).toEqual(['E_IR_VERSION_UNSUPPORTED']);
+  });
+
+  it('reports duplicate instance ids', () => {
+    const document = withPatch((entry) => {
+      const instances = entry['instances'] as Record<string, unknown>[];
+      const first = instances[0];
+      const second = instances[1];
+      if (first !== undefined && second !== undefined) second['id'] = first['id'];
+    });
+    expect(codesOf(document)).toContain('E_DUPLICATE_ID');
+  });
+
+  it('reports an instance pointing at a missing definition', () => {
+    const document = withPatch((entry) => {
+      const instances = entry['instances'] as Record<string, unknown>[];
+      if (instances[0] !== undefined) instances[0]['definitionId'] = 'object:99';
+    });
+    expect(codesOf(document)).toContain('E_UNRESOLVED_REFERENCE');
+  });
+
+  it('reports an instance on a layer of another frame', () => {
+    const document = withPatch((entry) => {
+      const instances = entry['instances'] as Record<string, unknown>[];
+      if (instances[0] !== undefined) instances[0]['layerId'] = 'frame:2/layer:9';
+    });
+    expect(codesOf(document)).toContain('E_UNRESOLVED_REFERENCE');
+  });
+
+  it('rejects a non-numeric coordinate', () => {
+    const document = withPatch((entry) => {
+      const instances = entry['instances'] as Record<string, unknown>[];
+      if (instances[0] !== undefined) instances[0]['position'] = ['120', 64];
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+
+  it('rejects two instances sharing a draw order inside one frame', () => {
+    const document = withPatch((entry) => {
+      const instances = entry['instances'] as Record<string, unknown>[];
+      const first = instances[0];
+      const second = instances[1];
+      if (first !== undefined && second !== undefined) second['drawOrder'] = first['drawOrder'];
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+
+  it('rejects an empty frame list', () => {
+    const document = withPatch((entry) => {
+      entry['frames'] = [];
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+
+  it('rejects control characters smuggled into a name', () => {
+    const document = withPatch((entry) => {
+      entry['title'] = 'bad\u0000title';
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+
+  it('rejects an unsupported asset source instead of pretending', () => {
+    const document = withPatch((entry) => {
+      const assets = entry['assets'] as Record<string, unknown>[];
+      if (assets[0] !== undefined) assets[0]['source'] = { kind: 'rgba8', ref: 'b:1' };
+    });
+    expect(codesOf(document)).toContain('E_ASSET_UNSUPPORTED');
+  });
+
+  it('rejects an unsupported definition kind', () => {
+    const document = withPatch((entry) => {
+      const definitions = entry['definitions'] as Record<string, unknown>[];
+      if (definitions[0] !== undefined) definitions[0]['kind'] = 'text';
+    });
+    expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+});

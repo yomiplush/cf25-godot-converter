@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "notes": [
+    "Every real sample must be recorded here before its build can be added to VERIFIED_PROFILES.",
+    "Personal work must not be committed to this repository: keep sample files outside the repo and record only hashes, counts and editor steps.",
+    "The demo entry is synthetic. It proves the P1 pipeline, never the MFA reader."
+  ],
+  "samples": [],
+  "synthetic": [
+    {
+      "id": "demo-project",
+      "file": "fixtures/demo-project.json",
+      "purpose": "P1: one image, one frame, two instances of one definition, with a per-placement origin override",
+      "expected": {
+        "frames": 1,
+        "definitions": 1,
+        "instances": 2,
+        "assets": 1
+      },
+      "redistributable": true
+    }
+  ],
+  "sampleTemplate": {
+    "id": "sample-0001-empty",
+    "file": "fixtures/local/empty-01.mfa",
+    "sha256": "<sha256 of the file>",
+    "bytes": 0,
+    "product": 0,
+    "mfaBuild": 0,
+    "buildVersion": 0,
+    "language": "ja",
+    "fusionEdition": "Fusion 2.5 Developer (fill in from the About dialog)",
+    "plus2_5": false,
+    "editorSteps": "New empty project, saved once, nothing else changed",
+    "expected": {
+      "frames": 1,
+      "definitions": 0,
+      "instances": 0,
+      "assets": 0
+    },
+    "redistributable": false,
+    "confirmedBy": "human name and date",
+    "notes": ""
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "cf25-godot-converter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Clickteam Fusion 2.5 MFA to Godot 4 project converter that runs entirely in the browser",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tools.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:fixtures": "node tools/test-fixtures.ts",
+    "demo:build": "node tools/build-demo.ts",
+    "probe:mfa": "node tools/probe-mfa.ts",
+    "check:dist": "node tools/check-dist.ts"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.28.0",
+    "fflate": "0.8.4",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.11.0",
+    "fast-png": "8.0.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  }
+}

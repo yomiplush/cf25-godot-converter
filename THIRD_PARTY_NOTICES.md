@@ -1,0 +1,54 @@
+# THIRD_PARTY_NOTICES
+
+このアプリは Cloudflare Pages で配信する静的サイトで、変換はすべてブラウザ内で完結する。ビルドに含まれる第三者コードと、参照しただけの資料を分けて記録する。
+
+## 1. `dist/` に同梱されるコード（アプリ本体）
+
+| パッケージ | 版 | ライセンス | 用途 | 著作権者 |
+|---|---|---|---|---|
+| [preact](https://github.com/preactjs/preact) | 11.3.0 | MIT | 画面の描画 | Preact Authors |
+| [@zip.js/zip.js](https://github.com/gildas-lormeau/zip.js) | 2.28.0 | BSD-3-Clause | ZIP の作成 | Gildas Lormeau |
+| [fflate](https://github.com/101arrowz/fflate) | 0.8.4 | MIT | PNG の deflate | Arjun Barrett |
+
+- どれも固定版で `package-lock.json` に記録している。CDN からは取得せず、ビルド時にバンドルする。
+- zip.js の Web Worker 実行は無効（`useWebWorkers: false`）、プラットフォームの `CompressionStream` も使わない。出力の再現性と「外部への読み取り要求を作らない」ためである。
+- MIT と BSD-3-Clause の全文は各パッケージの `LICENSE` に含まれ、`node_modules` と一緒に配布されることはない。再配布時はこの表と各ライセンス全文を添えること。
+
+## 2. 生成した Godot プロジェクト（`game/`）
+
+- 第三者コードを同梱しない。Godot の標準ノード（`Node2D`、`Sprite2D`、`Marker2D`、`ColorRect`）と、このアプリが生成した PNG だけで構成する。
+- Godot Engine 自体は同梱しない。利用者が自分の端末で用意する。
+- 生成物の権利は変換元の作品に従う。
+
+## 3. 開発時だけ使うもの（配布物には入らない）
+
+| パッケージ | 版 | ライセンス |
+|---|---|---|
+| [vite](https://github.com/vitejs/vite) | 8.4.5 | MIT |
+| [typescript](https://github.com/microsoft/TypeScript) | 7.1.2 | Apache-2.0 |
+| [vitest](https://github.com/vitest-dev/vitest) | 5.1.2 | MIT |
+| [@playwright/test](https://github.com/microsoft/playwright) | 1.66.1 | Apache-2.0 |
+| [fast-png](https://github.com/image-js/fast-png) | 8.0.0 | MIT |
+| [@types/node](https://github.com/DefinitelyTyped/DefinitelyTyped) | 24.11.0 | MIT |
+
+`fast-png` はテストで PNG をデコードして画素を照合するためだけに使う。アプリ本体の PNG 書き出しは `src/convert/png.ts` の自前実装である。
+
+Godot 4.5.2 は CI と開発機の検査にだけ使い、成果物には含めない。CI は配布 ZIP の SHA-256 を固定して取得する。
+
+## 4. 調査資料（コードは取り込んでいない）
+
+| 資料 | ライセンス | 使い方 |
+|---|---|---|
+| [spindlymist/knytt_map_exporter](https://github.com/spindlymist/knytt_map_exporter)（`mmfparser/data/mfa.py`） | GPL-3.0 | MFA 先頭ヘッダーのフィールド順と意味を読むための参照。コードは複製していない。事実の記録は `docs/formats/mfa-header.md` |
+| [gc1dk/Gc.idks-Clickteam-Decompiler](https://github.com/gc1dk/Gc.idks-Clickteam-Decompiler) | 未確認 | README の主張のみ確認。採用していない |
+| [LexianDEV/FlowKit](https://github.com/LexianDEV/FlowKit) | 未確認 | 将来の編集用出力の候補。採用していない |
+
+GPL のコードを混入させないため、参照実装からは「読む順序」と「意味」だけを記録し、実装は独立に書いている。条件が不明なものは取り込まない方針を維持する。
+
+## 5. 更新のしかた
+
+依存を上げるときは、次の 3 点を同じ変更で更新する。
+
+1. `package.json` の固定版と `package-lock.json`
+2. この表の版
+3. `npm run test:fixtures` の ZIP ハッシュ（zip.js の圧縮実装が変わると出力バイトが変わる）

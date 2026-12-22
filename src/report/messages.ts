@@ -1,0 +1,145 @@
+/**
+ * Bilingual text for every issue code.
+ *
+ * Kept out of the pipeline on purpose: the pipeline only produces codes and
+ * parameters, so the same IR always yields the same report regardless of the
+ * interface language.
+ */
+
+import type { Issue, IssueCode } from '../core/diagnostics.ts';
+
+export type Language = 'ja' | 'en';
+
+type Template = { readonly ja: string; readonly en: string };
+
+export const ISSUE_TEXT: Record<IssueCode, Template> = {
+  E_INPUT_EMPTY: {
+    ja: 'ファイルが空です。',
+    en: 'The file is empty.',
+  },
+  E_INPUT_TOO_LARGE: {
+    ja: '入力が上限 {limit} バイトを超えています（{size} バイト）。',
+    en: 'The input exceeds the {limit} byte limit ({size} bytes).',
+  },
+  E_HEADER_TRUNCATED: {
+    ja: '先頭 {size} バイトの範囲でヘッダーを読み切れませんでした（位置 {offset}）。ファイルが壊れているか、別形式です。',
+    en: 'The header could not be read within the first {size} bytes (at {offset}). The file is truncated or is another format.',
+  },
+  E_PROFILE_UNKNOWN: {
+    ja: '既知の MFA 形式と判定できませんでした（{reason}）。',
+    en: 'The file does not match a known MFA layout ({reason}).',
+  },
+  E_PROFILE_UNVERIFIED: {
+    ja: 'MFA として読めました（ビルド {mfaBuild} / 製品 {product} / 版 {buildVersion} / 言語 {languageId} / 銀行タグ {marker}）。ただしこのビルドは実物で検証していないため変換を止めました。fixtures/manifest.json に実サンプルを登録すると許可されます。',
+    en: 'Read as MFA (build {mfaBuild} / product {product} / version {buildVersion} / language {languageId} / bank tag {marker}). The build is not verified against a real sample, so conversion stopped. Register a sample in fixtures/manifest.json to allow it.',
+  },
+  E_RANGE_OUT_OF_BOUNDS: {
+    ja: '範囲外の読み取りを検出しました（位置 {offset}、長さ {length}、全体 {size}）。',
+    en: 'Out-of-range read detected (offset {offset}, length {length}, size {size}).',
+  },
+  E_LIMIT_EXCEEDED: {
+    ja: '上限 {limit} を超えました（値 {value}）。',
+    en: 'Limit {limit} exceeded (value {value}).',
+  },
+  E_IR_INVALID: {
+    ja: '中間データの {path} が不正です（期待: {expected}）。',
+    en: 'Invalid intermediate data at {path} (expected: {expected}).',
+  },
+  E_IR_VERSION_UNSUPPORTED: {
+    ja: '中間データの schemaVersion が {found} です。このビルドは {expected} のみ対応します。',
+    en: 'The intermediate data uses schemaVersion {found}; this build supports {expected} only.',
+  },
+  E_DUPLICATE_ID: {
+    ja: 'ID {id} が重複しています。',
+    en: 'Duplicate id {id}.',
+  },
+  E_UNRESOLVED_REFERENCE: {
+    ja: '{path} が参照先 {target} を解決できません。',
+    en: '{path} references {target}, which does not exist.',
+  },
+  E_ASSET_UNSUPPORTED: {
+    ja: '素材 {path} の形式はこの段階では未対応です。',
+    en: 'The asset source at {path} is not supported yet.',
+  },
+  E_OUTPUT_PATH_UNSAFE: {
+    ja: '出力パス {path} が安全でないため中止しました。',
+    en: 'Refusing unsafe output path {path}.',
+  },
+  E_OUTPUT_TOO_LARGE: {
+    ja: '出力が {budget} バイトの予算を超えます。素材別の分割書き出しを使ってください。',
+    en: 'The output exceeds the {budget} byte budget. Use the per-asset split export.',
+  },
+  E_CANCELED: {
+    ja: '利用者の操作で変換を中止しました。',
+    en: 'Conversion was canceled.',
+  },
+  E_WORKER_FAILED: {
+    ja: '変換処理が失敗しました（{code}）。',
+    en: 'The conversion worker failed ({code}).',
+  },
+  W_APPROXIMATE: {
+    ja: '{sourceId} の {effect} は近似です。Godot 側で確認してください。',
+    en: '{sourceId} uses an approximation for {effect}. Check it in Godot.',
+  },
+  W_UNSUPPORTED_ELEMENT: {
+    ja: '{sourceId} の {element} は未対応です。データは保持しました。',
+    en: '{sourceId} element {element} is unsupported; its data was preserved.',
+  },
+  W_UNCLASSIFIED_BYTES: {
+    ja: '未解釈のバイト列が {bytes} バイトあります（範囲 {offset}）。',
+    en: '{bytes} bytes remain unclassified (starting at {offset}).',
+  },
+  I_UNCHECKED_IN_GODOT: {
+    ja: 'Godot での実行はまだ確認していません（構造と参照のみ検査済み）。',
+    en: 'Not yet observed running in Godot; only structure and references were checked.',
+  },
+};
+
+const PLACEHOLDER = /\{([a-zA-Z0-9_]+)\}/g;
+
+export function interpolate(template: string, params: Readonly<Record<string, string | number>> = {}): string {
+  return template.replace(PLACEHOLDER, (match, key: string) => {
+    const value = params[key];
+    return value === undefined ? match : String(value);
+  });
+}
+
+export function issueText(entry: Issue, language: Language): string {
+  const template = ISSUE_TEXT[entry.code];
+  const base = interpolate(template[language], {
+    ...entry.params,
+    ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }),
+    ...(entry.eventPath === undefined ? {} : { eventPath: entry.eventPath }),
+  });
+  return base;
+}
+
+export const UI_TEXT = {
+  title: { ja: 'Fusion 2.5 → Godot 4 変換', en: 'Fusion 2.5 to Godot 4 converter' },
+  preparing: { ja: '準備中…', en: 'Preparing…' },
+  ready: { ja: '準備完了', en: 'Ready' },
+  selectFile: { ja: 'MFA を選ぶ', en: 'Choose an MFA' },
+  selectDemo: { ja: '開発デモ（生成 IR）を試す', en: 'Try the developer demo (synthetic IR)' },
+  dropHint: {
+    ja: 'ここに .mfa またはデモ用 .json をドロップ',
+    en: 'Drop an .mfa or a demo .json here',
+  },
+  demoBadge: {
+    ja: '開発デモ：実 MFA ではありません',
+    en: 'Developer demo: not a real MFA',
+  },
+  convert: { ja: '変換する', en: 'Convert' },
+  cancel: { ja: '中止', en: 'Cancel' },
+  save: { ja: 'Godot プロジェクトを保存', en: 'Save the Godot project' },
+  discard: { ja: '作業データを消去', en: 'Discard the session' },
+  issues: { ja: '警告一覧', en: 'Issues' },
+  noIssues: { ja: '警告はありません。', en: 'No issues.' },
+  inventory: { ja: '読み取り結果', en: 'Inventory' },
+  preview: { ja: '先頭場面の静止プレビュー', en: 'Static preview of the first frame' },
+  unverified: {
+    ja: 'Godot 動作未確認：構造と参照のみ検査しました。',
+    en: 'Not verified in Godot: only structure and references were checked.',
+  },
+  languageToggle: { ja: 'English', en: '日本語' },
+  progress: { ja: '進捗', en: 'Progress' },
+} as const satisfies Record<string, Template>;
