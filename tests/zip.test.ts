@@ -53,7 +53,10 @@ describe('createZipBuffer', () => {
     expect(result.issues.map((issue) => issue.code)).toEqual(['E_OUTPUT_PATH_UNSAFE']);
   });
 
-  it('reports the fixed date constant the tests rely on', () => {
-    expect(ZIP_FIXED_DATE.toISOString()).toBe('1980-01-01T00:00:00.000Z');
+  it('uses a fixed local date so the DOS fields are identical in every time zone', () => {
+    expect(ZIP_FIXED_DATE.getFullYear()).toBe(1980);
+    expect(ZIP_FIXED_DATE.getMonth()).toBe(0);
+    expect(ZIP_FIXED_DATE.getDate()).toBe(1);
+    expect(ZIP_FIXED_DATE.getHours()).toBe(0);
   });
 });

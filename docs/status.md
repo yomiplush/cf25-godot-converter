@@ -34,7 +34,7 @@ Godot は開発機と CI の検査にだけ使い、変換時に呼ばない。
 npm ci
 npm run typecheck   # 成功（アプリ・ツールの 2 プロジェクト）
 npm run test        # 93 tests passed
-npm run build       # 成功。dist の最大ファイルは worker チャンク 208 KiB
+npm run build       # 成功。dist は gzip 前で worker 50 KiB + アプリ 80 KiB
 npx playwright test # 12 passed (Chromium 6 + Firefox 6)
 ```
 
@@ -66,7 +66,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 - `src/ir`: schemaVersion 1 の型と実行時検査。ID 重複、参照切れ、座標、上限、制御文字を拒否する。
 - `src/convert/png.ts`: fflate を使った決定的な PNG 書き出し（フィルタ 0 固定）。色キー透過に対応。
 - `src/godot/tscn.ts` / `build.ts`: `format=3` の TSCN 直列化。オブジェクト定義と配置を分け、配置ごとの原点はインスタンスの子プロパティ上書きで表現する。
-- `src/output/zip.ts`: zip.js による決定的 ZIP（固定日時、パス順、PNG は無圧縮）。ブラウザ間で差が出る `CompressionStream` は使わない。
+- `src/output/zip.ts`: fflate による決定的 ZIP（固定日時、パス順、PNG は無圧縮）。ブラウザ間で差が出る `CompressionStream` も、`data:` URL を fetch する同梱 WASM も使わない。
 - `src/report`: `summary.md`、`items.json`（各ファイルの SHA-256）、`issues.json`、`source-map.json`、`README-ja.md`。
 - `tools/test-fixtures.ts`: 生成 ZIP を実際に展開し、Godot でインポート・シーン読み込み・起動まで行い、期待値と比較する。
 
@@ -90,6 +90,7 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 | 画像の画素（(0,0)(8,0)(0,8)(8,8)(31,31)）を Godot のインポーター経由で比較 | 完全一致 |
 | `--quit-after 5` で起動し、スクリプト・参照エラーが出ない | 一致 |
 | 同じ入力から 2 回生成した ZIP がバイト一致 | 一致（`tests/pipeline.test.ts`） |
+| 同じ入力の ZIP が Node とブラウザで SHA-256 一致 | 一致（`e2e/convert.spec.ts` が Node 側の変換結果と比較） |
 
 未対応・未検証:
 

@@ -7,11 +7,10 @@
 | パッケージ | 版 | ライセンス | 用途 | 著作権者 |
 |---|---|---|---|---|
 | [preact](https://github.com/preactjs/preact) | 11.3.0 | MIT | 画面の描画 | Preact Authors |
-| [@zip.js/zip.js](https://github.com/gildas-lormeau/zip.js) | 2.28.0 | BSD-3-Clause | ZIP の作成 | Gildas Lormeau |
-| [fflate](https://github.com/101arrowz/fflate) | 0.8.4 | MIT | PNG の deflate | Arjun Barrett |
+| [fflate](https://github.com/101arrowz/fflate) | 0.8.4 | MIT | PNG の deflate と ZIP の作成 | Arjun Barrett |
 
 - どれも固定版で `package-lock.json` に記録している。CDN からは取得せず、ビルド時にバンドルする。
-- zip.js の Web Worker 実行は無効（`useWebWorkers: false`）、プラットフォームの `CompressionStream` も使わない。出力の再現性と「外部への読み取り要求を作らない」ためである。
+- ZIP の圧縮は fflate の純 JavaScript 実装だけを使う。プラットフォームの `CompressionStream` はブラウザごとに出力が変わり、zip.js の同梱 WebAssembly は `data:` URL を fetch するため本番 CSP（`connect-src 'none'`）で止まり、無圧縮に落ちてしまっていた。どちらも再現性を壊すので採用していない。
 - MIT と BSD-3-Clause の全文は各パッケージの `LICENSE` に含まれ、`node_modules` と一緒に配布されることはない。再配布時はこの表と各ライセンス全文を添えること。
 
 ## 2. 生成した Godot プロジェクト（`game/`）
@@ -28,10 +27,11 @@
 | [typescript](https://github.com/microsoft/TypeScript) | 7.1.2 | Apache-2.0 |
 | [vitest](https://github.com/vitest-dev/vitest) | 5.1.2 | MIT |
 | [@playwright/test](https://github.com/microsoft/playwright) | 1.66.1 | Apache-2.0 |
+| [@zip.js/zip.js](https://github.com/gildas-lormeau/zip.js) | 2.28.0 | BSD-3-Clause | テストとツールで生成 ZIP を読むためだけに使う（配布物には入らない） |
 | [fast-png](https://github.com/image-js/fast-png) | 8.0.0 | MIT |
 | [@types/node](https://github.com/DefinitelyTyped/DefinitelyTyped) | 24.11.0 | MIT |
 
-`fast-png` はテストで PNG をデコードして画素を照合するためだけに使う。アプリ本体の PNG 書き出しは `src/convert/png.ts` の自前実装である。
+`fast-png` はテストで PNG をデコードして画素を照合するためだけに使う。アプリ本体の PNG 書き出しは `src/convert/png.ts` の自前実装である。`@zip.js/zip.js` も同じくテスト専用で、配布物には含まれない。
 
 Godot 4.5.2 は CI と開発機の検査にだけ使い、成果物には含めない。CI は配布 ZIP の SHA-256 を固定して取得する。
 

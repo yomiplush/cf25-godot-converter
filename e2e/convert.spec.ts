@@ -1,6 +1,17 @@
 import { expect, test } from '@playwright/test';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from '@zip.js/zip.js';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { convertIrDocument } from '../src/convert/pipeline.ts';
+
+/** The same pipeline the worker runs, evaluated in Node for comparison. */
+async function expectedZipSha256(): Promise<string> {
+  const fixture = fileURLToPath(new URL('../fixtures/demo-project.json', import.meta.url));
+  const outcome = await convertIrDocument(readFileSync(fixture, 'utf8'), { demo: true });
+  if (!outcome.ok) throw new Error(`reference conversion failed: ${JSON.stringify(outcome.issues)}`);
+  return createHash('sha256').update(outcome.zip).digest('hex');
+}
 
 /** A header-only MFA stub: MMF2 magic, four fields, one name, one bank tag. */
 function mfaStub(): Buffer {
@@ -72,6 +83,8 @@ test('demo conversion: ready, preview, save, no network', async ({ page }) => {
     'report/source-map.json',
     'report/summary.md',
   ]);
+  // The same input must produce the same archive in Node and in the browser.
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(await expectedZipSha256());
   expect(projectText).toContain('config_version=5');
   expect(projectText).toContain('renderer/rendering_method="gl_compatibility"');
 

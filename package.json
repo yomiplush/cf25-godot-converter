@@ -24,13 +24,13 @@
     "check:live": "node tools/check-live.ts"
   },
   "dependencies": {
-    "@zip.js/zip.js": "2.28.0",
     "fflate": "0.8.4",
     "preact": "11.3.0"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/node": "24.11.0",
+    "@zip.js/zip.js": "2.28.0",
     "fast-png": "8.0.0",
     "typescript": "7.1.2",
     "vite": "8.4.5",
