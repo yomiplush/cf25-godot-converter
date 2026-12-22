@@ -25,6 +25,7 @@ import { validateIr } from '../src/ir/validate.ts';
 import type { ProjectIR } from '../src/ir/types.ts';
 import {
   buildSyntheticAudioEventArea,
+  buildSyntheticGlobalEventArea,
   buildSyntheticMfu2,
   syntheticTestJpeg,
   syntheticTestWav,
@@ -885,6 +886,54 @@ async function main(): Promise<void> {
     label: 'synthetic-mfu2',
     outcome: synthetic,
     audioExpectation: [{ kind: 'playSample', path: 'res://assets/audio/a_0001.wav' }],
+  });
+
+  // Project-level global events: one ALWAYS line sets alterable value 0 of the
+  // frame's "Logic" object. The event runtime must append it to the frame
+  // program and resolve the shortcut to the frame object by type and name.
+  const globalEvents = await convertMfu2Document(
+    buildSyntheticMfu2({
+      globalEvents: buildSyntheticGlobalEventArea({
+        events: [
+          {
+            conditions: [{ objectType: -1, id: -1 }],
+            actions: [
+              {
+                objectType: 2,
+                id: 31,
+                objectInfo: 0,
+                parameters: [
+                  { code: 50, short: 0 },
+                  { code: 22, comparison: 0, literal: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+        eventObjects: [
+          { handle: 0, objectType: 2, itemType: 2, name: 'Logic', typeName: 'sprite' },
+        ],
+      }),
+      frames: [
+        {
+          handle: 1,
+          name: 'Global stage',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [{ kind: 'active', handle: 1, name: 'Logic' }],
+          instances: [{ objectHandle: 1, x: 10, y: 20 }],
+        },
+      ],
+    }),
+    { demo: false },
+  );
+  if (!globalEvents.ok) fail(`synthetic global events failed: ${JSON.stringify(globalEvents.issues)}`);
+  cases.push({
+    label: 'synthetic-global-events',
+    outcome: globalEvents,
+    runtimeExpectation: [{ instanceId: 'frame:1/instance:1', vars: { '0': 1 } }],
   });
 
   const objectsImages = await convertMfu2Document(

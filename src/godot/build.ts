@@ -242,9 +242,10 @@ export function buildGodotProject(
 
   const assetPathById = new Map<string, string>();
   const analysis = analyzeProjectEvents(ir);
+  const globalProgramActive = (analysis.global?.stats.executableLines ?? 0) > 0;
   const framesWithProgram = new Set(
     analysis.frames
-      .filter((frame) => frame.stats.executableLines > 0)
+      .filter((frame) => globalProgramActive || frame.stats.executableLines > 0)
       .map((frame) => frame.frameId),
   );
   const framesWithFx = new Set(
@@ -259,6 +260,9 @@ export function buildGodotProject(
   );
   const layouts: RuntimeLayout[] = [];
   let transparentPixels = 0;
+  // Identical decoded images are shared by the reader (same stored bytes), so
+  // the same RGBA object can arrive under several asset ids. Encode it once.
+  const pngByImage = new Map<RgbaImage, Uint8Array>();
 
   for (const [index, asset] of ir.assets.entries()) {
     if (asset.kind !== 'image') continue;
@@ -287,9 +291,14 @@ export function buildGodotProject(
     const fileName = assetFileName(index);
     const path = `game/assets/images/${fileName}`;
     assetPathById.set(asset.id, `res://assets/images/${fileName}`);
+    let png = asset.transparentColor === undefined ? pngByImage.get(image) : undefined;
+    if (png === undefined) {
+      png = encodePng(image);
+      if (asset.transparentColor === undefined) pngByImage.set(image, png);
+    }
     files.push({
       path,
-      bytes: encodePng(image),
+      bytes: png,
       mediaType: 'image/png',
       sourceIds: [asset.id],
       state: 'native',

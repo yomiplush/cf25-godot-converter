@@ -56,12 +56,16 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
-export function encodePng(image: RgbaImage): Uint8Array {
+export function encodePng(
+  image: RgbaImage,
+  options: { readonly maxPixels?: number; readonly level?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 } = {},
+): Uint8Array {
   const { width, height, data } = image;
   if (width <= 0 || height <= 0) {
     throw new DiagnosticError('E_IR_INVALID', { path: 'image', expected: 'positive size' });
   }
-  if (width * height > limitValue('maxImagePixels')) {
+  const maxPixels = options.maxPixels ?? limitValue('maxImagePixels');
+  if (width * height > maxPixels) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxImagePixels', value: width * height });
   }
   const expected = width * height * 4;
@@ -86,8 +90,11 @@ export function encodePng(image: RgbaImage): Uint8Array {
     filtered.set(data.subarray(row * stride, row * stride + stride), row * (stride + 1) + 1);
   }
 
-  // Level 9 with a fixed strategy keeps the output stable for a pinned fflate.
-  const compressed = zlibSync(filtered, { level: 9 });
+  // Level 6 is the measured sweet spot for the many small images an MFA bank
+  // contains: on veterok's 564 images (301k pixels) level 9 took ~270 ms and
+  // produced 153.5 kB of IDAT; level 6 took ~130 ms and 154.9 kB. The filter
+  // strategy stays fixed so the bytes are deterministic for a pinned fflate.
+  const compressed = zlibSync(filtered, { level: options.level ?? 6 });
   const chunks = [
     PNG_SIGNATURE,
     chunk('IHDR', ihdr),

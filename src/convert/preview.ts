@@ -9,6 +9,8 @@
 
 import type { ProjectIR, Vec2 } from '../ir/types.ts';
 import type { RgbaImage } from '../convert/png.ts';
+import { DiagnosticError } from '../core/diagnostics.ts';
+import { limitValue } from '../core/limits.ts';
 
 export interface PreviewResult {
   readonly image: RgbaImage;
@@ -32,6 +34,12 @@ export function composeFrame(
 
   const width = ir.frameSize.width;
   const height = ir.frameSize.height;
+  if (width * height > limitValue('maxPreviewPixels')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', {
+      limit: 'maxPreviewPixels',
+      value: width * height,
+    });
+  }
   const data = new Uint8Array(width * height * 4);
   for (let index = 0; index < data.length; index += 4) {
     data[index] = frame.background[0];

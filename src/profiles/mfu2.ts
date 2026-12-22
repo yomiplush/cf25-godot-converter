@@ -9,15 +9,22 @@
  *   parse only what is documented, verify what was parsed, and stop at the first
  *   structure the document does not describe.
  *
- * The reader covers the header, banks, project settings, globals, extensions,
- * qualifiers, frame tables, frames, object definitions, placements and the
- * event container. Event programs are located and their raw bytes preserved,
- * but they are not executed. When a structure cannot be read the reader records
- * the exact offset and remaining byte count instead of guessing.
+ * The reader covers the header, banks, project settings, globals, global
+ * events, extensions, qualifiers, frame tables, frames, object definitions,
+ * placements and frame event programs. Event trees are decoded for the
+ * converter; execution lives in the generated GDScript, and the raw event
+ * bytes are preserved for diagnostics. When a structure cannot be read the
+ * reader records the exact offset and remaining byte count instead of guessing.
  */
 
 import { Cursor } from '../core/bytes.ts';
-import { readEventBlock, type EventObjectRecord, type EventRecord } from './mfu2-events.ts';
+import {
+  readEventBlock,
+  readGlobalEventBlock,
+  type EventObjectRecord,
+  type EventRecord,
+  type GlobalEventHeader,
+} from './mfu2-events.ts';
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
 import { unzlibSync } from 'fflate';
@@ -262,6 +269,22 @@ export interface PlayerControlRecord {
   readonly keys: readonly number[];
 }
 
+/**
+ * Project-level global event program (`CGlobalEvents`). Global events run in
+ * every frame; their EvOb-like `SJBO` table contains shortcut entries that are
+ * matched to each frame's objects by type and name.
+ */
+export interface GlobalEventRecord {
+  readonly events: readonly EventRecord[];
+  readonly eventObjects: readonly EventObjectRecord[];
+  readonly tags: readonly string[];
+  readonly header: GlobalEventHeader | null;
+  readonly eventsRead: boolean;
+  readonly truncated: boolean;
+  /** Byte range of the event program (after the section's own size word). */
+  readonly range: { readonly offset: number; readonly length: number };
+}
+
 export interface FrameRecord {
   readonly handle: number;
   readonly name: string;
@@ -325,6 +348,8 @@ export interface Mfu2Project {
     readonly projectVersion: string;
   };
   readonly globals: { readonly values: readonly ValueRecord[]; readonly strings: readonly ValueRecord[] };
+  /** Project-level global events, the same CEvent records frames use. */
+  readonly globalEvents: GlobalEventRecord;
   readonly extensions: readonly {
     readonly handle: number;
     readonly name: string;
@@ -1606,6 +1631,22 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
         size: cursor.base + cursor.length,
       });
     }
+    const globalEventsStart = cursor.position;
+    // The section is size-prefixed and self-describing. An empty program has a
+    // zero size and no tags at all.
+    const globalEventBlock =
+      globalEventsSize === 0
+        ? { events: [], eventObjects: [], tags: [], header: null, eventsRead: true, truncated: false }
+        : readGlobalEventBlock(
+            bytes,
+            globalEventsStart - cursor.base,
+            globalEventsSize,
+            { unicode: !legacy },
+          );
+    (partial as { globalEvents: GlobalEventRecord }).globalEvents = {
+      ...globalEventBlock,
+      range: { offset: globalEventsStart, length: globalEventsSize },
+    };
     cursor.skip(globalEventsSize);
 
     cursor.u32(); // graphic mode
@@ -1723,6 +1764,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       banks: partial.banks as Mfu2Project['banks'],
       app: partial.app as Mfu2Project['app'],
       globals: partial.globals as Mfu2Project['globals'],
+      globalEvents: partial.globalEvents as Mfu2Project['globalEvents'],
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
       qualifierHandles: partial.qualifierHandles ?? [],
@@ -1772,6 +1814,16 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
         projectVersion: '',
       },
       globals: partial.globals ?? { values: [], strings: [] },
+      globalEvents:
+        partial.globalEvents ?? {
+          events: [],
+          eventObjects: [],
+          tags: [],
+          header: null,
+          eventsRead: true,
+          truncated: false,
+          range: { offset: 0, length: 0 },
+        },
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
       qualifierHandles: partial.qualifierHandles ?? [],

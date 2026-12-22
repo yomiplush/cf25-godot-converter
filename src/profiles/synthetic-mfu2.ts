@@ -21,6 +21,8 @@ export interface SyntheticTransition {
 }
 
 export interface SyntheticFrame {
+  /** Frame handle; defaults to 1 for compatibility with one-frame fixtures. */
+  readonly handle?: number;
   readonly name: string;
   readonly width: number;
   readonly height: number;
@@ -240,6 +242,8 @@ export interface SyntheticOptions {
   /** Music bank contents (`ASUM`). */
   readonly music?: readonly SyntheticAudio[];
   readonly globalValues?: readonly { readonly name: string; readonly type: 0 | 1 | 2; readonly value: number | string }[];
+  /** Project-level global event block (KLBE/DAEH/STVE/SJBO...), from buildSyntheticGlobalEventArea. */
+  readonly globalEvents?: Uint8Array;
   readonly extensions?: readonly SyntheticExtension[];
   /**
    * Real files use absolute frame offsets. Relative offsets are kept as an
@@ -635,8 +639,11 @@ export function buildSyntheticEventArea(options: {
   readonly events: readonly SyntheticEventSpec[];
   readonly eventObjects: readonly SyntheticEventObjectSpec[];
   readonly unicode?: boolean;
+  /** Internal: emit the global-program tag spelling and header. */
+  readonly global?: boolean;
 }): Uint8Array {
   const unicode = options.unicode ?? true;
+  const global = options.global === true;
   const eventsWriter = new Writer();
   for (const event of options.events) {
     const body = new Writer();
@@ -655,9 +662,17 @@ export function buildSyntheticEventArea(options: {
   }
   const events = eventsWriter.toBytes();
   const area = new Writer();
-  area.u16(1); // event area version
-  area.u16(0); // frame type
-  area.ascii('Evts');
+  if (global) {
+    area.ascii('KLBE');
+    area.ascii('DAEH');
+    area.u16(1); // events header version
+    area.u16(0); // events header frame type
+    area.u32(0); // events header flags
+  } else {
+    area.u16(1); // event area version
+    area.u16(0); // frame type
+  }
+  area.ascii(global ? 'STVE' : 'Evts');
   area.u32(events.length);
   area.push(events);
   const objectsWriter = new Writer();
@@ -672,14 +687,27 @@ export function buildSyntheticEventArea(options: {
     if (object.objectType === 1) {
       objectsWriter.u32(object.frameHandle ?? 0);
       objectsWriter.u32(object.instanceHandle ?? 0xffffffff);
+    } else if (object.objectType === 2) {
+      // Shortcut entries carry an icon code. OIC0 means "no icon buffer"; the
+      // reader consumes the code so the synthetic block stays aligned for !DNE.
+      objectsWriter.ascii('OIC0');
     } else if (object.objectType === 3) {
       objectsWriter.u16(object.systemQualifier ?? 0);
     }
   }
-  area.ascii('EvOb');
+  area.ascii(global ? 'SJBO' : 'EvOb');
   area.push(objectsWriter.toBytes());
   area.ascii('!DNE');
   return area.toBytes();
+}
+
+/** Builds a project-level global event block for the synthetic container. */
+export function buildSyntheticGlobalEventArea(options: {
+  readonly events: readonly SyntheticEventSpec[];
+  readonly eventObjects: readonly SyntheticEventObjectSpec[];
+  readonly unicode?: boolean;
+}): Uint8Array {
+  return buildSyntheticEventArea({ ...options, global: true });
 }
 
 function writeUtf16Fixed(writer: Writer, text: string, units: number): void {
@@ -910,7 +938,7 @@ function writeTransition(writer: Writer, transition: SyntheticTransition, unicod
 }
 
 function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, unicode: boolean): void {
-  writer.u32(1); // handle
+  writer.u32(frame.handle ?? 1);
   writer.cstring(frame.name, unicode);
   writer.i32(frame.width);
   writer.i32(frame.height);
@@ -1081,7 +1109,9 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writer.push(valuesWriter.toBytes());
   writer.u32(0); // global strings list (count only)
 
-  writer.u32(0); // global events size
+  const globalEvents = options.globalEvents ?? new Uint8Array(0);
+  writer.u32(globalEvents.length);
+  writer.push(globalEvents);
   writer.u32(4); // graphic mode: 16 million colours
   writer.u32(0); // icon handles
   writer.u32(1); // qualifiers

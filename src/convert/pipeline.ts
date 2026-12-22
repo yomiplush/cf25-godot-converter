@@ -19,6 +19,7 @@ import { composeFrame } from '../convert/preview.ts';
 import { buildReportFiles, type VerificationState } from '../report/report.ts';
 import { createZipBuffer, type ZipEntry } from '../output/zip.ts';
 import { assertSafeOutputPath, findPathCollisions } from '../output/paths.ts';
+import { limitValue } from '../core/limits.ts';
 
 export type Stage = 'validate' | 'assets' | 'scenes' | 'report' | 'zip';
 
@@ -59,7 +60,8 @@ export interface ConversionResult {
     readonly assets: number;
     readonly transparentPixels: number;
   };
-  readonly preview: { readonly png: Uint8Array; readonly width: number; readonly height: number };
+  /** Still preview of the first frame; null when the frame exceeds the preview budget. */
+  readonly preview: { readonly png: Uint8Array; readonly width: number; readonly height: number } | null;
   readonly demo: boolean;
   readonly partial: boolean;
   readonly verification: VerificationState;
@@ -218,9 +220,6 @@ async function executeIr(
   report(options, 'scenes', ir.frames.length + ir.definitions.length, ir.frames.length + ir.definitions.length);
   checkAbort(options.signal);
 
-  const previewFrame = composeFrame(ir, ir.startFrame, images);
-  const previewPng = encodePng(previewFrame.image);
-
   // No Godot run has happened at this point, so say so instead of implying more.
   const verification: VerificationState = {
     godot: 'not-run',
@@ -231,12 +230,58 @@ async function executeIr(
   // preview clipping instances outside the frame is not a conversion gap.
   const issues: Issue[] = [...initialIssues, ...build.issues];
 
+  // A frame far larger than the preview budget still converts: its Godot scene
+  // only needs the dimensions, not a bitmap. Previewing it would allocate a
+  // full RGBA copy (and another buffer for PNG filtering), so the still image
+  // is skipped with an explicit notice instead.
+  const previewPixels = ir.frameSize.width * ir.frameSize.height;
+  let preview: ConversionResult['preview'] = null;
+  if (previewPixels <= limitValue('maxPreviewPixels')) {
+    const previewFrame = composeFrame(ir, ir.startFrame, images);
+    preview = {
+      png: encodePng(previewFrame.image, { maxPixels: limitValue('maxPreviewPixels') }),
+      width: previewFrame.image.width,
+      height: previewFrame.image.height,
+    };
+  } else {
+    issues.push(
+      issue(
+        'I_PREVIEW_SKIPPED',
+        {
+          width: ir.frameSize.width,
+          height: ir.frameSize.height,
+          pixels: previewPixels,
+          limit: limitValue('maxPreviewPixels'),
+        },
+        { sourceId: 'preview' },
+      ),
+    );
+  }
+
   if (options.demo) {
     // JSON/demo inputs do not pass through the MFU2 event reader, which is the
     // other place that emits these warnings. Keep the reporting contract the
     // same for both paths.
     const analysis = analyzeProjectEvents(ir);
     let framesWithoutExecutableEvents = 0;
+    if (analysis.global !== undefined) {
+      for (const summary of analysis.global.unsupported) {
+        issues.push(
+          issue(
+            summary.kind === 'condition'
+              ? 'W_EVENT_CONDITION_UNSUPPORTED'
+              : 'W_EVENT_ACTION_UNSUPPORTED',
+            {
+              objectType: summary.objectType,
+              id: summary.id,
+              count: summary.count,
+              reason: summary.reason,
+            },
+            { sourceId: 'global' },
+          ),
+        );
+      }
+    }
     for (const frame of analysis.frames) {
       for (const summary of frame.unsupported) {
         issues.push(
@@ -310,8 +355,13 @@ async function executeIr(
   const entries: ZipEntry[] = files.map((file) => ({
     path: file.path,
     bytes: file.bytes,
-    // PNG is already deflated; spending CPU to gain a few bytes is not worth it.
-    compress: file.mediaType !== 'image/png',
+    // PNG/JPEG/Ogg are already compressed; deflating them spends CPU for
+    // little or negative gain. Everything else (scenes, JSON, WAV) is text or
+    // raw media that benefits.
+    compress:
+      file.mediaType !== 'image/png' &&
+      file.mediaType !== 'image/jpeg' &&
+      file.mediaType !== 'audio/ogg',
   }));
   const zipped = await createZipBuffer(entries);
   if (zipped.issues.length > 0) return { ok: false, issues: zipped.issues };
@@ -323,7 +373,7 @@ async function executeIr(
     zip: zipped.bytes,
     issues,
     counts: build.counts,
-    preview: { png: previewPng, width: previewFrame.image.width, height: previewFrame.image.height },
+    preview,
     demo: options.demo,
     // A real project is partial while anything is unsupported or approximated.
     partial:

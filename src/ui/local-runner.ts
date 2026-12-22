@@ -7,7 +7,7 @@
  */
 
 import { DiagnosticError, issue } from '../core/diagnostics.ts';
-import { convertIrDocument, convertMfu2Document } from '../convert/pipeline.ts';
+import { convertIrDocument, convertMfu2Project } from '../convert/pipeline.ts';
 import { readMfu2 } from '../profiles/mfu2.ts';
 import { outputFileName } from '../worker/protocol.ts';
 import type {
@@ -68,7 +68,9 @@ export class LocalRunner implements ConversionRunner {
         handlers.onFailed?.(read.issues);
         return;
       }
-      const outcome = await convertMfu2Document(bytes, {
+      // The inventory read already parsed the project; convert that same
+      // object instead of reading the container a second time.
+      const outcome = await convertMfu2Project(bytes, read.project, {
         demo: false,
         signal,
         onProgress: (event) => handlers.onProgress?.(event.stage, event.done, event.total),
@@ -85,10 +87,12 @@ export class LocalRunner implements ConversionRunner {
         title: input.name,
       });
       for (const entry of outcome.issues) handlers.onIssue?.(entry);
-      const previewUrl = URL.createObjectURL(
-        new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),
-      );
-      handlers.onPreview?.(previewUrl, outcome.preview.width, outcome.preview.height);
+      if (outcome.preview !== null) {
+        const previewUrl = URL.createObjectURL(
+          new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),
+        );
+        handlers.onPreview?.(previewUrl, outcome.preview.width, outcome.preview.height);
+      }
       handlers.onDone?.(
         new Blob([asArrayBuffer(outcome.zip)], { type: 'application/zip' }),
         outputFileName(false),
@@ -117,10 +121,12 @@ export class LocalRunner implements ConversionRunner {
       title: input.name,
     });
     for (const entry of outcome.issues) handlers.onIssue?.(entry);
-    const previewUrl = URL.createObjectURL(
-      new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),
-    );
-    handlers.onPreview?.(previewUrl, outcome.preview.width, outcome.preview.height);
+    if (outcome.preview !== null) {
+      const previewUrl = URL.createObjectURL(
+        new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),
+      );
+      handlers.onPreview?.(previewUrl, outcome.preview.width, outcome.preview.height);
+    }
     handlers.onDone?.(
       new Blob([asArrayBuffer(outcome.zip)], { type: 'application/zip' }),
       outputFileName(outcome.demo),

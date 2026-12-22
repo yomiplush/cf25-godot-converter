@@ -26,10 +26,12 @@
 | playerControls | プレイヤー数、各プレイヤーの control type、キー配列 | 読む（IR と実行 JSON に載せる） |
 | installer | サイズ指定の不透明ブロック | スキップ |
 | globals | グローバル値・文字列（CValue） | 読む |
+| globalEvents | `CGlobalEvents`（UInt32 サイズ + イベントプログラム） | 読む（下記）。veterok は 959 バイト、他 2 本は 0 |
 | qualifiers | 修飾子名と handle | 読む |
 | extensions | 拡張の一覧（handle・fileName・name・subType、末尾の Unicode フラグは UInt32） | 読む |
 | frames | フレーム表（オフセット）→ 各フレームの名前・サイズ・背景・フラグ・パレット・レイヤー・フェード（CTransition の中身）・**オブジェクト定義・フォルダ・配置** | 読む |
-| events | イベントプログラム（`Evts` / `EvOb` / `Rems` / `EvEd`） | **一部実行**。`EvOb` で対象オブジェクトを解決し、対応した条件・アクションだけ `game/custom/events/events.json` と同梱 GDScript に出力する（`docs/formats/mfu2-events.md`） |
+| events | フレームのイベントプログラム（`Evts` / `EvOb` / `Rems` / `EvEd`） | **一部実行**。`EvOb` で対象オブジェクトを解決し、対応した条件・アクションだけ `game/custom/events/events.json` と同梱 GDScript に出力する（`docs/formats/mfu2-events.md`） |
+| globalEvents | プロジェクトレベルのイベントプログラム（`KLBE` / `DAEH` / `STVE` / `SJBO`） | **一部実行**。`SJBO` のショートカットを全フレームのオブジェクトへ解決し、各フレームのイベントの後に実行する（下記） |
 
 ### ビルド差・旧形式（実測）
 
@@ -42,7 +44,7 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 | CFrame の password 直後 | editor build 291 以下 | `0x80000000`（空の Unicode CString の長さ語、バイト列は `00 00 00 80`） |
 | 同上 | editor build 292 以上 | 長さ `12` に続く 12 バイトの `Ibs\0` + UInt32 2 個（例: `0c 00 00 00 49 62 73 00 ...`） |
 | COIExtension | 全ビルド | COICommon の直後に `hasAnimations`（u8）。真なら CAnimations、その後ろに拡張種別・同一性・データ |
-| フレーム寸法 | 全ビルド | Int32。実ファイルに 62,400x3,700 があるため、リーダーの 16,384 上限は撤去した（変換 IR 側の上限は残る） |
+| フレーム寸法 | 全ビルド | Int32。実ファイルに 62,400x3,700 があるため、リーダーの固定上限は撤去した。変換側は `maxFrameDimension = 1,000,000` と `maxFramePixels = 1,000,000,000,000`、プレビューは 32 MP まで（超えたら `I_PREVIEW_SKIPPED` でプレビューだけ省略） |
 | legacy MMF2 | magic `MMF2` | `mfaBuild` / product / build が UInt32。LCID は `mfaBuild >= 5` のときだけ存在。CExtension に Unicode フラグはない。ヘッダー以降は MFU2 と同じ順序 |
 
 `veterok.mfa` でのバイト列:
@@ -84,6 +86,57 @@ fade-in はそのフレーム自身の `FrameFx` が再生する。
 キー配列を Fusion のビット順（up=1, down=2, left=4, right=8, button1..4=16..128）に変換し、
 ジョイスティックのときは物理パッドの同じビットを使う。Fusion の内蔵移動エンジンは
 未実装なので、この割り当ては移動そのものにはまだ使われない。
+
+### グローバルイベント（CGlobalEvents）
+
+プロジェクトヘッダのグローバル値・文字列の後、グラフィックモード・アイコンハンドル・
+qualifier・拡張の直前に、`UInt32 サイズ` とそのバイト数のブロックがある。サイズ 0 は
+プログラムなし。フレームのイベント領域に似ているが、先頭の 4 バイト版情報がなく、4 バイトの
+タグは逆向きに書かれる（フレームの `Evts` が `STVE`、`EvOb` が `SJBO`、`Rems` が `SMER`、
+`HEAD` が `DAEH`）。`veterok.mfa` の 959 バイトのブロックで確認した並び:
+
+| タグ | ペイロード |
+|---|---|
+| `KLBE` | 4 バイト、ペイロードなし |
+| `DAEH` | UInt16 2 個 + UInt32 flags（`veterok` は 1029, 1, 48） |
+| `STVE` | UInt32 サイズ + そのバイト数の CEvent 列。CEvent の形はフレームと同じ |
+| `SJBO` | UInt32 件数 + EventObject 列。形はフレームの `EvOb` と同じ。ショートカット（ObjectType 2）は 4 バイトのアイコンコード（`OIC2` なら UInt32 の長さ + バイト列、`OIC0` ならコードのみ）が続く |
+| `SMER` | 未確認。`Rems` と同じ「件数 + (handle, MFA 文字列)」と仮定して読み、合わなければ止める |
+| `!DNE` | 終端 |
+
+`veterok.mfa` の内容は次のとおり。
+
+- `STVE` に CEvent が 1 件。条件はオブジェクト種別 -3・ID -1（START）、アクションは
+  オブジェクト種別 34（拡張）・ID 83 / 84 の 2 件。条件は実行可能、アクションは Window Control
+  拡張の未対応アクションなので、実行行は 0。
+- `SJBO` にショートカットが 1 件。Handle 0、ObjectType 2、ItemType 34、名前
+  「ウィンドウコントロール」、TypeName `LTCW`。`OIC2` のアイコンバッファは 679 バイト。
+- `Platformer Engine.mfa` と `Template.mfa` のグローバルイベントはサイズ 0。
+
+グローバルの `SJBO` ハンドルはフレームの `EvOb` ハンドルではない。veterok では
+フレーム 0 の `EvOb` ハンドル 3 が同じ Window Control を指すが、グローバル側はハンドル 0。
+リーダーは `SJBO` をそのまま `Mfu2Project.globalEvents` に保持し、IR では次のように解決する。
+
+- ObjectType 2（ショートカット）: 全フレームを走査し、`ItemType` と `Name` が一致する
+  オブジェクトの定義 ID を集めて 1 つの target group にする。veterok の Window Control は
+  全 4 フレームの定義に解決した。
+- ObjectType 3（qualifier）: 全フレームのオブジェクトのうち `ItemType` が一致し、COICommon の
+  qualifier スロットに `SystemQualifier` を含むものを集める。
+- フレーム側の `EvOb` ハンドル（0..）と衝突しないよう、合成する target group の id は
+  全フレームの qualifier handle の最大 + 1 から採番する。
+
+IR は `ProjectIR.globalEvents` に `events`（フレームと同じ `EventIR`）、`eventObjects`
+（`SJBO` の写し）、`eventQualifiers`（target group）を持つ。実行 JSON では、グローバル
+プログラムを 1 回コンパイルして各フレームのプログラムの末尾に追加し、target group を
+各フレームの `targetGroups` に加える。グローバルのグループ id は `0x40000000` を足して
+フレーム側と分ける。フレーム自身のイベントが 0 行でも、実行可能なグローバルイベントが
+あればそのフレームに `EventRuntime` を付ける。
+
+エディタ用の `SPRG` / `NJBO` / `TYAL` と、拡張オブジェクト内の振る舞い用 `KLBE` ブロックは
+読まない。`veterok.mfa` のフレーム内には `KLBE` が 16 個あるが、これらはオブジェクトデータの
+中の振る舞い用イベントで、プロジェクトのグローバルイベントではない。未知のタグで止まった
+場合は、それまでに読めたイベントを保持し、`W_UNSUPPORTED_ELEMENT`
+（`global-event-editor-chunks`）で報告する。
 
 ### オブジェクト
 
@@ -282,13 +335,13 @@ Label 1 つに近似している。
 | `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像 / フォント 1 / 音声 0、`complete` |
 | `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張 / 効果音 19（すべて WAV PCM）/ フォント 0、`complete` |
 
-`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・536 ノード**の位置と描画順が期待値と一致した（ZIP 242,256 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 6,740 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1113 ノード**が一致し、ZIP は 923,878 バイト（効果音 19 件の `.wav` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
+`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・536 ノード**の位置と描画順が期待値と一致した（ZIP 243,782 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 6,798 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1113 ノード**が一致し、ZIP は 926,656 バイト（効果音 19 件の `.wav`、グローバルイベントの `global.bin` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
 
 旧 `MMF2`（`mfaBuild` 4 / editor build 257）の手元サンプル 8 件も `complete` まで読めた。`mfaBuild >= 5` は実ファイル未確認。
 
 ## 未実装と次の一手
 
-- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけを評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
+- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。プロジェクトの `CGlobalEvents` も同じ CEvent / EventObject で読み、各フレームのイベントの後に実行する（上記）。`SPRG` / `NJBO` / `TYAL` と振る舞い用の埋め込みイベントは未対応。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけを評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
 - **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォントは未対応。フレーム遷移は `FrameFx` の ColorRect フェードで近似する（上記）。
 - **音声の未対応形式**: 非 PCM WAV（ADPCM など）、MIDI、Ogg Opus、FLAC、MP3、トラッカー形式、Amiga IFF、未判別のバイト列は原物保存。Ogg Vorbis は実装したが実ファイル未確認。音楽バンクは 3 サンプルとも 0 件で、実データでの再生は未確認。
 - **フォントの近似**: `ATNF` は LOGFONTW 参照のみで、埋め込みフォントとビットマップフォントは未対応。Label では下線・打ち消し線・文字集合・行間・複数段落を扱わず、`SystemFont` が実行環境に無い場合はフォールバックする。
@@ -298,5 +351,5 @@ Label 1 つに近似している。
 - **画像の未確認部分**: RLEW / RLET は RLE と同じストリームと仮定している（`W_APPROXIMATE` を出す）。JPEG はパススルーで、透過は適用せず静止プレビューにも描かない。RLE・パレット・JPEG の実ファイルは手元に 0 件で、合成フィクスチャのみで検証した。同じパレット画像が複数フレームで別パレットを使う場合は最初のフレームのパレットで固定し、`palette-image-shared-across-palettes` を報告する。
 - **オブジェクトの未確認部分**: クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形に近似する。サブアプリは埋め込まず `[Sub-Application]` Label にする。Q&A の回答ボタンは操作でき、Q&A の条件・アクションは実行できる（質問中の一時停止は未再現）。スコアとライフは初期値の Label で、`SETSCORE` / `ADDSCORE` / `SUBSCORE` / `SETLIVES` / `ADDLIVES` / `SUBLIVES` によるフレーム内の Label 更新に対応したが、フレームをまたぐ値とプレイヤー別の値は未対応。Q&A・スコア・フォーマット済みテキスト・サブアプリ・塗りだけのクイック背景・カーソルアクション・スコア/ライフのシステムアクションは実ファイルに 0 件で、合成フィクスチャのみで検証した。
 - 公開資料が定義しないオブジェクト型 10〜31 は推測せず `E_PROFILE_UNKNOWN` で停止する。
-- 大きなフレーム: リーダーは受け付けるが、変換 IR の検査は frameSize が 8192 まで。対応方針を決める必要がある。
+- 大きなフレーム: 上限は `maxFrameDimension` 1,000,000 / `maxFramePixels` 10^12。32 MP を超えるフレームは Godot のシーンとサイズは出力するが、静止プレビューを `I_PREVIEW_SKIPPED` 付きで省略する。数千万画素のフレームを Godot で描画した場合の性能は未確認。
 - 旧 `MMF2` の `mfaBuild >= 5` と LCID、build 282 / 285 / 287 / 289 / 290、v7 固有の差分は未確認。

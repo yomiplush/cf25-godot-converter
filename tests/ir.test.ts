@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseIrDocument, validateIr } from '../src/ir/validate.ts';
+import { analyzeProjectEvents } from '../src/events/semantics.ts';
 import { demoDocument, demoDocumentText, demoIr, eventDocument } from './helpers.ts';
 
 function withPatch(mutate: (document: Record<string, unknown>) => void): Record<string, unknown> {
@@ -223,5 +224,73 @@ describe('validation failures', () => {
       definitions.push({ id: 'object:empty', kind: 'empty', name: 'Ini' });
     });
     expect(codesOf(document)).toContain('E_IR_INVALID');
+  });
+});
+
+describe('project-level global events', () => {
+  it('validates and analyzes globalEvents on an IR document', () => {
+    const document = withPatch((entry) => {
+      entry['globalEvents'] = {
+        events: [
+          {
+            id: 'global/event:1',
+            index: 1,
+            flags: 0,
+            level: 0,
+            conditions: [{ objectType: -1, id: -1, flags: 0, parameterCount: 0, parameters: [] }],
+            actions: [{ objectType: -6, id: 0, flags: 0, parameterCount: 0, parameters: [] }],
+          },
+        ],
+        eventObjects: [
+          {
+            handle: 0,
+            objectType: 2,
+            itemType: 2,
+            name: 'Logic',
+            typeName: 'sprite',
+          },
+        ],
+        tags: ['KLBE', 'DAEH', 'STVE', 'SJBO', '!DNE'],
+      };
+    });
+    const result = validateIr(document);
+    expect(result.ok).toBe(true);
+    expect(result.ir?.globalEvents?.events).toHaveLength(1);
+    expect(result.ir?.globalEvents?.eventObjects[0]?.name).toBe('Logic');
+    const analysis = analyzeProjectEvents(result.ir!);
+    expect(analysis.global?.stats).toMatchObject({ eventLines: 1, executableLines: 1 });
+  });
+});
+
+describe('frame size limits', () => {
+  it('accepts the large frame dimensions real projects use', () => {
+    const document = withPatch((entry) => {
+      entry['frameSize'] = { width: 9000, height: 29728 };
+    });
+    const result = validateIr(document);
+    expect(result.ok).toBe(true);
+    expect(result.ir?.frameSize).toEqual({ width: 9000, height: 29728 });
+  });
+
+  it('keeps a per-frame size and rejects sizes beyond the limit', () => {
+    const document = withPatch((entry) => {
+      const frames = entry['frames'] as Record<string, unknown>[];
+      frames[0]!['size'] = { width: 62400, height: 3700 };
+    });
+    const result = validateIr(document);
+    expect(result.ok).toBe(true);
+    expect(result.ir?.frames[0]?.size).toEqual({ width: 62400, height: 3700 });
+
+    const tooWide = withPatch((entry) => {
+      entry['frameSize'] = { width: 2_000_000, height: 1 };
+    });
+    expect(validateIr(tooWide).issues.map((issue) => issue.code)).toContain('E_IR_INVALID');
+
+    const tooManyPixels = withPatch((entry) => {
+      entry['frameSize'] = { width: 1_000_000, height: 1_000_000 };
+      const frames = entry['frames'] as Record<string, unknown>[];
+      frames[0]!['size'] = { width: 1_000_000, height: 1_000_001 };
+    });
+    expect(codesOf(tooManyPixels)).toContain('E_IR_INVALID');
   });
 });

@@ -20,6 +20,9 @@ import {
   type EventParameterIR,
   type EventPositionIR,
   type EventQualifierIR,
+  type GlobalEventQualifierIR,
+  type GlobalEventObjectIR,
+  type GlobalEventsIR,
   type PlayerControlIR,
   type ProjectIR,
   type TextAnswerIR,
@@ -913,12 +916,32 @@ export function validateIr(document: unknown): IrValidation {
   const id = readString(document['id'], collector, 'id', limitValue('maxPathBytes'));
   const title = readString(document['title'], collector, 'title', limitValue('maxPathBytes'));
   const rawFrameSize = document['frameSize'];
-  const frameSize = isRecord(rawFrameSize)
-    ? {
-        width: readInt(rawFrameSize['width'], collector, 'frameSize.width', 1, 8192),
-        height: readInt(rawFrameSize['height'], collector, 'frameSize.height', 1, 8192),
+  let frameSize: { width: number; height: number } | null = null;
+  if (isRecord(rawFrameSize)) {
+    const width = readInt(
+      rawFrameSize['width'],
+      collector,
+      'frameSize.width',
+      1,
+      limitValue('maxFrameDimension'),
+    );
+    const height = readInt(
+      rawFrameSize['height'],
+      collector,
+      'frameSize.height',
+      1,
+      limitValue('maxFrameDimension'),
+    );
+    if (width !== null && height !== null) {
+      if (width * height > limitValue('maxFramePixels')) {
+        collector.fail('E_LIMIT_EXCEEDED', { path: 'frameSize', limit: 'maxFramePixels' }, 'ir:frameSize');
+      } else {
+        frameSize = { width, height };
       }
-    : (collector.fail('E_IR_INVALID', { path: 'frameSize', expected: 'object' }, 'ir:frameSize'), null);
+    }
+  } else {
+    collector.fail('E_IR_INVALID', { path: 'frameSize', expected: 'object' }, 'ir:frameSize');
+  }
   const frameRate = readInt(document['frameRate'], collector, 'frameRate', 1, 240);
   const startFrame = readString(document['startFrame'], collector, 'startFrame', limitValue('maxPathBytes'));
   const globals =
@@ -1164,6 +1187,7 @@ export function validateIr(document: unknown): IrValidation {
 
   const frameIds: string[] = [];
   const frameIndexes = new Set<number>();
+  const frameSizes = new Map<number, { width: number; height: number }>();
   const layerIdsByFrame = new Map<string, Set<string>>();
   const eventsByFrame = new Map<string, EventIR[]>();
   const qualifiersByFrame = new Map<string, EventQualifierIR[]>();
@@ -1187,6 +1211,37 @@ export function validateIr(document: unknown): IrValidation {
       frameIndexes.add(frameIndex);
     }
     readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
+    if (entry['size'] !== undefined) {
+      if (!isRecord(entry['size'])) {
+        collector.fail('E_IR_INVALID', { path: `${path}.size`, expected: 'object' }, `ir:${path}.size`);
+      } else {
+        const width = readInt(
+          entry['size']['width'],
+          collector,
+          `${path}.size.width`,
+          1,
+          limitValue('maxFrameDimension'),
+        );
+        const height = readInt(
+          entry['size']['height'],
+          collector,
+          `${path}.size.height`,
+          1,
+          limitValue('maxFrameDimension'),
+        );
+        if (width !== null && height !== null) {
+          if (width * height > limitValue('maxFramePixels')) {
+            collector.fail(
+              'E_LIMIT_EXCEEDED',
+              { path: `${path}.size`, limit: 'maxFramePixels' },
+              `ir:${path}.size`,
+            );
+          } else {
+            frameSizes.set(index, { width, height });
+          }
+        }
+      }
+    }
     readRgb(entry['background'], collector, `${path}.background`);
     const layers = readArray(entry['layers'], collector, `${path}.layers`) ?? [];
     const layerIds = new Set<string>();
@@ -1356,6 +1411,113 @@ export function validateIr(document: unknown): IrValidation {
     }
   }
 
+  let globalEvents: GlobalEventsIR | undefined;
+  if (document['globalEvents'] !== undefined) {
+    const path = 'globalEvents';
+    const raw = document['globalEvents'];
+    if (!isRecord(raw)) {
+      collector.fail('E_IR_INVALID', { path, expected: 'object' }, `ir:${path}`);
+    } else {
+      const parsedEvents = readEvents(raw['events'], collector, `${path}.events`, definitionIds);
+      const rawObjects =
+        raw['eventObjects'] === undefined
+          ? []
+          : readArray(raw['eventObjects'], collector, `${path}.eventObjects`) ?? [];
+      const eventObjects: GlobalEventObjectIR[] = [];
+      for (const [objectIndex, rawObject] of rawObjects.entries()) {
+        const objectPath = `${path}.eventObjects[${objectIndex}]`;
+        if (!isRecord(rawObject)) {
+          collector.fail('E_IR_INVALID', { path: objectPath, expected: 'object' }, `ir:${objectPath}`);
+          continue;
+        }
+        const handle = readInt(rawObject['handle'], collector, `${objectPath}.handle`, 0, 4294967295);
+        const objectType = readInt(rawObject['objectType'], collector, `${objectPath}.objectType`, 0, 65535);
+        const itemType = readInt(rawObject['itemType'], collector, `${objectPath}.itemType`, 0, 65535);
+        const name = readString(rawObject['name'], collector, `${objectPath}.name`, limitValue('maxPathBytes'));
+        const typeName = readString(rawObject['typeName'], collector, `${objectPath}.typeName`, limitValue('maxPathBytes'));
+        const frameHandle = readOptionalInt(rawObject['frameHandle'], collector, `${objectPath}.frameHandle`, 0, 4294967295);
+        const instanceHandle = readOptionalInt(rawObject['instanceHandle'], collector, `${objectPath}.instanceHandle`, 0, 4294967295);
+        const systemQualifier = readOptionalInt(rawObject['systemQualifier'], collector, `${objectPath}.systemQualifier`, 0, 65535);
+        if (handle === null || objectType === null || itemType === null || name === null || typeName === null) continue;
+        eventObjects.push({
+          handle,
+          objectType,
+          itemType,
+          name,
+          typeName,
+          ...(frameHandle === undefined ? {} : { frameHandle }),
+          ...(instanceHandle === undefined ? {} : { instanceHandle }),
+          ...(systemQualifier === undefined ? {} : { systemQualifier }),
+        });
+      }
+      const qualifiers: GlobalEventQualifierIR[] = [];
+      if (raw['eventQualifiers'] !== undefined) {
+        const rawQualifiers = readArray(raw['eventQualifiers'], collector, `${path}.eventQualifiers`) ?? [];
+        for (const [qualifierIndex, rawQualifier] of rawQualifiers.entries()) {
+          const qualifierPath = `${path}.eventQualifiers[${qualifierIndex}]`;
+          if (!isRecord(rawQualifier)) {
+            collector.fail('E_IR_INVALID', { path: qualifierPath, expected: 'object' }, `ir:${qualifierPath}`);
+            continue;
+          }
+          const id = readInt(rawQualifier['id'], collector, `${qualifierPath}.id`, 0, 65535);
+          const qualifier = readInt(rawQualifier['qualifier'], collector, `${qualifierPath}.qualifier`, 0, 65535);
+          const itemType = readInt(rawQualifier['itemType'], collector, `${qualifierPath}.itemType`, -32768, 32767);
+          const name = readString(rawQualifier['name'], collector, `${qualifierPath}.name`, 256);
+          const members = readOptionalStringArray(rawQualifier['definitionIds'], collector, `${qualifierPath}.definitionIds`);
+          const handle = readOptionalInt(rawQualifier['handle'], collector, `${qualifierPath}.handle`, 0, 4294967295);
+          if (id === null || qualifier === null || itemType === null || name === null || members === undefined) continue;
+          for (const [memberIndex, member] of members.entries()) {
+            if (!definitionIds.includes(member)) {
+              collector.fail(
+                'E_UNRESOLVED_REFERENCE',
+                { path: `${qualifierPath}.definitionIds[${memberIndex}]`, target: member },
+                `ir:${qualifierPath}`,
+              );
+            }
+          }
+          qualifiers.push({
+            id,
+            qualifier,
+            name,
+            itemType,
+            definitionIds: members,
+            ...(handle === undefined ? {} : { handle }),
+          });
+        }
+      }
+      const tags =
+        raw['tags'] === undefined
+          ? undefined
+          : readOptionalStringArray(raw['tags'], collector, `${path}.tags`);
+      let header: GlobalEventsIR['header'];
+      if (raw['header'] !== undefined) {
+        if (!isRecord(raw['header'])) {
+          collector.fail('E_IR_INVALID', { path: `${path}.header`, expected: 'object' }, `ir:${path}.header`);
+        } else {
+          const version = readInt(raw['header']['version'], collector, `${path}.header.version`, 0, 65535);
+          const frameType = readInt(raw['header']['frameType'], collector, `${path}.header.frameType`, 0, 65535);
+          const flags = readInt(raw['header']['flags'], collector, `${path}.header.flags`, 0, 4294967295);
+          if (version !== null && frameType !== null && flags !== null) {
+            header = { version, frameType, flags };
+          }
+        }
+      }
+      if (raw['truncated'] !== undefined && typeof raw['truncated'] !== 'boolean') {
+        collector.fail('E_IR_INVALID', { path: `${path}.truncated`, expected: 'boolean' }, `ir:${path}.truncated`);
+      }
+      if (parsedEvents !== null) {
+        globalEvents = {
+          events: parsedEvents,
+          eventObjects,
+          ...(qualifiers.length === 0 ? {} : { eventQualifiers: qualifiers }),
+          ...(tags === undefined ? {} : { tags }),
+          ...(header === undefined ? {} : { header }),
+          ...(raw['truncated'] === true ? { truncated: true } : {}),
+        };
+      }
+    }
+  }
+
   checkUnique(assetIds, collector, 'assets');
   checkUnique(definitionIds, collector, 'definitions');
   checkUnique(frameIds, collector, 'frames');
@@ -1378,6 +1540,7 @@ export function validateIr(document: unknown): IrValidation {
     startFrame: startFrame ?? '',
     ...(globals === undefined ? {} : { globals }),
     ...(playerControls === undefined ? {} : { playerControls }),
+    ...(globalEvents === undefined ? {} : { globalEvents }),
     assets: assets.map((entry) => {
       const record = entry as Record<string, unknown>;
       if (record['kind'] === 'audio') {
@@ -1505,7 +1668,7 @@ export function validateIr(document: unknown): IrValidation {
         ...extras,
       };
     }),
-    frames: frames.map((entry) => {
+    frames: frames.map((entry, framePosition) => {
       const record = entry as Record<string, unknown>;
       const layers = (record['layers'] as readonly Record<string, unknown>[]).map((layer) => ({
         id: String(layer['id']),
@@ -1514,14 +1677,12 @@ export function validateIr(document: unknown): IrValidation {
         visible: Boolean(layer['visible']),
         scroll: layer['scroll'] as Vec2,
       }));
-      const size = record['size'];
+      const size = frameSizes.get(framePosition);
       return {
         id: String(record['id']),
         index: Number(record['index']),
         name: String(record['name']),
-        ...(size === undefined
-          ? {}
-          : { size: size as { width: number; height: number } }),
+        ...(size === undefined ? {} : { size }),
         background: record['background'] as readonly [number, number, number],
         layers,
         ...(eventsByFrame.has(String(record['id']))

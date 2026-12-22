@@ -353,7 +353,7 @@ export function App() {
             <dl class="facts" data-testid="profile">
               <dt>{x('profile')}</dt>
               <dd>
-                {`editor=${profile.editorVersion}.${profile.editorBuild} version=${profile.version}.${profile.subVersion} language=${profile.language} frames=${profile.frames} layers=${profile.layers} images=${profile.images} events=${profile.events} stage=${profile.stage} unread=${profile.unparsedBytes}B`}
+                {`editor=${profile.editorVersion}.${profile.editorBuild} version=${profile.version}.${profile.subVersion} language=${profile.language} frames=${profile.frames} layers=${profile.layers} images=${profile.images} events=${profile.events} globalEvents=${profile.globalEvents} stage=${profile.stage} unread=${profile.unparsedBytes}B`}
               </dd>
             </dl>
           )}
@@ -365,6 +365,14 @@ export function App() {
           <h2>{t('preview')}</h2>
           <img class="preview" src={previewUrl} alt={t('preview')} data-testid="preview" />
           <p class="hint">{t('unverified')}</p>
+        </section>
+      )}
+      {phase === 'done' && previewUrl === null && (
+        <section class="panel">
+          <h2>{t('preview')}</h2>
+          <p class="hint" data-testid="no-preview">
+            {x('noPreview')}
+          </p>
         </section>
       )}
 

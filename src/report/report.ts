@@ -211,6 +211,12 @@ function renderSummary(
       `- イベント: ${eventAnalysis.totals.eventLines} 行のうち ${eventAnalysis.totals.executableLines} 行を実行（条件 ${eventAnalysis.totals.supportedConditionOccurrences}/${eventAnalysis.totals.conditionOccurrences}、アクション ${eventAnalysis.totals.supportedActionOccurrences}/${eventAnalysis.totals.actionOccurrences} に対応）`,
     );
   }
+  if (eventAnalysis.global !== undefined && eventAnalysis.global.stats.eventLines > 0) {
+    const global = eventAnalysis.global.stats;
+    lines.push(
+      `- グローバルイベント: ${global.eventLines} 行のうち ${global.executableLines} 行を全フレームで実行（条件 ${global.supportedConditionOccurrences}/${global.conditionOccurrences}、アクション ${global.supportedActionOccurrences}/${global.actionOccurrences} に対応）`,
+    );
+  }
   lines.push(`- 検証: ${VERIFICATION_LABELS.ja[verification.godot]}`);
   if (verification.godotVersion !== undefined) {
     lines.push(`- 使用した Godot: ${escapeMarkdown(verification.godotVersion)}`);

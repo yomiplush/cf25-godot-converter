@@ -217,26 +217,39 @@ export interface UnsupportedSummary {
   readonly count: number;
 }
 
+export interface EventLineStats {
+  readonly eventLines: number;
+  readonly executableLines: number;
+  readonly commentLines: number;
+  readonly structuralLines: number;
+  readonly unsupportedLines: number;
+  readonly conditionOccurrences: number;
+  readonly actionOccurrences: number;
+  readonly supportedConditionOccurrences: number;
+  readonly unsupportedConditionOccurrences: number;
+  readonly supportedActionOccurrences: number;
+  readonly unsupportedActionOccurrences: number;
+  readonly executedConditionOccurrences: number;
+  readonly executedActionOccurrences: number;
+}
+
 export interface FrameEventAnalysis {
   readonly frameId: string;
   readonly frameIndex: number;
   readonly frameName: string;
   readonly lines: readonly EventLineAnalysis[];
-  readonly stats: {
-    readonly eventLines: number;
-    readonly executableLines: number;
-    readonly commentLines: number;
-    readonly structuralLines: number;
-    readonly unsupportedLines: number;
-    readonly conditionOccurrences: number;
-    readonly actionOccurrences: number;
-    readonly supportedConditionOccurrences: number;
-    readonly unsupportedConditionOccurrences: number;
-    readonly supportedActionOccurrences: number;
-    readonly unsupportedActionOccurrences: number;
-    readonly executedConditionOccurrences: number;
-    readonly executedActionOccurrences: number;
-  };
+  readonly stats: EventLineStats;
+  readonly unsupported: readonly UnsupportedSummary[];
+}
+
+/**
+ * Project-level global events. They are one program executed in every frame,
+ * so they have no frame id; target membership is described by the project's
+ * global target groups.
+ */
+export interface GlobalEventAnalysis {
+  readonly lines: readonly EventLineAnalysis[];
+  readonly stats: EventLineStats;
   readonly unsupported: readonly UnsupportedSummary[];
 }
 
@@ -252,6 +265,8 @@ export interface EventAnalysis {
     readonly executedConditionOccurrences: number;
     readonly executedActionOccurrences: number;
   };
+  /** Present when the project has a global event program. */
+  readonly global?: GlobalEventAnalysis;
 }
 
 const CONDITION_HANDLERS = new Set([
@@ -752,7 +767,7 @@ function conditionSupport(
   condition: EventItemIR,
   ir: ProjectIR,
   structural: boolean,
-  frame: FrameIR,
+  frame: FrameIR | undefined,
 ): OccurrenceAnalysis {
   const key = keyOf(condition.objectType, condition.id);
   if (!CONDITION_HANDLERS.has(key)) {
@@ -1035,7 +1050,7 @@ function conditionSupport(
     }
     case '2:-23':
     case '2:-13': {
-      if (frame.collisionMasksIncomplete === true) return unsupported('mask');
+      if (frame?.collisionMasksIncomplete === true) return unsupported('mask');
       const target = targetActive(condition, ir);
       if (target === undefined) return unsupported('target');
       return {
@@ -1688,7 +1703,7 @@ function isSkipAction(action: EventItemIR): boolean {
   return action.objectType === -1 && action.id === 0;
 }
 
-function analyzeLine(event: EventIR, ir: ProjectIR, frame: FrameIR): EventLineAnalysis {
+export function analyzeLine(event: EventIR, ir: ProjectIR, frame?: FrameIR): EventLineAnalysis {
   const groupCondition = event.conditions.find(
     (condition) => condition.objectType === -1 && condition.id === -10,
   );
@@ -1781,10 +1796,7 @@ function summarizeUnsupported(lines: readonly EventLineAnalysis[]): UnsupportedS
   );
 }
 
-function buildFrameAnalysis(
-  frame: FrameIR,
-  lines: readonly EventLineAnalysis[],
-): FrameEventAnalysis {
+function buildLineStats(lines: readonly EventLineAnalysis[]): EventLineStats {
   let executable = 0;
   let comment = 0;
   let structural = 0;
@@ -1809,30 +1821,47 @@ function buildFrameAnalysis(
     else unsupported += 1;
   }
   return {
+    eventLines: lines.length,
+    executableLines: executable,
+    commentLines: comment,
+    structuralLines: structural,
+    unsupportedLines: unsupported,
+    conditionOccurrences: conditions,
+    actionOccurrences: actions,
+    supportedConditionOccurrences: supportedConditions,
+    unsupportedConditionOccurrences: conditions - supportedConditions,
+    supportedActionOccurrences: supportedActions,
+    unsupportedActionOccurrences: actions - supportedActions,
+    executedConditionOccurrences: executedConditions,
+    executedActionOccurrences: executedActions,
+  };
+}
+
+function buildFrameAnalysis(
+  frame: FrameIR,
+  lines: readonly EventLineAnalysis[],
+): FrameEventAnalysis {
+  return {
     frameId: frame.id,
     frameIndex: frame.index,
     frameName: frame.name,
     lines,
-    stats: {
-      eventLines: lines.length,
-      executableLines: executable,
-      commentLines: comment,
-      structuralLines: structural,
-      unsupportedLines: unsupported,
-      conditionOccurrences: conditions,
-      actionOccurrences: actions,
-      supportedConditionOccurrences: supportedConditions,
-      unsupportedConditionOccurrences: conditions - supportedConditions,
-      supportedActionOccurrences: supportedActions,
-      unsupportedActionOccurrences: actions - supportedActions,
-      executedConditionOccurrences: executedConditions,
-      executedActionOccurrences: executedActions,
-    },
+    stats: buildLineStats(lines),
     unsupported: summarizeUnsupported(lines),
   };
 }
 
+/**
+ * The registry builds one IR and hands the same immutable object to the
+ * converter, the scene builder and the report writer. Their repeated
+ * `analyzeProjectEvents(ir)` calls are the same computation; keep it per
+ * object, not per call. Callers that make a modified IR create a new object.
+ */
+const EVENT_ANALYSIS_CACHE = new WeakMap<ProjectIR, EventAnalysis>();
+
 export function analyzeProjectEvents(ir: ProjectIR): EventAnalysis {
+  const cached = EVENT_ANALYSIS_CACHE.get(ir);
+  if (cached !== undefined) return cached;
   const frames = ir.frames.map((frame) => {
     const lines = (frame.events ?? []).map((event) => analyzeLine(event, ir, frame));
     return buildFrameAnalysis(frame, lines);
@@ -1857,5 +1886,39 @@ export function analyzeProjectEvents(ir: ProjectIR): EventAnalysis {
     totals.executedConditionOccurrences += frame.stats.executedConditionOccurrences;
     totals.executedActionOccurrences += frame.stats.executedActionOccurrences;
   }
-  return { frames, totals };
+  const globalEventAnalysis =
+    ir.globalEvents === undefined
+      ? undefined
+      : (() => {
+          // Global events use object/qualifier target groups, not one frame's
+          // event-object handles. Background-collision masks can differ by
+          // frame, so treat them as incomplete when any frame is incomplete.
+          const anyIncompleteMask = ir.frames.some(
+            (frame) => frame.collisionMasksIncomplete === true,
+          );
+          const pseudoFrame: FrameIR | undefined = anyIncompleteMask
+            ? {
+                id: 'project:global',
+                index: 0,
+                name: 'Global events',
+                background: [0, 0, 0],
+                layers: [],
+                collisionMasksIncomplete: true,
+              }
+            : undefined;
+          const lines = ir.globalEvents.events.map((event) =>
+            analyzeLine(event, ir, pseudoFrame),
+          );
+          return {
+            lines,
+            stats: buildLineStats(lines),
+            unsupported: summarizeUnsupported(lines),
+          };
+        })();
+  const analysis: EventAnalysis =
+    globalEventAnalysis === undefined
+      ? { frames, totals }
+      : { frames, totals, global: globalEventAnalysis };
+  EVENT_ANALYSIS_CACHE.set(ir, analysis);
+  return analysis;
 }

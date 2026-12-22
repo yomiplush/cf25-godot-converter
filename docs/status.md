@@ -105,7 +105,7 @@ node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
 - 空の `Node2D` プレースホルダーは配置と描画順だけを保持し、見た目も拡張の内部処理も持たない（画像も塗りもテキストもない定義）。テキストや塗りを持つオブジェクト（スコア・ライフ・Q&A・フォーマット済みテキスト・サブアプリ・固形/グラデーションのクイック背景）は Label / Control / `ColorRect` として近似出力する。
 - 2.5+ のビルド差は一部のみ確認。build 281〜296 のうち 282 / 285 / 287 / 289 / 290 は実サンプルなし。Version 6 と 7 を分けるレイアウトは未発見。旧 `MMF2` の `mfaBuild >= 5` は未確認。
 - Q&A（型 4）は質問と回答を読み、質問 Label と回答 Button の Control にする。スコア（5）・ライフ（6）はプロジェクトの初期値を Label にし、フォーマット済みテキスト（8）は RTF からプレーンテキストと最初のフォント/サイズを取り出して Label にする。サブアプリ（9）は `[Sub-Application]` Label、塗りだけのクイック背景（0）は色 1 の `ColorRect` にする。いずれも近似で、Q&A のボタン操作・RTF の書式・サブアプリの埋め込み・グラデーション/楕円/枠は再現しない（詳細は「画像形式とオブジェクト型」節）。
-- 読めるフレーム寸法は Int32 の範囲に広げたが、変換 IR の検査は frameSize 8192 までのまま。
+- 読めるフレーム寸法は Int32 の範囲に広げた。変換の上限は追加ラウンドで 1,000,000 角 / 10^12 画素にし、32 MP を超えるフレームはプレビューだけ省略する（後述）。
 - 大きい作品（数百フレーム）の性能は未測定。
 
 ## P3: アニメーション — 部分合格
@@ -587,6 +587,167 @@ node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
 `ASK QUESTION` で生成した Q&A の回答 Button 押下を含む。プレイヤーのアルテラブル値 10 が
 321、11 が 111、12 が 0 のままになることを確認する。
 
+## 追加ラウンド: グローバルイベント・巨大フレーム・性能（2026-12-23） — 部分合格
+
+プロジェクト全体のグローバルイベント、巨大フレームの扱い、変換時間の計測と最適化を追加した。
+3 サンプルの Godot シーン・ノード数は変わらない。グローバルイベントは `veterok.mfa` だけが
+持ち、その 1 行は Window Control の未対応アクション 2 件を含むため実行は 0 行。実行系の経路は
+合成 MFU2 と Godot 受入ケースで検証した。
+
+### 実装したもの
+
+- **リーダー (`src/profiles/mfu2.ts`, `src/profiles/mfu2-events.ts`)**: プロジェクトヘッダの
+  グローバル値・文字列の直後にある、サイズ付きの `CGlobalEvents` を読む。`veterok.mfa` の
+  959 バイトのブロックで、タグが `KLBE` / `DAEH` / `STVE` / `SJBO` / `!DNE` と逆向きに書かれ、
+  `STVE` のペイロードがフレームと同じ `CEvent` 列、`SJBO` が同じ `EventObject` 列であることを
+  確認した。`SMER` も読む。`SPRG` / `NJBO` / `TYAL` はエディタ用でレイアウトが公開されていない
+  ため、最初の未知タグで止め、読めたイベントは保持して `truncated` と
+  `W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）を出す。生ブロックは
+  `game/custom/events/global.bin` に保存する。
+- **IR (`src/ir/types.ts`, `src/ir/validate.ts`, `src/profiles/mfu2-ir.ts`)**:
+  `ProjectIR.globalEvents` を追加。`events` はフレームと同じ `EventIR`（条件・アクション・
+  パラメータ・式・位置・CREATE を含む）、`eventObjects` は `SJBO` のショートカット表、
+  `eventQualifiers` は解決したターゲットグループ。`SJBO` の ObjectType 2 は全フレームから
+  `ItemType` と `Name` が一致するオブジェクト定義を集め、ObjectType 3 は qualifier id と
+  `ItemType` が一致するメンバーを集める。どちらも `qualifier:<合成 id>` の target group に
+  する（フレームの qualifier handle と衝突しないよう、全フレームの最大 handle + 1 から採番）。
+  `veterok.mfa` の shortcut handle 0 は、全 4 フレームの Window Control（型 34、名前一致）に
+  解決した。
+- **実行 (`src/events/runtime-data.ts`, `src/events/semantics.ts`)**: グローバルプログラムを
+  1 回コンパイルし、各フレームのプログラム末尾（フレームイベントの後）に追加する。グローバル
+  側のグループ id は `0x40000000` を足してフレームのグループと分ける。フレーム自身のイベントが
+  無くても、実行可能なグローバルイベントがあれば `EventRuntime` と `events.json` をその
+  フレームに付ける。条件・アクションの意味はフレームイベントと同じ `semantics.ts` を共有する。
+- **レポート**: `report/events.json` に `global`（`eventsRead` / `truncated` / `tags` /
+  `header` / `eventObjects` / `eventCount` / `conditionCount` / `actionCount` / `stats` /
+  `unsupported` / `events`）を追加。`report/summary.md` にグローバルイベントの行を追加。
+  未対応は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED`、`sourceId=global`。
+  ワーカーのプロフィールにも `globalEvents` 件数を出す。
+- **フレームサイズ (`src/core/limits.ts`, `src/ir/validate.ts`, `src/profiles/mfu2-ir.ts`)**:
+  8192 を撤去し、`maxFrameDimension = 1,000,000`、`maxFramePixels = 1,000,000,000,000` にした。
+  プロジェクトの `frameSize` と各フレームの `size` の両方を検査し、MFU2 変換でも同じ上限を
+  適用する。Godot のシーンは寸法だけを使い、ビットマップを確保しない。
+- **プレビュー**: `maxPreviewPixels = 32 * 1024 * 1024`。これを超えるフレームはプレビューを
+  作らず、`I_PREVIEW_SKIPPED`（幅・高さ・画素数・上限）を出して変換を続ける。`preview` は
+  `null` になり、ワーカーとメインスレッドのフォールバックは preview メッセージを送らず、
+  画面は「プレビューはありません」と表示する。合成の 9000x29728 フレームで、プレビューなし・
+  シーンは寸法どおり・ZIP と PNG は通常どおりであることを確認した。3 サンプルはすべて
+  32 MP 未満なのでプレビューは従来どおり出る。
+- **最適化**: `encodePng` の既定を zlib level 9 から level 6 にした（`maxPixels` も指定可能）。
+  画像のデコードは、形式・寸法・フラグ・パレット・格納バイト列が完全一致する場合だけ同じ
+  RGBA オブジェクトを共有し、シーン側は同じオブジェクトの PNG を再エンコードしない。
+  `analyzeProjectEvents` を `ProjectIR` ごとに WeakMap でキャッシュし、ビルド・レポート・
+  変換の反復呼び出しを 1 回にした。メインスレッドのフォールバックは、インベントリのために
+  読んだ `Mfu2Project` をそのまま変換に渡し、2 回読まない。ZIP では PNG に加えて JPEG と
+  Ogg を再圧縮しない。ベンチ用に `tools/bench-mfa.ts` を追加した。
+
+### 実サンプルでの確認
+
+| サンプル | グローバルイベント | 結果 |
+|---|---|---|
+| `veterok.mfa` | 959 バイト、1 行・条件 1・アクション 2、shortcut 1 件（型 34「ウィンドウコントロール」、`LTCW`） | 条件は実行可能、アクション 34:83 / 34:84 が未対応なので実行行は 0。`W_EVENT_ACTION_UNSUPPORTED` を `sourceId=global` で 2 件 |
+| `Platformer Engine.mfa` | サイズ 0 | 変化なし |
+| `Template.mfa` | サイズ 0 | 変化なし |
+
+3 サンプルの `W_UNSUPPORTED_ELEMENT` は 0 件のまま（`I_PLACEHOLDER_OBJECTS` は info）。
+グローバルイベント以外の残件は従来どおり（veterok の 2:33、Template の
+`W_EVENTS_NOT_EXECUTED`、Platformer のフォント近似）。
+
+Godot 受入には `synthetic-global-events` を追加した。ALWAYS → 「Logic」のアルテラブル値 0 を
+1 にするグローバル 1 行を合成 MFU2 に埋め込み、Godot 上で実行後の値が 1 になることを比較する。
+受入は合成 6 件 + 実ファイル 3 本で、既存の 5 件 + 実ファイル 3 本に 1 件追加した形。
+
+### 計測（同一環境・同一 `tools/bench-mfa.ts`）
+
+`taskset -c 0 node --expose-gc tools/bench-mfa.ts <file> --runs=5` の中央値（初回を除く
+ウォームアップ後の値ではなく、5 回の中央値）。比較元は変更前のコミット（HEAD）を別ディレクトリに
+展開し、同じツールをコピーして測った。
+
+| ファイル | 変換前 | 変換後 | ZIP 前 | ZIP 後 |
+|---|---:|---:|---:|---:|
+| `veterok.mfa` | 916.2 ms | **684.1 ms** | 923,878 B | 926,656 B |
+| `Platformer Engine.mfa` | 530.2 ms | **279.6 ms** | 242,256 B | 243,782 B |
+| `Template.mfa` | 69.0 ms | **56.0 ms** | 6,740 B | 6,798 B |
+
+実行環境の負荷で数十 % 変動するため絶対値は目安。`veterok.mfa` の 5 回変換後の RSS は
+213 → 230 MiB、heapUsed は 28.0 → 15.8 MiB（RSS は Node が確保したヒープを含み、
+実行ごとに増える）。変換のたびに作る画像・PNG の一時バッファは減っておらず、時間の短縮が
+主な効果。メモリで大きいのは巨大フレームのプレビューを省略する方で、9000x29728 の
+RGBA だけで約 1.02 GiB、PNG のフィルタ用バッファを合わせると約 2 GiB を確保せずに済む。
+ZIP がわずかに増えたのは、グローバルイベントの生バイト（959 B）と
+`report/events.json` の global 節、PNG の圧縮率を下げた分による。中身のファイル数は
+693 → 694（`global.bin` の追加）。
+
+### 実行した検証
+
+```sh
+npm run typecheck
+npm run test        # 217 tests passed（変更前 206 + 今回 11）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed（Chromium 7 + Firefox 7）
+
+GODOT=/path/to/Godot_v4.5.2-stable_linux.x86_64 node tools/test-fixtures.ts --real=/tmp/veterok.mfa
+# demo-ir / event-ir / event-features / synthetic-mfu2 / synthetic-global-events /
+# synthetic-objects-images は PASS。real-mfa: PASS scenes=94 textures=564 nodes=1113
+# zipBytes=926656 events=4 runtimes=1
+GODOT=... node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
+# real-mfa: PASS scenes=14 textures=18 nodes=536 zipBytes=243782 events=1 runtimes=1
+GODOT=... node tools/test-fixtures.ts --real=/tmp/Template.mfa
+# real-mfa: PASS scenes=2 textures=0 nodes=7 zipBytes=6798 events=0
+
+node --expose-gc tools/bench-mfa.ts /tmp/veterok.mfa --runs=5
+```
+
+単体テスト 217 件は、グローバルイベント 8 件、巨大フレームの変換 1 件、IR の寸法検査 2 件を
+追加したもの。Godot 受入は `synthetic-global-events` を追加し、合成 6 件 + 実ファイル 3 本
+（同一コマンドでは合成 6 件 + real 1 件）。`synthetic-global-events` は Godot 上で
+グローバル 1 行を実行し、`Logic` のアルテラブル値 0 が 1 になることを検証する。
+
+PNG の圧縮だけを切り出した計測（画像 564 件、合計 301,302 画素）:
+
+| 項目 | level 9 | level 6 |
+|---|---:|---:|
+| `veterok.mfa` の IDAT 合計 | 153,551 B | 154,904 B |
+| 所要時間 | 342–366 ms | 122–128 ms |
+| `Platformer Engine.mfa` の IDAT 合計 | 201,508 B | 202,966 B |
+| 所要時間 | 152–294 ms | 62–68 ms |
+
+ZIP 全体の圧縮レベル（`veterok.mfa`、3.37 MB）:
+
+| level | 4 | 6 | 9 |
+|---|---:|---:|---:|
+| ZIP サイズ | 956,437 B | 926,656 B | 923,953 B |
+| 所要時間 | 149 ms | 154–164 ms | 248 ms |
+
+level 9 は level 6 より 0.3% 小さいだけでは時間が 1.5 倍。level 4 は 3% 大きいが少し速い。
+既定の level 6 を「バランス」として採用し、ZIP は 6 のまま、PNG だけ 6 に下げた。fflate の
+`mem` は自動選択のままにした（小画像では自動が最も速く、`mem` を固定すると遅くなった）。
+
+### 残っていること・制限
+
+- ショートカット（ObjectType 2）は、全フレームの `ItemType` と `Name` の一致で解決している。
+  同名・同型のオブジェクトが同一フレームに複数ある場合は全部を対象にする。実ファイルで
+  確認できたのは型 34 の Window Control 1 件だけ。Fusion が内部で何をキーにしているかは
+  公開資料では確認できていない。
+- `SJBO` の ObjectType 3（qualifier）は、qualifier id と ItemType が一致する全オブジェクトを
+  メンバーにする。組み込み qualifier でスロットに id が書かれない場合は解決できない。
+- `SPRG` / `NJBO` / `TYAL` と、拡張オブジェクト内に埋め込まれた振る舞い用のイベントブロックは
+  読まない。`veterok.mfa` のフレーム内には同名の `KLBE` ブロックが 16 個あるが、これらは
+  オブジェクトに埋め込まれた振る舞いのイベントで、プロジェクトのグローバルイベントではない。
+- グローバルイベントの実行順は、フレームのイベントの後に置いている。合成テストと Godot
+  受入で動作は確認したが、Fusion 本体の実行順とは照合していない。
+- フレーム側でグローバルイベントを無効にするフラグ（CTFAK では `NoGlobalEvents` 相当）は
+  未確認で、適用していない。3 サンプルのフレームには無効化する値は無かった。
+- 実行可能なグローバルイベントを持つ実ファイルはまだ無い。`veterok.mfa` の 1 行は Window
+  Control の拡張アクション（34:83 / 34:84）なので、実行系は合成入力だけで検証している。
+- グローバルイベントの 34:83 / 34:84 は Window Control 拡張のアクションで、名前と意味が
+  公開されていないため実装しない。34:83 / 34:84 の ID は `report/events.json` に残る。
+- 32 MP を超えるフレームはプレビューが無い。メニューバー（CMenuBar）とそのセル・画像、
+  グローバル文字列の表示は現在も読まない（グローバル文字列の値そのものは読んで実行式で使う）。
+- プレビューを諦めても、Godot の `project.godot` の viewport と `ColorRect` のサイズは
+  フレーム寸法そのまま。数千万画素のフレームを Godot 上で表示した場合の性能は未確認。
+
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 
 実装したもの:
@@ -689,4 +850,5 @@ npm run build
 npx playwright test
 GODOT=/path/to/Godot_v4.5.2-stable_linux.x86_64 npm run test:fixtures
 npm run demo:build   # build/demo と build/demo.zip を手元で確認する用
+node --expose-gc tools/bench-mfa.ts /path/to/file.mfa --runs=5
 ```

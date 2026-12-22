@@ -20,6 +20,7 @@
     "test:fixtures": "node tools/test-fixtures.ts",
     "demo:build": "node tools/build-demo.ts",
     "probe:mfa": "node tools/probe-mfa.ts",
+    "bench:mfa": "node tools/bench-mfa.ts",
     "check:dist": "node tools/check-dist.ts",
     "check:live": "node tools/check-live.ts"
   },

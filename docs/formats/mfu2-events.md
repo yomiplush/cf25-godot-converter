@@ -384,6 +384,62 @@ handle で決まる。veterok の Move Safely 2 は handle 5（オブジェク�
 条件 7/7・アクション 7/7 に意味を実装した。式に現れる `-3:11`（フレームの仮想幅）と `-3:12`
 （仮想高さ）はシステム式として実行時に評価する。残りの行は REMARK。`Template.mfa` にはイベントが無い。
 
+## グローバルイベント（CGlobalEvents）
+
+プロジェクト全体のイベントは、フレームのイベントと同じ CEvent / EventObject で書かれるが、
+置き場所とタグが違う。グローバル値・文字列の直後に `UInt32 サイズ` があり、その範囲が
+1 つのプログラム。サイズ 0 ならプログラムなし。バイト列の先頭はフレームと違って版情報の
+4 バイトがなく、タグは逆順（`Evts` → `STVE`、`EvOb` → `SJBO`、`Rems` → `SMER`、
+`HEAD` → `DAEH`）になる。`veterok.mfa` の 959 バイトで確認したブロックは
+`KLBE`（4 B、データなし）→ `DAEH`（UInt16 × 2 + UInt32 flags）→ `STVE`（UInt32 サイズ +
+CEvent 列）→ `SJBO`（UInt32 件数 + EventObject 列）→ `!DNE`。CEvent と EventObject の
+フィールドはフレーム側と同一で、`SJBO` の ObjectType 2（ショートカット）は 4 バイトの
+アイコンコードの後にアイコンバッファが続く。
+
+`veterok.mfa` の実測:
+
+- イベント 1 件。条件は `-3:-1`（START）、アクションは `34:83` / `34:84`（Window Control、
+  TypeName `LTCW`、拡張 handle 2）の 2 件。アクションは未対応なので実行行は 0。
+- `SJBO` は 1 件。Handle 0、ObjectType 2、ItemType 34、名前「ウィンドウコントロール」。
+- `Platformer Engine.mfa` / `Template.mfa` はサイズ 0。
+
+条件・アクションの `ObjectInfo` はグローバルの `SJBO` ハンドルを指す。フレームの `EvOb`
+ハンドルではない。`veterok` ではフレーム 0 の `EvOb` ハンドル 3 が同じ Window Control を
+指すが、グローバル側はハンドル 0。ターゲットの解決規則:
+
+- ObjectType 2（ショートカット）: 全フレームから `ItemType` と `Name` が一致する
+  オブジェクト定義を集める。型は一致するが名前が違う、またはその逆は対象にしない。
+- ObjectType 3（qualifier / グループ）: 全フレームから `ItemType` が一致し、クオリファイア
+  スロットに `SystemQualifier` を含むオブジェクト定義を集める。
+- 上記の集合は `qualifier:<合成 id>` の target group にする。合成 id はフレームの qualifier
+  handle と衝突しないよう、全フレームの最大 handle + 1 から採番する。
+
+IR は `ProjectIR.globalEvents` に `events` / `eventObjects` / `eventQualifiers` を持つ。
+各条件・アクション・式・位置・CREATE はフレーム側と同じフィールドへ、ターゲットを
+`targetDefinitionIds` / `targetQualifierId`（位置は `parent*`）として展開する。実行 JSON では
+グローバルプログラムを 1 回コンパイルし、各フレームのプログラムの**末尾**（フレームイベント
+の後）に追加する。グローバル側のグループ id は `0x40000000` を足し、フレームのグループと
+混ぜない。フレームにフレームイベントが無くても、実行可能なグローバルイベントがあればその
+フレームに `EventRuntime` を付ける。`report/events.json` には `global` 節を追加し、条件・
+アクションの意味はフレームと同じ `semantics.ts` で判定する。未対応は `W_EVENT_*` を
+`sourceId=global` で出す。生ブロックは `game/custom/events/global.bin` に保存する。
+
+合成 MFU2 の `synthetic-global-events` 受入ケースは、ALWAYS → Logic のアルテラブル値 0 を
+1 にするグローバル 1 行を Godot で実行し、値が 1 になることを確認している。実ファイルで
+実行可能なグローバルイベントはまだ見つかっていない（veterok の 1 行は未対応アクションのみ）。
+
+未対応・制限:
+
+- `SPRG` / `NJBO` / `TYAL` はエディタ用で、最初の未知タグで読むのを止める。読めたイベントは
+  保持し、`W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）を出す。
+- 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは読まない。これはグローバルプログラムとは
+  別物（veterok のフレーム内に 16 個ある）。
+- ObjectType 2 の照合は `ItemType` と `Name`。同名・同型が 1 フレームに複数ある場合は
+  全部を対象にする。Fusion 内部の実際のキーは公開資料では確認できていない。
+- 実行順はフレームイベントの後。Fusion 本体との突き合わせはしていない。
+- フレームの「グローバルイベントを実行しない」フラグは未確認で、適用していない。
+- 未対応の拡張アクション（veterok の 34:83 / 34:84 など）は実行しない。
+
 ## 追加ラウンド（スコア/ライフ・Q&A・フレーム遷移・入力）
 
 veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 / 884、アクション 690 / 691** で、
@@ -438,3 +494,5 @@ veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 
 5. SETPOS/CREATE の親選択が複数の場合のペアリング、フレーム・レイヤー境界のスクロール制約。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。
+8. グローバルイベントのエディタ用 `SPRG` / `NJBO` / `TYAL`、振る舞い用イベント、
+   実行可能なグローバルイベントを持つ実サンプル。

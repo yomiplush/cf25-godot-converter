@@ -107,10 +107,10 @@ interface LineTree {
   readonly children: LineTree[];
 }
 
-function buildLineTree(frame: FrameEventAnalysis): LineTree[] {
+function buildLineTree(lines: readonly EventLineAnalysis[]): LineTree[] {
   const root: LineTree[] = [];
   const stack: { level: number; children: LineTree[] }[] = [{ level: -1, children: root }];
-  for (const line of frame.lines) {
+  for (const line of lines) {
     if (line.endGroup === true) continue;
     const level = line.event.level ?? 0;
     while (stack.length > 1 && (stack[stack.length - 1]?.level ?? -1) >= level) stack.pop();
@@ -122,17 +122,16 @@ function buildLineTree(frame: FrameEventAnalysis): LineTree[] {
   return root;
 }
 
-function hasEventLevels(frame: FrameEventAnalysis): boolean {
-  return frame.lines.some((line) => line.event.level !== undefined);
+function hasEventLevels(lines: readonly EventLineAnalysis[]): boolean {
+  return lines.some((line) => line.event.level !== undefined);
 }
 
-function compileTree(nodes: readonly LineTree[], analysis: FrameEventAnalysis): EventRuntimeNode[] {
-  void analysis;
+function compileTree(nodes: readonly LineTree[]): EventRuntimeNode[] {
   const result: EventRuntimeNode[] = [];
   for (const node of nodes) {
     const line = node.line;
     if (line.group !== undefined) {
-      const children = compileTree(node.children, analysis);
+      const children = compileTree(node.children);
       if (children.length === 0) continue;
       result.push({
         kind: 'group',
@@ -155,7 +154,7 @@ function compileTree(nodes: readonly LineTree[], analysis: FrameEventAnalysis): 
       line.conditions.every((condition) => condition.supported) &&
       node.children.length > 0;
     if (line.kind !== 'executable' && !canGateChildren) continue;
-    const children = compileTree(node.children, analysis);
+    const children = compileTree(node.children);
     const compiled = compileEventNode(line);
     const triggers = new Set<string>();
     for (const condition of compiled.conditions ?? []) {
@@ -184,10 +183,10 @@ function compileTree(nodes: readonly LineTree[], analysis: FrameEventAnalysis): 
   return result;
 }
 
-function compileProgramLegacy(frame: FrameEventAnalysis): EventRuntimeNode[] {
+function compileProgramLegacy(lines: readonly EventLineAnalysis[]): EventRuntimeNode[] {
   const root: EventRuntimeNode[] = [];
   const stack: EventRuntimeNode[][] = [root];
-  for (const line of frame.lines) {
+  for (const line of lines) {
     const current = stack[stack.length - 1] ?? root;
     if (line.group !== undefined) {
       const children: EventRuntimeNode[] = [];
@@ -213,9 +212,36 @@ function compileProgramLegacy(frame: FrameEventAnalysis): EventRuntimeNode[] {
   return root;
 }
 
-function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
-  if (!hasEventLevels(frame)) return compileProgramLegacy(frame);
-  return compileTree(buildLineTree(frame), frame);
+function compileProgram(lines: readonly EventLineAnalysis[]): EventRuntimeNode[] {
+  if (!hasEventLevels(lines)) return compileProgramLegacy(lines);
+  return compileTree(buildLineTree(lines));
+}
+
+/**
+ * Frame and global event programs number their groups independently. The
+ * runtime keeps one active-state table per scene, so global group ids get a
+ * distinct namespace; group actions in the same program use the same offset.
+ */
+const GLOBAL_GROUP_ID_OFFSET = 0x40000000;
+
+function namespaceGlobalGroups(nodes: readonly EventRuntimeNode[]): EventRuntimeNode[] {
+  return nodes.map((node) => {
+    const actions = node.actions?.map((action) =>
+      action.kind === 'groupActivate' || action.kind === 'groupDeactivate'
+        ? { ...action, groupId: (action.groupId ?? 0) + GLOBAL_GROUP_ID_OFFSET }
+        : action,
+    );
+    const children =
+      node.children === undefined ? undefined : namespaceGlobalGroups(node.children);
+    return {
+      ...node,
+      ...(node.kind === 'group'
+        ? { groupId: (node.groupId ?? 0) + GLOBAL_GROUP_ID_OFFSET }
+        : {}),
+      ...(actions === undefined ? {} : { actions }),
+      ...(children === undefined ? {} : { children }),
+    };
+  });
 }
 
 function runtimeDefinition(
@@ -366,12 +392,35 @@ export function buildEventRuntimeData(
   const definitionById = new Map(ir.definitions.map((definition, index) => [definition.id, { definition, index }]));
   const frames: EventRuntimeFrame[] = [];
 
+  // Global events are one program executed by every frame. Their targets are
+  // project-wide groups, so they can be compiled once and appended to each
+  // frame's program (after the frame events, the order Fusion uses).
+  const globalProgram =
+    analysis.global !== undefined && analysis.global.stats.executableLines > 0
+      ? namespaceGlobalGroups(compileProgram(analysis.global.lines))
+      : [];
+  // Target groups are only needed when the global program actually runs. A
+  // project whose global events are all unsupported should not carry its
+  // global object table into every frame's runtime data.
+  const globalTargetGroups =
+    globalProgram.length === 0
+      ? []
+      : (ir.globalEvents?.eventQualifiers ?? []).map((qualifier) => ({
+          key: qualifierTargetKey(qualifier.id),
+          name: qualifier.name,
+          itemType: qualifier.itemType,
+          definitions: qualifier.definitionIds,
+        }));
+
   for (const frame of ir.frames) {
     const frameAnalysis = analysis.frames.find((entry) => entry.frameId === frame.id);
-    if (frameAnalysis === undefined || frameAnalysis.stats.executableLines === 0) continue;
+    if (frameAnalysis === undefined) continue;
+    const frameProgram =
+      frameAnalysis.stats.executableLines > 0 ? compileProgram(frameAnalysis.lines) : [];
+    if (frameProgram.length === 0 && globalProgram.length === 0) continue;
     const layout = layoutByFrame.get(frame.id);
     if (layout === undefined) continue;
-    const program = compileProgram(frameAnalysis);
+    const program = [...frameProgram, ...globalProgram];
     const definitionIds = new Set<string>();
     const layerIndexById = new Map(frame.layers.map((layer, index) => [layer.id, index]));
     const instances: {
@@ -392,12 +441,15 @@ export function buildEventRuntimeData(
         layerIndex: layerIndexById.get(instance.layerId) ?? 0,
       });
     }
-    const targetGroups = (frame.eventQualifiers ?? []).map((qualifier) => ({
-      key: qualifierTargetKey(qualifier.id),
-      name: qualifier.name,
-      itemType: qualifier.itemType,
-      definitions: qualifier.definitionIds,
-    }));
+    const targetGroups = [
+      ...(frame.eventQualifiers ?? []).map((qualifier) => ({
+        key: qualifierTargetKey(qualifier.id),
+        name: qualifier.name,
+        itemType: qualifier.itemType,
+        definitions: qualifier.definitionIds,
+      })),
+      ...globalTargetGroups,
+    ];
     for (const group of targetGroups) {
       for (const definitionId of group.definitions) definitionIds.add(definitionId);
     }

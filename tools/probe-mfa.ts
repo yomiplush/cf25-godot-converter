@@ -59,6 +59,9 @@ if (project !== null) {
   }
   console.log(`  extensions    = ${project.extensions.length}`);
   console.log(`  globals       = ${project.globals.values.length} values, ${project.globals.strings.length} strings`);
+  console.log(
+    `  globalEvents  = ${project.globalEvents.events.length} events, ${project.globalEvents.eventObjects.length} shortcuts (${project.globalEvents.tags.join('/') || 'none'})`,
+  );
   if (project.unparsed !== null) {
     console.log(`  unparsed      = ${project.unparsed.length} bytes at ${project.unparsed.offset} (${project.unparsed.reason})`);
   }

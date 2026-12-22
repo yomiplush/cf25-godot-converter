@@ -8,8 +8,10 @@
  * own size, so the structure can be walked without understanding parameters.
  *
  * Layout sources: mfa.ilikefemboys.com (EventPrograms) and CTFAK's Events.cs.
- * The payload still ends up preserved as raw bytes: this reader only extracts
- * the identifiers needed for a summary and for a future execution layer.
+ * Conditions, actions, parameters and expression tokens are decoded for the
+ * semantic analysis and runtime data; the raw block is still preserved by the
+ * converter for diagnostics. Project-level global event programs use the same
+ * records and tags in the opposite byte order (see readGlobalEventBlock).
  */
 
 import { DiagnosticError } from '../core/diagnostics.ts';
@@ -711,6 +713,137 @@ function skipEventObjectList(
     }
   }
   return cursor;
+}
+
+
+export interface GlobalEventHeader {
+  readonly version: number;
+  readonly frameType: number;
+  readonly flags: number;
+}
+
+export interface GlobalEventBlockResult {
+  /**
+   * Event records from the first `STVE` block. Global event programs use the
+   * same CEvent records as frames; only the tag spelling and order differ.
+   */
+  readonly events: readonly EventRecord[];
+  /** Event-editor object shortcuts (`SJBO`), addressed by condition/action objectInfo. */
+  readonly eventObjects: readonly EventObjectRecord[];
+  readonly tags: readonly string[];
+  readonly header: GlobalEventHeader | null;
+  /** True when every CEvent in the first STVE block was walked. */
+  readonly eventsRead: boolean;
+  /** True when an unknown or malformed tag stopped the walk; nothing past it is guessed. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Reads the project-level global event program (`CGlobalEvents`).
+ *
+ * The container differs from a frame event area: there is no four-byte
+ * version/frame-type prefix, and the tags are written in the opposite byte
+ * order (`KLBE`, `DAEH`, `STVE`, `SJBO`, `SMER`, ...) while the payloads are the
+ * same CEvents / CEventObject records the frame reader already walks. The
+ * project-global block seen in real files is KLBE, DAEH, STVE, SJBO, !DNE.
+ *
+ * The tag `SPRG`, `NJBO` and `TYAL` are event-editor metadata whose layout is
+ * not documented. The walk stops at the first of them (or any other unknown
+ * tag) and reports `truncated`; the events and object table read before that
+ * point are still valid. Only the documented and understood tags are consumed,
+ * so a malformed file cannot make the reader allocate or scan past the
+ * declared block.
+ */
+export function readGlobalEventBlock(
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+  options: EventReadOptions = {},
+): GlobalEventBlockResult {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const unicode = options.unicode ?? true;
+  const end = offset + length;
+  const events: EventRecord[] = [];
+  const eventObjects: EventObjectRecord[] = [];
+  const tags: string[] = [];
+  let header: GlobalEventHeader | null = null;
+  let eventsRead = false;
+  let truncated = false;
+  let cursor = offset;
+
+  for (let guard = 0; cursor + 4 <= end; guard += 1) {
+    if (guard > 256) {
+      truncated = true;
+      break;
+    }
+    const tag = ascii(bytes, cursor, 4);
+    if (tag === null) {
+      truncated = true;
+      break;
+    }
+    tags.push(tag);
+    if (tag === 'KLBE' || tag === 'EBLK') {
+      cursor += 4;
+      continue;
+    }
+    if (tag === 'DAEH' || tag === 'HEAD') {
+      if (cursor + 12 > end) {
+        truncated = true;
+        break;
+      }
+      header = {
+        version: view.getUint16(cursor + 4, true),
+        frameType: view.getUint16(cursor + 6, true),
+        flags: view.getUint32(cursor + 8, true),
+      };
+      cursor += 12;
+      continue;
+    }
+    if (tag === 'STVE' || tag === 'EVTS' || tag === 'Evts') {
+      if (cursor + 8 > end) {
+        truncated = true;
+        break;
+      }
+      const size = view.getUint32(cursor + 4, true);
+      if (size > end - (cursor + 8)) {
+        truncated = true;
+        break;
+      }
+      const parsed = readEvents(bytes, view, cursor + 8, size, unicode);
+      events.push(...parsed);
+      eventsRead = true;
+      cursor += 8 + size;
+      continue;
+    }
+    if (tag === 'SJBO' || tag === 'OBJS') {
+      const parsed = readEventObjects(bytes, view, cursor + 4, end);
+      if (parsed === null) {
+        truncated = true;
+        break;
+      }
+      eventObjects.push(...parsed.objects);
+      cursor = parsed.next;
+      continue;
+    }
+    if (tag === 'SMER' || tag === 'REMS' || tag === 'Rems') {
+      const next = skipComments(bytes, view, cursor + 4, end);
+      if (next === null) {
+        truncated = true;
+        break;
+      }
+      cursor = next;
+      continue;
+    }
+    if (tag === '!DNE') {
+      break;
+    }
+    // SPRG / NJBO / TYAL and any other undocumented editor chunk: stop instead
+    // of guessing a payload length.
+    truncated = true;
+    break;
+  }
+
+  return { events, eventObjects, tags, header, eventsRead, truncated };
 }
 
 function readEvents(

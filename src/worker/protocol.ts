@@ -113,8 +113,10 @@ export interface MfaProfile {
   readonly frames: number;
   readonly layers: number;
   readonly images: number;
-  /** Events identified in the Evts blocks (parameters are not decoded yet). */
+  /** Events identified in the frame Evts blocks. */
   readonly events: number;
+  /** Events identified in the project-level global event program. */
+  readonly globalEvents: number;
   readonly objectsRead: boolean;
   readonly stage: string;
   readonly unparsedBytes: number;

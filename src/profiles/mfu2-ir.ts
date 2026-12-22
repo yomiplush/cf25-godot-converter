@@ -12,7 +12,8 @@
  * reported once as a single summary issue.
  */
 
-import { issue, type Issue } from '../core/diagnostics.ts';
+import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
+import { limitValue } from '../core/limits.ts';
 import type { RgbaImage } from '../convert/png.ts';
 import type {
   ActiveAnimationDirectionIR,
@@ -30,6 +31,8 @@ import type {
   EventParameterIR,
   EventPositionIR,
   FrameIR,
+  GlobalEventQualifierIR,
+  GlobalEventsIR,
   ImageAssetIR,
   InstanceIR,
   LabelFontIR,
@@ -43,6 +46,7 @@ import {
   analyzeProjectEvents,
   SUPPORTED_ACTION_KEYS,
   SUPPORTED_CONDITION_KEYS,
+  type EventLineAnalysis,
 } from '../events/semantics.ts';
 import {
   decodeMfaImage,
@@ -55,6 +59,7 @@ import type {
   EventActionRecord,
   EventConditionRecord,
   EventExpressionRecord,
+  EventObjectRecord,
   EventParameterRecord,
   EventPositionRecord,
   EventRecord,
@@ -312,9 +317,61 @@ function createAudioAssets(
   return assets;
 }
 
+/**
+ * One event line as written to report/events.json: the IR line, plus the
+ * human-readable condition/action names and whether the runtime executes it.
+ */
+function renderEventEntries(
+  events: readonly EventIR[],
+  lines: readonly EventLineAnalysis[],
+): unknown[] {
+  const lineByEvent = new Map(lines.map((line) => [line.event.id, line]));
+  return events.map((event) => {
+    const line = lineByEvent.get(event.id);
+    return {
+      ...event,
+      kind: line?.kind,
+      conditions: event.conditions.map((condition, conditionIndex) => {
+        const analysisEntry = line?.conditions[conditionIndex];
+        return {
+          ...condition,
+          name: conditionName(condition.objectType, condition.id),
+          supported: analysisEntry?.supported ?? false,
+          ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
+        };
+      }),
+      actions: event.actions.map((action, actionIndex) => {
+        const analysisEntry = line?.actions[actionIndex];
+        return {
+          ...action,
+          name: actionName(action.objectType, action.id),
+          supported: analysisEntry?.supported ?? false,
+          ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
+        };
+      }),
+    };
+  });
+}
+
 export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2Conversion | null {
   const first = project.frames[0];
   if (first === undefined) return null;
+  const maxFrameDimension = limitValue('maxFrameDimension');
+  const maxFramePixels = limitValue('maxFramePixels');
+  for (const frame of project.frames) {
+    if (frame.width > maxFrameDimension || frame.height > maxFrameDimension) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', {
+        limit: 'maxFrameDimension',
+        value: Math.max(frame.width, frame.height),
+      });
+    }
+    if (frame.width * frame.height > maxFramePixels) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', {
+        limit: 'maxFramePixels',
+        value: frame.width * frame.height,
+      });
+    }
+  }
 
   const issues: Issue[] = [];
   const images = new Map<string, RgbaImage>();
@@ -325,9 +382,13 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const assets: AssetIR[] = [];
   const assetByImage = new Map<number, AssetIR | null>();
   const paletteByImage = new Map<number, { signature: string; warned: boolean }>();
+  const decodedImageCache: DecodedImageCache = new Map();
   const definitions: DefinitionIR[] = [];
   const instances: InstanceIR[] = [];
   const frames: FrameIR[] = [];
+  /** Frame-scoped definition id for each frame object handle. */
+  const definitionIdsByFrame = new Map<string, ReadonlyMap<number, string>>();
+  let maxFrameQualifierId = 0;
   let skippedInstances = 0;
   let skippedObjects = 0;
   let placeholderObjects = 0;
@@ -368,6 +429,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         encodedImages,
         assetByImage,
         paletteByImage,
+        decodedImageCache,
         assets,
         missingFontHandles,
         issues,
@@ -430,6 +492,15 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       qualifierByHandle.set(eventObject.handle, qualifier);
       eventQualifiers.push(qualifier);
     }
+
+    for (const qualifier of eventQualifiers) {
+      if (qualifier.id > maxFrameQualifierId) maxFrameQualifierId = qualifier.id;
+    }
+    const definitionIdByObjectHandle = new Map<number, string>();
+    for (const [handle, definition] of definitionByObjectHandle) {
+      definitionIdByObjectHandle.set(handle, definition.id);
+    }
+    definitionIdsByFrame.set(frameId, definitionIdByObjectHandle);
 
     let drawOrder = 0;
     for (const instance of frame.instances) {
@@ -515,6 +586,38 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ...(fadeOut === undefined ? {} : { fadeOut }),
       ...((frame.flags & 0x0008) === 0 ? {} : { showTitleInWindow: true }),
     });
+  }
+
+  // Global events are shared by every frame. Their shortcut table is resolved
+  // against all frames: a global object exists in each frame under the same
+  // name and type, so all matching frame-scoped definitions go into one target
+  // group. Only the copies present in the running frame have instances.
+  const globalEvents = convertGlobalEvents(
+    project,
+    definitionIdsByFrame,
+    maxFrameQualifierId + 1,
+  );
+  if (project.globalEvents.range.length > 0) {
+    preserved.push({
+      path: 'game/custom/events/global.bin',
+      bytes: bytes.subarray(
+        project.globalEvents.range.offset,
+        project.globalEvents.range.offset + project.globalEvents.range.length,
+      ),
+      sourceId: 'global',
+    });
+  }
+  if (project.globalEvents.truncated) {
+    issues.push(
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        {
+          count: 1,
+          element: `global-event-editor-chunks(${project.globalEvents.tags.slice(-1)[0] ?? '?'})`,
+        },
+        { sourceId: 'mfa:global-events' },
+      ),
+    );
   }
 
   // Audio assets are appended after image assets so existing image indices and
@@ -603,6 +706,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
             }),
           ),
         }),
+    ...(globalEvents === undefined ? {} : { globalEvents }),
   };
   const analysis = analyzeProjectEvents(ir);
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
@@ -639,6 +743,49 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ),
     );
   }
+  if (analysis.global !== undefined) {
+    for (const summary of analysis.global.unsupported) {
+      issues.push(
+        issue(
+          summary.kind === 'condition'
+            ? 'W_EVENT_CONDITION_UNSUPPORTED'
+            : 'W_EVENT_ACTION_UNSUPPORTED',
+          {
+            objectType: summary.objectType,
+            id: summary.id,
+            count: summary.count,
+            reason: summary.reason,
+          },
+          { sourceId: 'global' },
+        ),
+      );
+    }
+  }
+  const globalReport = {
+    eventsRead: project.globalEvents.eventsRead,
+    truncated: project.globalEvents.truncated,
+    tags: project.globalEvents.tags,
+    header: project.globalEvents.header,
+    eventObjects: project.globalEvents.eventObjects.map((object) => ({
+      handle: object.handle,
+      objectType: object.objectType,
+      itemType: object.itemType,
+      name: object.name,
+      typeName: object.typeName,
+      ...(object.frameHandle === undefined ? {} : { frameHandle: object.frameHandle }),
+      ...(object.instanceHandle === undefined ? {} : { instanceHandle: object.instanceHandle }),
+      ...(object.systemQualifier === undefined ? {} : { systemQualifier: object.systemQualifier }),
+    })),
+    eventCount: project.globalEvents.events.length,
+    conditionCount: project.globalEvents.events.reduce(
+      (sum, event) => sum + event.conditions.length,
+      0,
+    ),
+    actionCount: project.globalEvents.events.reduce((sum, event) => sum + event.actions.length, 0),
+    stats: analysis.global?.stats,
+    unsupported: analysis.global?.unsupported ?? [],
+    events: renderEventEntries(ir.globalEvents?.events ?? [], analysis.global?.lines ?? []),
+  };
   const eventsJson = {
     schemaVersion: 1,
     note: 'Decoded event programs. "executable" lines are the ones emitted to game/custom/events/events.json and run by the bundled GDScript runtime; every unsupported condition, action or parameter is listed here and in report/issues.json.',
@@ -656,9 +803,6 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     frames: ir.frames.map((frame) => {
       const parsedFrame = project.frames[frame.index - 1];
       const frameAnalysis = analysisByFrame.get(frame.id);
-      const lineByEvent = new Map(
-        (frameAnalysis?.lines ?? []).map((line) => [line.event.id, line]),
-      );
       return {
         frame: frame.name,
         index: frame.index,
@@ -675,33 +819,10 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         ),
         stats: frameAnalysis?.stats,
         unsupported: frameAnalysis?.unsupported ?? [],
-        events: (frame.events ?? []).map((event) => {
-          const line = lineByEvent.get(event.id);
-          return {
-            ...event,
-            kind: line?.kind,
-            conditions: event.conditions.map((condition, conditionIndex) => {
-              const analysisEntry = line?.conditions[conditionIndex];
-              return {
-                ...condition,
-                name: conditionName(condition.objectType, condition.id),
-                supported: analysisEntry?.supported ?? false,
-                ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
-              };
-            }),
-            actions: event.actions.map((action, actionIndex) => {
-              const analysisEntry = line?.actions[actionIndex];
-              return {
-                ...action,
-                name: actionName(action.objectType, action.id),
-                supported: analysisEntry?.supported ?? false,
-                ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
-              };
-            }),
-          };
-        }),
+        events: renderEventEntries(frame.events ?? [], frameAnalysis?.lines ?? []),
       };
     }),
+    global: globalReport,
   };
   const reports = [
     {
@@ -807,6 +928,57 @@ function sanitizeAnimationRepeatFrom(value: number, frameCount: number): number 
   return Math.min(Math.trunc(value), frameCount - 1);
 }
 
+interface DecodedImageCacheEntry {
+  readonly record: ImageRecord;
+  readonly image: RgbaImage;
+}
+
+/**
+ * Decoded images keyed by everything that determines the pixel result. The
+ * full source payload is compared before an entry is reused, so this only
+ * deduplicates images whose stored bytes are exactly equal; it never guesses
+ * from dimensions or a checksum. Fusion projects often contain several image
+ * handles with the same bytes.
+ */
+type DecodedImageCache = Map<string, DecodedImageCacheEntry[]>;
+
+function payloadSlice(bytes: Uint8Array, record: ImageRecord): Uint8Array {
+  return bytes.subarray(record.dataOffset, record.dataOffset + record.dataLength);
+}
+
+function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function imageDecodeKey(
+  bytes: Uint8Array,
+  record: ImageRecord,
+  palette: readonly (readonly [number, number, number])[],
+): string {
+  const payload = payloadSlice(bytes, record);
+  const head = [...payload.subarray(0, Math.min(16, payload.length))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+  const tail = [...payload.subarray(Math.max(0, payload.length - 16))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+  const palettePart = record.format === 3 ? `:${paletteSignature(palette)}` : '';
+  return [
+    record.format,
+    record.width,
+    record.height,
+    record.flags,
+    record.dataLength,
+    record.transparentColor.join(','),
+    head,
+    tail,
+  ].join(':') + palettePart;
+}
+
 function resolveImageAsset(
   handle: number,
   object: ObjectRecord,
@@ -818,6 +990,7 @@ function resolveImageAsset(
   encodedImages: Map<string, EncodedMfaImage>,
   assetByImage: Map<number, AssetIR | null>,
   paletteByImage: Map<number, { signature: string; warned: boolean }>,
+  decodedImageCache: DecodedImageCache,
   assets: AssetIR[],
   issues: Issue[],
 ): AssetIR | null {
@@ -904,17 +1077,32 @@ function resolveImageAsset(
     assetByImage.set(handle, asset);
     return asset;
   }
-  const decoded = decodeMfaImage(bytes, record, { palette });
-  if (!decoded.ok) {
-    issues.push(
-      issue(
-        'E_ASSET_UNSUPPORTED',
-        { path: `${object.name} (${decoded.reason})` },
-        { sourceId: `image:${handle}` },
-      ),
-    );
-    assetByImage.set(handle, null);
-    return null;
+  const decodeKey = imageDecodeKey(bytes, record, palette);
+  const payload = payloadSlice(bytes, record);
+  let decodedImage: RgbaImage | undefined;
+  for (const entry of decodedImageCache.get(decodeKey) ?? []) {
+    if (equalBytes(payload, payloadSlice(bytes, entry.record))) {
+      decodedImage = entry.image;
+      break;
+    }
+  }
+  if (decodedImage === undefined) {
+    const decoded = decodeMfaImage(bytes, record, { palette });
+    if (!decoded.ok) {
+      issues.push(
+        issue(
+          'E_ASSET_UNSUPPORTED',
+          { path: `${object.name} (${decoded.reason})` },
+          { sourceId: `image:${handle}` },
+        ),
+      );
+      assetByImage.set(handle, null);
+      return null;
+    }
+    decodedImage = decoded.image;
+    const entries = decodedImageCache.get(decodeKey) ?? [];
+    entries.push({ record, image: decodedImage });
+    decodedImageCache.set(decodeKey, entries);
   }
   if (record.format === 3) {
     paletteByImage.set(handle, { signature: paletteSignature(palette), warned: false });
@@ -931,11 +1119,11 @@ function resolveImageAsset(
   const asset: AssetIR = {
     id: `image:${handle}`,
     kind: 'image',
-    width: decoded.image.width,
-    height: decoded.image.height,
+    width: decodedImage.width,
+    height: decodedImage.height,
     source: { kind: 'decoded', ref: `mfa:${handle}` },
   };
-  images.set(asset.id, decoded.image);
+  images.set(asset.id, decodedImage);
   assets.push(asset);
   assetByImage.set(handle, asset);
   return asset;
@@ -988,6 +1176,7 @@ function buildDefinition(
   encodedImages: Map<string, EncodedMfaImage>,
   assetByImage: Map<number, AssetIR | null>,
   paletteByImage: Map<number, { signature: string; warned: boolean }>,
+  decodedImageCache: DecodedImageCache,
   assets: AssetIR[],
   missingFontHandles: Set<number>,
   issues: Issue[],
@@ -1046,6 +1235,7 @@ function buildDefinition(
             encodedImages,
             assetByImage,
             paletteByImage,
+            decodedImageCache,
             assets,
             issues,
           );
@@ -1122,6 +1312,7 @@ function buildDefinition(
         encodedImages,
         assetByImage,
         paletteByImage,
+        decodedImageCache,
         assets,
         issues,
       );
@@ -1481,6 +1672,95 @@ function convertEventItem(
     ...(item.identifier === undefined ? {} : { identifier: item.identifier }),
     ...eventTargetFields(target),
     ...(item.parametersTruncated === true ? { parametersTruncated: true } : {}),
+  };
+}
+
+/**
+ * Converts the project-level global event program. Its conditions and actions
+ * use the `SJBO` shortcut table: handle 0 is not the frame's event-object
+ * handle, it is the handle of a project-wide shortcut (an object name/type).
+ * The same global object is serialized once per frame with a different frame
+ * handle, so a shortcut resolves to every matching definition in the project
+ * and is emitted as a target group. The runtime only finds instances in the
+ * current frame.
+ */
+function convertGlobalEvents(
+  project: Mfu2Project,
+  definitionIdsByFrame: ReadonlyMap<string, ReadonlyMap<number, string>>,
+  firstQualifierId: number,
+): GlobalEventsIR | undefined {
+  const block = project.globalEvents;
+  if (block.events.length === 0 && block.eventObjects.length === 0 && block.tags.length === 0) {
+    return undefined;
+  }
+  const qualifiers: GlobalEventQualifierIR[] = [];
+  const qualifierByHandle = new Map<number, GlobalEventQualifierIR>();
+  const matchingDefinitions = (record: EventObjectRecord): string[] => {
+    const matches = new Set<string>();
+    for (const frame of project.frames) {
+      const ids = definitionIdsByFrame.get(`frame:${frame.handle}`);
+      if (ids === undefined) continue;
+      for (const object of frame.objects) {
+        let matchesObject = false;
+        if (record.objectType === 3) {
+          matchesObject =
+            record.systemQualifier !== undefined &&
+            object.type === record.itemType &&
+            object.qualifiers.includes(record.systemQualifier);
+        } else {
+          // Shortcut entries (objectType 2), and the rare frame-item entries
+          // in a global program, name a global object by type and name. The
+          // object exists in every frame where the global format allows it.
+          matchesObject = object.type === record.itemType && object.name === record.name;
+        }
+        if (!matchesObject) continue;
+        const id = ids.get(object.handle);
+        if (id !== undefined) matches.add(id);
+      }
+    }
+    return [...matches];
+  };
+  let nextQualifierId = firstQualifierId;
+  for (const record of block.eventObjects) {
+    if (nextQualifierId > 0xffff) break;
+    const qualifier: GlobalEventQualifierIR = {
+      id: nextQualifierId,
+      qualifier:
+        record.objectType === 3 ? record.systemQualifier ?? 0 : record.handle,
+      name: record.name,
+      itemType: record.itemType,
+      definitionIds: matchingDefinitions(record),
+      handle: record.handle,
+    };
+    nextQualifierId += 1;
+    qualifiers.push(qualifier);
+    qualifierByHandle.set(record.handle, qualifier);
+  }
+  const resolveGlobalTarget: EventTargetResolver = (handle) => {
+    if (handle === undefined) return undefined;
+    const qualifier = qualifierByHandle.get(handle);
+    if (qualifier === undefined) return undefined;
+    return { definitionIds: qualifier.definitionIds, qualifierId: qualifier.id };
+  };
+  const events = block.events.map((event, index) =>
+    convertEvent(event, index, 'global', resolveGlobalTarget),
+  );
+  return {
+    events,
+    eventObjects: block.eventObjects.map((record) => ({
+      handle: record.handle,
+      objectType: record.objectType,
+      itemType: record.itemType,
+      name: record.name,
+      typeName: record.typeName,
+      ...(record.frameHandle === undefined ? {} : { frameHandle: record.frameHandle }),
+      ...(record.instanceHandle === undefined ? {} : { instanceHandle: record.instanceHandle }),
+      ...(record.systemQualifier === undefined ? {} : { systemQualifier: record.systemQualifier }),
+    })),
+    ...(qualifiers.length === 0 ? {} : { eventQualifiers: qualifiers }),
+    ...(block.tags.length === 0 ? {} : { tags: block.tags }),
+    ...(block.header === null ? {} : { header: block.header }),
+    ...(block.truncated ? { truncated: true } : {}),
   };
 }
 

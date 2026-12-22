@@ -32,6 +32,55 @@ export interface ProjectIR {
   readonly globals?: ProjectGlobalsIR;
   /** Application-level player control bindings, when the reader decoded them. */
   readonly playerControls?: readonly PlayerControlIR[];
+  /**
+   * Project-level global events. Fusion runs this program in every frame; its
+   * conditions and actions address the frame's objects through the shortcut
+   * table in `eventObjects` (or qualifiers). The events use the same shape as
+   * frame events, including the editor level.
+   */
+  readonly globalEvents?: GlobalEventsIR;
+}
+
+/** A `SJBO` entry: an object shortcut or qualifier used by global events. */
+export interface GlobalEventObjectIR {
+  readonly handle: number;
+  /** Event-object kind: 1 frame item, 2 shortcut, 3 qualifier/system item. */
+  readonly objectType: number;
+  /** Object type of the target (e.g. 2 active, 7 counter, 34 extension). */
+  readonly itemType: number;
+  readonly name: string;
+  readonly typeName: string;
+  readonly frameHandle?: number;
+  readonly instanceHandle?: number;
+  readonly systemQualifier?: number;
+}
+
+/**
+ * A resolved global target group. Concrete global objects and qualifiers are
+ * both represented as groups because the matching definition exists once per
+ * frame: the group lists every matching definition in the project, and only
+ * the definitions present in the running frame have instances.
+ */
+export interface GlobalEventQualifierIR {
+  /** Synthetic target-group id; distinct from every frame's qualifier handles. */
+  readonly id: number;
+  /** Fusion qualifier id (or the shortcut handle for a concrete object). */
+  readonly qualifier: number;
+  readonly name: string;
+  readonly itemType: number;
+  readonly definitionIds: readonly string[];
+  readonly handle?: number;
+}
+
+export interface GlobalEventsIR {
+  readonly events: readonly EventIR[];
+  /** `SJBO` shortcut table, needed to resolve object references per frame. */
+  readonly eventObjects: readonly GlobalEventObjectIR[];
+  readonly eventQualifiers?: readonly GlobalEventQualifierIR[];
+  readonly tags?: readonly string[];
+  readonly header?: { readonly version: number; readonly frameType: number; readonly flags: number };
+  /** True when the reader stopped at an undocumented editor chunk. */
+  readonly truncated?: boolean;
 }
 
 export interface PlayerControlIR {

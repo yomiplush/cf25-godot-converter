@@ -266,6 +266,38 @@ describe('convertMfu2Document', () => {
     expect(summary).toContain('部分');
   });
 
+  it('converts a huge frame without allocating a preview bitmap', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            handle: 1,
+            name: 'huge',
+            width: 9000,
+            height: 29728,
+            background: [0, 0, 0, 255] as const,
+            layers: [],
+          },
+        ],
+      }),
+      { demo: false },
+    );
+    if (!outcome.ok) throw new Error('conversion failed');
+    expect(outcome.preview).toBeNull();
+    const notice = outcome.issues.find((entry) => entry.code === 'I_PREVIEW_SKIPPED');
+    expect(notice?.params).toMatchObject({
+      width: 9000,
+      height: 29728,
+      pixels: 9000 * 29728,
+    });
+    const scene = new TextDecoder().decode(
+      outcome.files.find((file) => file.path === 'game/frames/f_0001.tscn')?.bytes ?? new Uint8Array(),
+    );
+    expect(scene).toContain('9000');
+    expect(scene).toContain('29728');
+    expect(outcome.counts.frames).toBe(1);
+  });
+
   it('refuses bytes that are not an MFU2 container', async () => {
     const outcome = await convertMfu2Document(new TextEncoder().encode('not a project'), { demo: false });
     expect(outcome.ok).toBe(false);

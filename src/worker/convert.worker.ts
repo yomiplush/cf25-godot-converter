@@ -69,6 +69,7 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       objectsRead: false,
       stage: project.stage,
       events: project.frames.reduce((sum, frame) => sum + frame.events.length, 0),
+      globalEvents: project.globalEvents.events.length,
       unparsedBytes: project.unparsed?.length ?? 0,
     };
     if (project.frames.length === 0) {
@@ -161,18 +162,20 @@ function postConverted(jobId: string, outcome: ConvertedOutcome, demo: boolean):
     post({ type: 'issue', schemaVersion: MESSAGE_SCHEMA_VERSION, jobId, issue: entry });
   }
 
-  const previewCopy = outcome.preview.png.slice();
-  post(
-    {
-      type: 'preview',
-      schemaVersion: MESSAGE_SCHEMA_VERSION,
-      jobId,
-      png: previewCopy.buffer as ArrayBuffer,
-      width: outcome.preview.width,
-      height: outcome.preview.height,
-    },
-    [previewCopy.buffer as ArrayBuffer],
-  );
+  if (outcome.preview !== null) {
+    const previewCopy = outcome.preview.png.slice();
+    post(
+      {
+        type: 'preview',
+        schemaVersion: MESSAGE_SCHEMA_VERSION,
+        jobId,
+        png: previewCopy.buffer as ArrayBuffer,
+        width: outcome.preview.width,
+        height: outcome.preview.height,
+      },
+      [previewCopy.buffer as ArrayBuffer],
+    );
+  }
 
   const zipCopy = outcome.zip.slice();
   post(

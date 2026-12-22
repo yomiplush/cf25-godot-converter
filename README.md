@@ -17,6 +17,7 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 | P2 実 MFA → IR | 部分合格。フレーム・レイヤー・オブジェクト・配置・画像を変換し、Godot で 536 ノードの一致を確認 |
 | P3 アニメーション | 部分合格。Active の全アニメーション・方向・フレームを IR に載せ、`AnimatedSprite2D` + `SpriteFrames` に変換する。repeat>1・repeatFrom・速度補間・向き補間は近似、アニメーション条件は未対応 |
 | P4 イベント実行 | 部分合格。対応した条件・アクションのサブセットを `game/custom/events/events.json` と同梱 GDScript で実行する。`veterok.mfa` では実行可能 251/342 行、条件 884/884・アクション 690/691 に意味を実装（イベントの木・OR・高速ループ・CREATE・アニメーション・フレーム切替・qualifier/グループ・背景衝突・Move Safely 2・スコア/ライフのシステムアクション・Q&A の回答トリガー・カーソルを含む）。未対応は `report/issues.json` に出す（残るのは 2:33 の拡張式 38:135 のみ） |
+| グローバルイベント・性能 | 部分合格。プロジェクト全体の `CGlobalEvents`（`KLBE`/`DAEH`/`STVE`/`SJBO`）を読み、`SJBO` のショートカットを全フレームの同名・同型オブジェクトへ解決して、各フレームのイベントの後に実行する。veterok は 1 行（START → Window Control の未対応アクション 2 件）で、実行可能な実サンプルはまだ無い。フレーム上限は 1,000,000 角・10^12 画素、プレビューは 32 MP 超で `I_PREVIEW_SKIPPED` を出して省略。PNG の圧縮レベル 6、画像の重複デコード共有、イベント解析のキャッシュで変換を短縮した |
 | 音声・フォント | 部分合格。`veterok.mfa` の効果音 19 件（すべて RIFF/WAVE PCM）を `.wav` として書き出し、`PLAYSAMPLE` 34 件を実行可能にした。音楽は 0 件。フォントは LOGFONTW 参照を読み、Godot では `SystemFont` で近似する（`Platformer Engine.mfa` の `Free Pixel` 1 件）。未対応形式は `game/custom/audio/` に原物保存して報告する |
 | 画像形式・オブジェクト型 | 部分合格。画像は全形式 0〜9（RLE/RLEW/RLET、パレット、JPEG パススルー、16-bit RLE、32-bit アルファ、別アルファ面、色キー）を扱う。RLEW/RLET は RLE と同じと仮定し、JPEG は透過を適用せずプレビューにも描かない。Q&A は質問 Label + 回答 Button の Control（回答クリックを QEXACT/QFALSE/QEQUAL に接続）、スコア/ライフは初期値の Label（`SETSCORE` などのシステムアクションで更新）、フォーマット済みテキストは RTF のプレーンテキスト + 最初のフォント、サブアプリは `[Sub-Application]` Label、固形/グラデーションのクイック背景は `ColorRect` にする。**RLE/パレット/JPEG と型 0/4/5/8/9 は手元の実サンプルに 0 件**で、合成フィクスチャのみで検証。型 10〜31 は公開資料に無く停止する |
 | フレーム遷移・入力 | 部分合格。フレームの CTransition を読み、Godot では全画面 `ColorRect` のフェードで近似する（形状は再現せず `W_APPROXIMATE`）。フレーム名をウィンドウタイトルにするフラグ、プレイヤー操作のキー割り当てを読む。`GOLEVEL` は移動先フレームのフェードインを使う |
@@ -48,6 +49,7 @@ npm run dev        # http://localhost:5173
 | `npm run test:fixtures` | ZIP を展開し、Godot で読み込み・起動して期待値と比較（`-- --real=<file.mfa>` で実ファイルも） |
 | `npm run demo:build` | デモの出力を `build/demo/` に書き出す |
 | `npm run probe:mfa -- <file>` | MFA のヘッダー値と SHA-256 を表示（サンプル採取用） |
+| `npm run bench:mfa -- <file> --runs=5` | Node 上で読み取りと変換の時間・メモリ・ZIP サイズを計測 |
 | `npm run check:dist` | 成果物の健全性（`/src/` 参照・CSP・25 MiB 上限）を検査 |
 | `npm run check:live -- <url>` | 配信中の URL がビルド済み成果物を返しているか検査 |
 

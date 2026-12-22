@@ -117,6 +117,10 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     ja: '画像を持たないオブジェクト定義 {count} 件（配置 {instances} 件）は、見た目が無いオブジェクトなので、空の Node2D プレースホルダーとして出力しました。位置と描画順は保持します。',
     en: 'Object definitions without images: {count} ({instances} placements) have no appearance and were emitted as empty Node2D placeholders. Positions and draw order are preserved.',
   },
+  I_PREVIEW_SKIPPED: {
+    ja: '先頭場面は {width}x{height}（{pixels} 画素）で静止プレビューの予算 {limit} 画素を超えるため、プレビュー PNG を作らずにスキップしました。Godot の場面とフレームサイズは通常どおり出力します。',
+    en: 'The first frame is {width}x{height} ({pixels} pixels), which exceeds the {limit}-pixel still-preview budget; the preview PNG was skipped. The Godot scene and frame size are still emitted normally.',
+  },
   W_UNCLASSIFIED_BYTES: {
     ja: '未解釈のバイト列が {bytes} バイトあります（範囲 {offset}）。',
     en: '{bytes} bytes remain unclassified (starting at {offset}).',
