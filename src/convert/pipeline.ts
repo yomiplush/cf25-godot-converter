@@ -10,6 +10,7 @@ import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { parseIrDocument } from '../ir/validate.ts';
 import { readMfu2, type Mfu2Project } from '../profiles/mfu2.ts';
 import { mfu2ToConversion } from '../profiles/mfu2-ir.ts';
+import type { EncodedMfaImage } from '../profiles/mfu2-images.ts';
 import type { ProjectIR } from '../ir/types.ts';
 import { buildGodotProject, type GeneratedFile, type SceneExpectation } from '../godot/build.ts';
 import { analyzeProjectEvents } from '../events/semantics.ts';
@@ -175,6 +176,7 @@ export async function convertMfu2Project(
       conversion.audio,
       conversion.preserved,
       conversion.reports,
+      conversion.encodedImages,
     );
   } catch (error) {
     if (error instanceof DiagnosticError) {
@@ -193,6 +195,7 @@ async function executeIr(
   prebuiltAudio?: ReadonlyMap<string, Uint8Array>,
   preserved: readonly { path: string; bytes: Uint8Array; sourceId: string }[] = [],
   reports: readonly { path: string; bytes: Uint8Array }[] = [],
+  prebuiltEncodedImages?: ReadonlyMap<string, EncodedMfaImage>,
 ): Promise<ConversionOutcome> {
   checkAbort(options.signal);
 
@@ -201,13 +204,17 @@ async function executeIr(
   const images = new Map<string, RgbaImage>();
   for (const [index, asset] of imageAssets.entries()) {
     checkAbort(options.signal);
+    if (asset.source.kind === 'encoded') {
+      report(options, 'assets', index + 1, imageAssets.length);
+      continue;
+    }
     const prebuilt = prebuiltImages?.get(asset.id);
     images.set(asset.id, prebuilt ?? generateImage(asset));
     report(options, 'assets', index + 1, imageAssets.length);
   }
 
   report(options, 'scenes', 0, ir.frames.length + ir.definitions.length);
-  const build = buildGodotProject(ir, images, prebuiltAudio);
+  const build = buildGodotProject(ir, images, prebuiltAudio, prebuiltEncodedImages);
   report(options, 'scenes', ir.frames.length + ir.definitions.length, ir.frames.length + ir.definitions.length);
   checkAbort(options.signal);
 

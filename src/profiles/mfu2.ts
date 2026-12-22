@@ -199,6 +199,42 @@ export interface ObjectRecord {
   readonly collisionType?: number;
   /** Quick backdrop dimensions in pixels. */
   readonly quickBackdropSize?: readonly [number, number];
+  /** COIFormattedText: the stored RTF body. */
+  readonly rtf?: string;
+  /** COIFormattedText: auto-scrollbar and other UI flags. */
+  readonly formattedTextFlags?: number;
+  /** COIQnA: answer paragraphs with their own colour, flags and font. */
+  readonly answers?: readonly ObjectAnswerRecord[];
+  /** COISubApplication: box size and window flags. */
+  readonly subApplication?: ObjectSubApplicationRecord;
+  /** COIQuickBackdrop: shape, fill and colours. */
+  readonly quickBackdrop?: ObjectQuickBackdropRecord;
+}
+
+export interface ObjectAnswerRecord {
+  readonly text: string;
+  readonly color?: readonly [number, number, number];
+  readonly flags?: number;
+  readonly fontHandle?: number;
+}
+
+export interface ObjectSubApplicationRecord {
+  readonly width: number;
+  readonly height: number;
+  readonly flags: number;
+  readonly frameHandle?: number;
+}
+
+export interface ObjectQuickBackdropRecord {
+  readonly width: number;
+  readonly height: number;
+  readonly shape: number;
+  readonly borderSize: number;
+  readonly borderColor: number;
+  readonly fillType: number;
+  readonly color1: number;
+  readonly color2: number;
+  readonly flags: number;
 }
 
 export interface InstanceRecord {
@@ -216,6 +252,8 @@ export interface FrameRecord {
   readonly width: number;
   readonly height: number;
   readonly background: readonly [number, number, number, number];
+  /** Frame palette used by indexed (format 3) images. */
+  readonly palette: readonly (readonly [number, number, number])[];
   readonly flags: number;
   readonly maxObjects: number;
   readonly editorPosition: readonly [number, number];
@@ -249,6 +287,7 @@ export interface Mfu2Project {
     readonly music: readonly AudioRecord[];
     readonly icons: number;
     readonly images: readonly ImageRecord[];
+    readonly palette: readonly (readonly [number, number, number])[];
   };
   readonly app: {
     readonly width: number;
@@ -295,13 +334,18 @@ export interface Mfu2ReadResult {
  * A WinAPI LOGPALETTE: version word, entry count word, then PALETTEENTRY[].
  * Used by the image banks.
  */
-function readPalette(cursor: Cursor): void {
+function readPalette(cursor: Cursor): (readonly [number, number, number])[] {
   cursor.u16(); // palVersion
   const entries = cursor.u16();
   if (entries > 4096) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'palette entries', value: entries });
   }
-  cursor.take(entries * 4);
+  const palette: (readonly [number, number, number])[] = [];
+  for (let index = 0; index < entries; index += 1) {
+    const entry = cursor.take(4);
+    palette.push([entry[0] ?? 0, entry[1] ?? 0, entry[2] ?? 0]);
+  }
+  return palette;
 }
 
 /**
@@ -309,12 +353,17 @@ function readPalette(cursor: Cursor): void {
  * then the entries (the reference calls this out explicitly, and real files
  * confirm it).
  */
-function readFramePalette(cursor: Cursor): void {
+function readFramePalette(cursor: Cursor): (readonly [number, number, number])[] {
   const entries = cursor.u32();
   if (entries > 4096) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'palette entries', value: entries });
   }
-  cursor.take(entries * 4);
+  const palette: (readonly [number, number, number])[] = [];
+  for (let index = 0; index < entries; index += 1) {
+    const entry = cursor.take(4);
+    palette.push([entry[0] ?? 0, entry[1] ?? 0, entry[2] ?? 0]);
+  }
+  return palette;
 }
 
 function readImage(cursor: Cursor): ImageRecord {
@@ -345,11 +394,10 @@ function readImage(cursor: Cursor): ImageRecord {
   const dataOffset = cursor.position;
   cursor.skip(dataSize);
 
-  // The image decoder implements zlib ("LZX" in the reference) but not the
-  // RLE variants, palette images or JPEG. Do not call a zlib image undecodable:
-  // real veterok.mfa stores every image this way.
-  const rle = (flags & 0x07) !== 0;
-  const decodable = !rle && format !== 3 && format !== 5;
+  // Formats 0..9 are all handled: palette images use the frame palette, RLE
+  // variants are expanded by the decoder, and JPEG records are passed through
+  // for Godot to import. Unknown format ids stay blocked instead of guessing.
+  const decodable = format >= 0 && format <= 9;
   return {
     handle,
     width,
@@ -362,26 +410,27 @@ function readImage(cursor: Cursor): ImageRecord {
     dataOffset,
     dataLength: dataSize,
     decodable,
-    ...(decodable
-      ? {}
-      : { blockedReason: rle ? 'rle' : format === 3 ? 'palette' : 'jpeg' }),
+    ...(decodable ? {} : { blockedReason: `format-${format}` }),
   };
 }
 
-function readImageBank(cursor: Cursor): ImageRecord[] {
+function readImageBank(cursor: Cursor): {
+  readonly images: ImageRecord[];
+  readonly palette: readonly (readonly [number, number, number])[];
+} {
   const header = cursor.ascii(4);
   if (header !== 'AGMI') {
     throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `image bank header ${header}` });
   }
   cursor.i32(); // unknown
-  readPalette(cursor);
+  const palette = readPalette(cursor);
   const count = cursor.u32();
   if (count > limitValue('maxCollectionCount')) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
   }
   const images: ImageRecord[] = [];
   for (let index = 0; index < count; index += 1) images.push(readImage(cursor));
-  return images;
+  return { images, palette };
 }
 
 function decodeUtf16Le(bytes: Uint8Array): string {
@@ -893,6 +942,11 @@ function readObject(cursor: Cursor): ObjectRecord {
   let obstacleType: number | undefined;
   let collisionType: number | undefined;
   let quickBackdropSize: [number, number] | undefined;
+  let quickBackdrop: ObjectQuickBackdropRecord | undefined;
+  let rtf: string | undefined;
+  let formattedTextFlags: number | undefined;
+  let answers: ObjectAnswerRecord[] | undefined;
+  let subApplication: ObjectSubApplicationRecord | undefined;
 
   if (type === 2) {
     const common = readObjectCommon(cursor);
@@ -919,13 +973,24 @@ function readObject(cursor: Cursor): ObjectRecord {
     const quickWidth = cursor.i32();
     const quickHeight = cursor.i32();
     quickBackdropSize = [quickWidth, quickHeight];
-    cursor.i32(); // shape
-    cursor.i32(); // border size
-    cursor.u32(); // border colour
-    cursor.i32(); // fill type
-    cursor.u32(); // colour 1
-    cursor.u32(); // colour 2
-    cursor.i32(); // flags
+    const shape = cursor.i32();
+    const borderSize = cursor.i32();
+    const borderColor = cursor.u32();
+    const fillType = cursor.i32();
+    const color1 = cursor.u32();
+    const color2 = cursor.u32();
+    const quickFlags = cursor.i32();
+    quickBackdrop = {
+      width: quickWidth,
+      height: quickHeight,
+      shape,
+      borderSize,
+      borderColor,
+      fillType,
+      color1,
+      color2,
+      flags: quickFlags,
+    };
     const quickImage = cursor.i32();
     if (quickImage >= 0) imageHandles = [quickImage];
   } else if (type === 3) {
@@ -954,6 +1019,49 @@ function readObject(cursor: Cursor): ObjectRecord {
     text = collected;
     textColor = [textRgba & 0xff, (textRgba >> 8) & 0xff, (textRgba >> 16) & 0xff];
     textSize = [boxWidth, boxHeight];
+  } else if (type === 4) {
+    // Question & Answer: common, box, question font/colour/flags, two flags
+    // words, the question paragraph, then answer font/colour/flags and the
+    // CParagraphs list of answers.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
+    qualifiers = common.qualifiers;
+    const boxWidth = cursor.u32();
+    const boxHeight = cursor.u32();
+    const questionFontHandle = cursor.u32();
+    const questionRgba = cursor.u32();
+    const questionFlags = cursor.u32();
+    cursor.u32(); // question relief flag
+    cursor.u32(); // unknown
+    const question = cursor.cstring().text;
+    cursor.u32(); // question paragraph flags
+    const answerFontHandle = cursor.u32();
+    const answerRgba = cursor.u32();
+    const answerFlags = cursor.u32();
+    cursor.u32(); // answer relief flag
+    const answerCount = cursor.u32();
+    if (answerCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: answerCount });
+    }
+    const collectedAnswers: ObjectAnswerRecord[] = [];
+    for (let index = 0; index < answerCount; index += 1) {
+      const answer = cursor.cstring().text;
+      cursor.u32(); // answer paragraph flags
+      collectedAnswers.push({
+        text: answer,
+        color: [answerRgba & 0xff, (answerRgba >> 8) & 0xff, (answerRgba >> 16) & 0xff],
+        flags: answerFlags,
+        fontHandle: answerFontHandle,
+      });
+    }
+    text = question;
+    textColor = [questionRgba & 0xff, (questionRgba >> 8) & 0xff, (questionRgba >> 16) & 0xff];
+    textSize = [boxWidth, boxHeight];
+    fontHandle = questionFontHandle;
+    textFlags = questionFlags;
+    answers = collectedAnswers;
   } else if (type === 7) {
     // Counter: common, value range, display settings, images, font.
     const common = readObjectCommon(cursor);
@@ -982,16 +1090,14 @@ function readObject(cursor: Cursor): ObjectRecord {
     textSize = [countWidth, countHeight];
   } else if (type === 5 || type === 6) {
     // Score and Lives share one layout: common, player, images, display and
-    // box settings. Lives is rendered as a Label with its initial value; Score
-    // starts from the project's initial score, which the caller already knows,
-    // so no value is invented here.
+    // box settings. Their initial values live in the application header
+    // (initial score / initial lives) and are applied by the IR conversion.
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
     cursor.u32(); // player
-    if (type === 6) initialValue = 0;
     const imageCount = cursor.u32();
     if (imageCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
@@ -1006,17 +1112,21 @@ function readObject(cursor: Cursor): ObjectRecord {
     textColor = [scoreColor & 0xff, (scoreColor >> 8) & 0xff, (scoreColor >> 16) & 0xff];
   } else if (type === 8) {
     // Formatted text: common, box, flags, colour, then the (RTF) body. The
-    // body is kept out of the IR because Godot Labels do not render RTF.
+    // body is kept verbatim here and reduced to plain text by the IR builder.
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
-    cursor.i32(); // width
-    cursor.i32(); // height
-    cursor.u32(); // flags
-    cursor.u32(); // colour
-    cursor.cstring(); // formatted text data
+    const boxWidth = cursor.i32();
+    const boxHeight = cursor.i32();
+    const textObjectFlags = cursor.u32();
+    const textRgba = cursor.u32();
+    const body = cursor.cstring().text;
+    textSize = [boxWidth, boxHeight];
+    formattedTextFlags = textObjectFlags;
+    textColor = [textRgba & 0xff, (textRgba >> 8) & 0xff, (textRgba >> 16) & 0xff];
+    rtf = body;
   } else if (type === 9) {
     // Sub-application: common, source path, box, flags, an internal frame
     // handle only when the Internal bit is set, then one trailing word.
@@ -1026,11 +1136,17 @@ function readObject(cursor: Cursor): ObjectRecord {
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
     cursor.cstring(); // source application path
-    cursor.i32(); // width
-    cursor.i32(); // height
+    const boxWidth = cursor.i32();
+    const boxHeight = cursor.i32();
     const subFlags = cursor.u32();
-    if ((subFlags & 0x4000) !== 0) cursor.i32(); // internal frame handle
+    const frameHandle = (subFlags & 0x4000) !== 0 ? cursor.i32() : undefined;
     cursor.i32(); // unknown
+    subApplication = {
+      width: boxWidth,
+      height: boxHeight,
+      flags: subFlags,
+      ...(frameHandle === undefined ? {} : { frameHandle }),
+    };
   } else if (type >= 32) {
     // Extension object: common, optional animations, optional identity block,
     // then a size-prefixed blob.
@@ -1065,7 +1181,11 @@ function readObject(cursor: Cursor): ObjectRecord {
     cursor.skip(dataSize);
   } else {
     const typeName = OBJECT_TYPE_NAMES[type] ?? `type-${type}`;
-    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `object type ${typeName}` });
+    const hint =
+      type >= 10 && type < 32
+        ? ' (undocumented object type; the reference lists 0-9 and extensions >=32)'
+        : '';
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `object type ${typeName}${hint}` });
   }
 
   return {
@@ -1083,7 +1203,9 @@ function readObject(cursor: Cursor): ObjectRecord {
     animationNames,
     directionCount,
     animations,
-    ...(text === undefined ? {} : { text, textColor, textSize }),
+    ...(text === undefined ? {} : { text }),
+    ...(textColor === undefined ? {} : { textColor }),
+    ...(textSize === undefined ? {} : { textSize }),
     ...(fontHandle === undefined ? {} : { fontHandle }),
     ...(textFlags === undefined ? {} : { textFlags }),
     ...(initialValue === undefined ? {} : { initialValue }),
@@ -1094,6 +1216,11 @@ function readObject(cursor: Cursor): ObjectRecord {
     ...(obstacleType === undefined ? {} : { obstacleType }),
     ...(collisionType === undefined ? {} : { collisionType }),
     ...(quickBackdropSize === undefined ? {} : { quickBackdropSize }),
+    ...(quickBackdrop === undefined ? {} : { quickBackdrop }),
+    ...(rtf === undefined ? {} : { rtf }),
+    ...(formattedTextFlags === undefined ? {} : { formattedTextFlags }),
+    ...(answers === undefined ? {} : { answers }),
+    ...(subApplication === undefined ? {} : { subApplication }),
   };
 }
 
@@ -1126,7 +1253,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
   }
   const editorX = cursor.i32();
   const editorY = cursor.i32();
-  readFramePalette(cursor);
+  const palette = readFramePalette(cursor);
   const iconHandle = cursor.i32();
   const editorLayer = cursor.i32();
   const layers = readLayerList(cursor);
@@ -1190,6 +1317,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     width,
     height,
     background,
+    palette,
     flags,
     maxObjects,
     editorPosition: [editorX, editorY],
@@ -1319,13 +1447,14 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     }
     for (let index = 0; index < iconCount; index += 1) readImage(cursor);
 
-    const images = readImageBank(cursor);
+    const imageBank = readImageBank(cursor);
     (partial as { banks: Mfu2Project['banks'] }).banks = {
       fonts,
       sounds,
       music,
       icons: iconCount,
-      images,
+      images: imageBank.images,
+      palette: imageBank.palette,
     };
     stage = 'project';
 
@@ -1574,7 +1703,14 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     project = {
       header: partial.header,
       preview: partial.preview ?? null,
-      banks: partial.banks ?? { fonts: [], sounds: [], music: [], icons: 0, images: [] },
+      banks: partial.banks ?? {
+        fonts: [],
+        sounds: [],
+        music: [],
+        icons: 0,
+        images: [],
+        palette: [],
+      },
       app: partial.app ?? {
         width: 0,
         height: 0,

@@ -125,6 +125,8 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 		entry["offsetBottom"] = _round(control.offset_bottom)
 	if node is Label:
 		entry["label"] = _dump_label(node as Label)
+	if node is Button:
+		entry["buttonText"] = (node as Button).text
 	if node is ColorRect:
 		var rect_color := (node as ColorRect).color
 		entry["color"] = [

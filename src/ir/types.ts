@@ -88,7 +88,7 @@ export interface AudioAssetIR {
  * Real MFA images arrive as `rgba8` byte ranges once the reader lands (P2/P3);
  * that variant is deliberately absent instead of half-implemented.
  */
-export type ImageSource = GeneratedCheckerSource | DecodedImageSource;
+export type ImageSource = GeneratedCheckerSource | DecodedImageSource | EncodedImageSource;
 
 /**
  * Pixels supplied out of band by a reader (the MFU2 path decodes them from the
@@ -97,6 +97,19 @@ export type ImageSource = GeneratedCheckerSource | DecodedImageSource;
 export interface DecodedImageSource {
   readonly kind: 'decoded';
   readonly ref: string;
+}
+
+/**
+ * A source image file that Godot imports directly because decoding it here
+ * would lose nothing and gain nothing (JPEG pass-through). The file bytes are
+ * supplied out of band, keyed by the asset id, like decoded pixels.
+ */
+export interface EncodedImageSource {
+  readonly kind: 'encoded';
+  readonly format: 'jpeg';
+  readonly ref: string;
+  readonly extension: string;
+  readonly mediaType: string;
 }
 
 export interface GeneratedCheckerSource {
@@ -197,6 +210,18 @@ export interface TextDefinitionIR {
   /** Counter objects: the minimum and maximum read from the object data. */
   readonly counterMinimum?: number;
   readonly counterMaximum?: number;
+  /**
+   * Question & Answer objects: the answer buttons. The question itself is the
+   * Label text above. Button clicks are not wired to Fusion events.
+   */
+  readonly answers?: readonly TextAnswerIR[];
+}
+
+export interface TextAnswerIR {
+  readonly text: string;
+  readonly color: readonly [number, number, number];
+  readonly fontSize?: number;
+  readonly font?: LabelFontIR;
 }
 
 export interface LabelFontIR {
@@ -230,6 +255,21 @@ export interface EmptyDefinitionIR {
   /** Extension identity, when the object was read from an extension type. */
   readonly extensionName?: string;
   readonly extensionFile?: string;
+  /**
+   * A flat rectangle derived from a quick-backdrop solid/gradient fill. The
+   * gradient colours are approximate (the primary colour fills the box); the
+   * reader reports that approximation.
+   */
+  readonly rectangle?: PlainRectIR;
+}
+
+export interface PlainRectIR {
+  readonly width: number;
+  readonly height: number;
+  readonly color: readonly [number, number, number];
+  readonly color2?: readonly [number, number, number];
+  /** True when the source used two colours; Godot still draws `color`. */
+  readonly gradient: boolean;
 }
 
 /**

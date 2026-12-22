@@ -21,6 +21,7 @@ import type {
   AudioAssetIR,
   AssetIR,
   DefinitionIR,
+  EmptyDefinitionIR,
   EventExpressionIR,
   EventIR,
   EventItemIR,
@@ -29,6 +30,7 @@ import type {
   EventParameterIR,
   EventPositionIR,
   FrameIR,
+  ImageAssetIR,
   InstanceIR,
   LabelFontIR,
   LayerIR,
@@ -40,8 +42,13 @@ import {
   SUPPORTED_ACTION_KEYS,
   SUPPORTED_CONDITION_KEYS,
 } from '../events/semantics.ts';
-import { decodeMfaImage } from './mfu2-images.ts';
+import {
+  decodeMfaImage,
+  decodeMfaJpeg,
+  type EncodedMfaImage,
+} from './mfu2-images.ts';
 import { actionName, conditionName } from './mfu2-event-names.ts';
+import { parseRtf } from './rtf.ts';
 import type {
   EventActionRecord,
   EventConditionRecord,
@@ -61,6 +68,8 @@ export interface PreservedBlock {
 export interface Mfu2Conversion {
   readonly ir: ProjectIR;
   readonly images: Map<string, RgbaImage>;
+  /** Source image files (JPEG pass-through) keyed by ImageAssetIR.id. */
+  readonly encodedImages: Map<string, EncodedMfaImage>;
   /** Sound/music file bytes keyed by AudioAssetIR.id. */
   readonly audio: Map<string, Uint8Array>;
   readonly issues: readonly Issue[];
@@ -300,11 +309,13 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
 
   const issues: Issue[] = [];
   const images = new Map<string, RgbaImage>();
+  const encodedImages = new Map<string, EncodedMfaImage>();
   const audio = new Map<string, Uint8Array>();
   const imageById = new Map(project.banks.images.map((image) => [image.handle, image]));
   const fontsById = new Map(project.banks.fonts.map((font) => [font.handle, font]));
   const assets: AssetIR[] = [];
   const assetByImage = new Map<number, AssetIR | null>();
+  const paletteByImage = new Map<number, { signature: string; warned: boolean }>();
   const definitions: DefinitionIR[] = [];
   const instances: InstanceIR[] = [];
   const frames: FrameIR[] = [];
@@ -337,11 +348,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       const definition = buildDefinition(
         object,
         frameId,
+        frame.palette,
+        project.banks.palette,
+        project.app.initialScore,
+        project.app.initialLives,
         imageById,
         fontsById,
         bytes,
         images,
+        encodedImages,
         assetByImage,
+        paletteByImage,
         assets,
         missingFontHandles,
         issues,
@@ -352,7 +369,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         continue;
       }
       definitions.push(definition);
-      if (definition.kind === 'empty') placeholderObjects += 1;
+      if (definition.kind === 'empty' && definition.rectangle === undefined) placeholderObjects += 1;
       definitionByObjectHandle.set(object.handle, definition);
     }
     let collisionMasksIncomplete = false;
@@ -422,7 +439,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         position: [instance.x, instance.y],
         drawOrder,
       });
-      if (definition.kind === 'empty') placeholderInstances += 1;
+      if (definition.kind === 'empty' && definition.rectangle === undefined) placeholderInstances += 1;
       drawOrder += 1;
     }
 
@@ -731,7 +748,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ),
     },
   ];
-  return { ir, images, audio, issues, preserved, reports };
+  return { ir, images, encodedImages, audio, issues, preserved, reports };
 }
 
 function clampAnimationSpeed(value: number): number {
@@ -757,14 +774,17 @@ function sanitizeAnimationRepeatFrom(value: number, frameCount: number): number 
 function resolveImageAsset(
   handle: number,
   object: ObjectRecord,
+  framePalette: readonly (readonly [number, number, number])[],
+  imageBankPalette: readonly (readonly [number, number, number])[],
   imageById: ReadonlyMap<number, ImageRecord>,
   bytes: Uint8Array,
   images: Map<string, RgbaImage>,
+  encodedImages: Map<string, EncodedMfaImage>,
   assetByImage: Map<number, AssetIR | null>,
+  paletteByImage: Map<number, { signature: string; warned: boolean }>,
   assets: AssetIR[],
   issues: Issue[],
 ): AssetIR | null {
-  if (assetByImage.has(handle)) return assetByImage.get(handle) ?? null;
   const record = imageById.get(handle);
   if (record === undefined) {
     issues.push(
@@ -777,7 +797,78 @@ function resolveImageAsset(
     assetByImage.set(handle, null);
     return null;
   }
-  const decoded = decodeMfaImage(bytes, record);
+  const palette = framePalette.length > 0 ? framePalette : imageBankPalette;
+  if (assetByImage.has(handle)) {
+    const cached = assetByImage.get(handle) ?? null;
+    if (cached !== null && record.format === 3) {
+      const signature = paletteSignature(palette);
+      const previous = paletteByImage.get(handle);
+      if (previous !== undefined && previous.signature !== signature && !previous.warned) {
+        issues.push(
+          issue(
+            'W_APPROXIMATE',
+            { effect: 'palette-image-shared-across-palettes' },
+            { sourceId: `image:${handle}` },
+          ),
+        );
+        previous.warned = true;
+      }
+    }
+    return cached;
+  }
+  if (record.format === 5) {
+    const decoded = decodeMfaJpeg(bytes, record);
+    if (!decoded.ok) {
+      issues.push(
+        issue(
+          'E_ASSET_UNSUPPORTED',
+          { path: `${object.name} (${decoded.reason})` },
+          { sourceId: `image:${handle}` },
+        ),
+      );
+      assetByImage.set(handle, null);
+      return null;
+    }
+    if (
+      (record.flags & 0x10) !== 0 ||
+      record.transparentColor[0] !== 0 ||
+      record.transparentColor[1] !== 0 ||
+      record.transparentColor[2] !== 0
+    ) {
+      issues.push(
+        issue(
+          'W_APPROXIMATE',
+          { effect: 'jpeg-transparency' },
+          { sourceId: `image:${handle}` },
+        ),
+      );
+    }
+    const asset: ImageAssetIR = {
+      id: `image:${handle}`,
+      kind: 'image',
+      width: record.width,
+      height: record.height,
+      source: {
+        kind: 'encoded',
+        format: 'jpeg',
+        ref: `mfa:${handle}`,
+        extension: decoded.image.extension,
+        mediaType: decoded.image.mediaType,
+      },
+    };
+    encodedImages.set(asset.id, decoded.image);
+    issues.push(
+      issue(
+        'W_APPROXIMATE',
+        { effect: 'jpeg-preview-omitted' },
+        { sourceId: `image:${handle}` },
+      ),
+    );
+    assets.push(asset);
+    assetByImage.set(handle, asset);
+    return asset;
+  }
+  const decoded = decodeMfaImage(bytes, record, { palette });
   if (!decoded.ok) {
     issues.push(
       issue(
@@ -788,6 +879,18 @@ function resolveImageAsset(
     );
     assetByImage.set(handle, null);
     return null;
+  }
+  if (record.format === 3) {
+    paletteByImage.set(handle, { signature: paletteSignature(palette), warned: false });
+  }
+  if ((record.flags & 0x06) !== 0) {
+    issues.push(
+      issue(
+        'W_APPROXIMATE',
+        { effect: `rle-variant-0x${(record.flags & 0x06).toString(16)}` },
+        { sourceId: `image:${handle}` },
+      ),
+    );
   }
   const asset: AssetIR = {
     id: `image:${handle}`,
@@ -800,6 +903,10 @@ function resolveImageAsset(
   assets.push(asset);
   assetByImage.set(handle, asset);
   return asset;
+}
+
+function paletteSignature(palette: readonly (readonly [number, number, number])[]): string {
+  return palette.map(([red, green, blue]) => `${red},${green},${blue}`).join(';');
 }
 
 function obstacleRoleForObject(object: ObjectRecord): 'solid' | 'platform' | undefined {
@@ -817,11 +924,17 @@ function obstacleRoleForObject(object: ObjectRecord): 'solid' | 'platform' | und
 function buildDefinition(
   object: ObjectRecord,
   frameId: string,
+  framePalette: readonly (readonly [number, number, number])[],
+  imageBankPalette: readonly (readonly [number, number, number])[],
+  initialScore: number,
+  initialLives: number,
   imageById: ReadonlyMap<number, ImageRecord>,
   fontsById: ReadonlyMap<number, FontRecord>,
   bytes: Uint8Array,
   images: Map<string, RgbaImage>,
+  encodedImages: Map<string, EncodedMfaImage>,
   assetByImage: Map<number, AssetIR | null>,
+  paletteByImage: Map<number, { signature: string; warned: boolean }>,
   assets: AssetIR[],
   missingFontHandles: Set<number>,
   issues: Issue[],
@@ -872,10 +985,14 @@ function buildDefinition(
           const asset = resolveImageAsset(
             handle,
             object,
+            framePalette,
+            imageBankPalette,
             imageById,
             bytes,
             images,
+            encodedImages,
             assetByImage,
+            paletteByImage,
             assets,
             issues,
           );
@@ -944,10 +1061,14 @@ function buildDefinition(
       const asset = resolveImageAsset(
         imageHandle,
         object,
+        framePalette,
+        imageBankPalette,
         imageById,
         bytes,
         images,
+        encodedImages,
         assetByImage,
+        paletteByImage,
         assets,
         issues,
       );
@@ -959,57 +1080,197 @@ function buildDefinition(
   }
 
   if (initialAsset === undefined || initialRecord === undefined) {
+    const emptyBase: EmptyDefinitionIR = {
+      id: definitionId,
+      kind: 'empty',
+      name: object.name,
+      sourceType: object.typeName,
+      ...(object.alterableValues === undefined
+        ? {}
+        : { alterableValues: object.alterableValues }),
+      ...collisionFields,
+    };
+    if (object.type === 0) {
+      const quick = object.quickBackdrop;
+      if (quick === undefined) return emptyBase;
+      if (quick.fillType === 1 || quick.fillType === 2) {
+        if (quick.fillType === 2) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'quick-backdrop-gradient' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        if (quick.shape !== 2) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'quick-backdrop-shape' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        if (quick.borderSize > 0) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'quick-backdrop-border' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        if (quick.width > 0 && quick.height > 0) {
+          return {
+            ...emptyBase,
+            rectangle: {
+              width: quick.width,
+              height: quick.height,
+              color: [quick.color1 & 0xff, (quick.color1 >> 8) & 0xff, (quick.color1 >> 16) & 0xff],
+              ...(quick.fillType === 2
+                ? {
+                    color2: [
+                      quick.color2 & 0xff,
+                      (quick.color2 >> 8) & 0xff,
+                      (quick.color2 >> 16) & 0xff,
+                    ] as const,
+                  }
+                : {}),
+              gradient: quick.fillType === 2,
+            },
+          };
+        }
+      } else if (quick.fillType === 3) {
+        issues.push(
+          issue(
+            'W_APPROXIMATE',
+            { effect: 'quick-backdrop-motif-missing' },
+            { sourceId: definitionId },
+          ),
+        );
+      }
+      return emptyBase;
+    }
+
     // Objects without artwork still have a place in the scene when they draw
     // text; Fusion's renderer is replaced by a Label (an approximation).
-    const labelText =
-      object.text ?? (object.initialValue !== undefined ? String(object.initialValue) : undefined);
+    const parsedRtf = object.type === 8 ? parseRtf(object.rtf ?? '') : undefined;
+    let labelText: string | undefined;
+    if (object.type === 4) labelText = object.text ?? '';
+    else if (object.type === 5) labelText = String(initialScore);
+    else if (object.type === 6) labelText = String(initialLives);
+    else if (object.type === 8) labelText = parsedRtf?.text ?? '';
+    else if (object.type === 9) labelText = '[Sub-Application]';
+    else {
+      labelText =
+        object.text ?? (object.initialValue !== undefined ? String(object.initialValue) : undefined);
+    }
     if (labelText === undefined) {
       // Actives with no animation frame, backdrops without a picture and
       // extensions without images genuinely draw nothing. Keep their
       // existence so placements and draw order survive, but do not invent
-      // artwork. Types whose visual we merely cannot convert yet (score,
-      // formatted text, sub-application, quick backdrop) still return null and
-      // keep the unsupported warning.
+      // artwork.
       if (object.type === 1 || object.type === 2 || object.type >= 32) {
-        return {
-          id: definitionId,
-          kind: 'empty',
-          name: object.name,
-          sourceType: object.typeName,
-          ...(object.alterableValues === undefined
-            ? {}
-            : { alterableValues: object.alterableValues }),
-          ...collisionFields,
-          ...extensionFields,
-        };
+        return { ...emptyBase, ...extensionFields };
       }
       return null;
     }
-    const box = object.textSize ?? [160, 24];
-    const font = resolveLabelFont(object.fontHandle, fontsById);
-    if (font === undefined && object.fontHandle !== undefined && object.fontHandle !== 0xffffffff) {
-      missingFontHandles.add(object.fontHandle);
+    const box: readonly [number, number] =
+      object.textSize ??
+      (object.subApplication !== undefined
+        ? [object.subApplication.width, object.subApplication.height]
+        : [160, 24]);
+    let font: LabelFontIR | undefined;
+    if (object.type === 8) {
+      if (parsedRtf?.fontFace !== undefined) {
+        font = {
+          face: parsedRtf.fontFace,
+          size: parsedRtf.fontSize ?? 16,
+          weight: parsedRtf.bold ? 700 : 400,
+          italic: parsedRtf.italic,
+          ...(parsedRtf.underline ? { underline: true } : {}),
+          ...(parsedRtf.strikeout ? { strikeout: true } : {}),
+        };
+      }
+    } else if (object.type !== 9) {
+      font = resolveLabelFont(object.fontHandle, fontsById);
+      if (
+        font === undefined &&
+        object.fontHandle !== undefined &&
+        object.fontHandle !== 0xffffffff
+      ) {
+        missingFontHandles.add(object.fontHandle);
+      }
     }
+    const answers = object.answers?.map((answer) => {
+      const answerFont = resolveLabelFont(answer.fontHandle, fontsById);
+      if (
+        answerFont === undefined &&
+        answer.fontHandle !== undefined &&
+        answer.fontHandle !== 0xffffffff
+      ) {
+        missingFontHandles.add(answer.fontHandle);
+      }
+      const color: readonly [number, number, number] =
+        answer.color ?? object.textColor ?? [255, 255, 255];
+      return {
+        text: answer.text,
+        color,
+        ...(answerFont === undefined ? {} : { font: answerFont, fontSize: answerFont.size }),
+      };
+    });
     const stringAlignment =
-      object.type === 3
+      object.type === 3 || object.type === 4
         ? textAlignment(object.textFlags)
         : object.type === 7 || object.type === 5 || object.type === 6
           ? ({ alignment: 'right', verticalAlignment: 'center' } as const)
           : {};
+    if (object.type === 4 && (answers?.length ?? 0) > 0) {
+      issues.push(
+        issue(
+          'W_APPROXIMATE',
+          { effect: 'qna-buttons-noninteractive' },
+          { sourceId: definitionId },
+        ),
+      );
+    }
+    if (object.type === 8) {
+      issues.push(
+        issue('W_APPROXIMATE', { effect: 'rtf-formatting' }, { sourceId: definitionId }),
+      );
+    }
+    if (object.type === 9) {
+      issues.push(
+        issue(
+          'W_APPROXIMATE',
+          { effect: 'sub-application-placeholder' },
+          { sourceId: definitionId },
+        ),
+      );
+    }
+    const textColor: readonly [number, number, number] =
+      object.textColor ?? (object.type === 9 ? [200, 200, 200] : [255, 255, 255]);
+    const initialValue =
+      object.type === 5 ? initialScore : object.type === 6 ? initialLives : object.initialValue;
     const definition: TextDefinitionIR = {
       id: definitionId,
       kind: 'text',
       name: object.name,
       text: labelText,
-      color: object.textColor ?? [255, 255, 255],
+      color: textColor,
       boxSize: { width: box[0] > 0 ? box[0] : 160, height: box[1] > 0 ? box[1] : 24 },
-      fontSize: font?.size ?? (object.type === 3 ? 14 : 16),
+      fontSize:
+        font?.size ??
+        (object.type === 8 ? parsedRtf?.fontSize : undefined) ??
+        (object.type === 3 ? 14 : 16),
       ...(font === undefined ? {} : { font }),
       ...stringAlignment,
       sourceType: object.typeName,
-      ...(object.initialValue === undefined ? {} : { initialValue: object.initialValue }),
+      ...(initialValue === undefined ? {} : { initialValue }),
       ...(object.counterMinimum === undefined ? {} : { counterMinimum: object.counterMinimum }),
       ...(object.counterMaximum === undefined ? {} : { counterMaximum: object.counterMaximum }),
+      ...(answers === undefined ? {} : { answers }),
     };
     return definition;
   }

@@ -203,6 +203,149 @@ describe('buildGodotProject', () => {
     ).toBe(false);
   });
 
+  it('emits a Control with a question Label and answer Buttons for a Q&A definition', () => {
+    const ir = demoIr();
+    const patched = {
+      ...ir,
+      definitions: [
+        ...ir.definitions,
+        {
+          id: 'object:qna',
+          kind: 'text' as const,
+          name: 'Quiz',
+          text: 'Pick one',
+          color: [255, 255, 255] as const,
+          boxSize: { width: 200, height: 100 },
+          fontSize: 14,
+          sourceType: 'question-answer',
+          answers: [
+            { text: 'Left', color: [0, 255, 0] as const },
+            { text: 'Right', color: [255, 0, 0] as const },
+          ],
+        },
+      ],
+      instances: [
+        ...ir.instances,
+        {
+          id: 'frame:2/instance:90',
+          definitionId: 'object:qna',
+          frameId: 'frame:2',
+          layerId: 'frame:2/layer:1',
+          position: [10, 10] as const,
+          drawOrder: 90,
+        },
+      ],
+    };
+    const build = buildGodotProject(patched);
+    const scene = text(build.files, 'game/objects/o_0002.tscn');
+    expect(scene).toContain('type="VBoxContainer"');
+    expect(scene).toContain('type="Button"');
+    expect(scene).toContain('text = "Pick one"');
+    expect(scene).toContain('text = "Left"');
+    expect(scene).toContain('text = "Right"');
+    const expectedQuestion = build.expectations
+      .flatMap((entry) => entry.nodes)
+      .find((node) => node.path.endsWith('/QA/Question'));
+    expect(expectedQuestion?.type).toBe('Label');
+    const answers = build.expectations
+      .flatMap((entry) => entry.nodes)
+      .filter((node) => node.type === 'Button');
+    expect(answers.map((node) => node.buttonText)).toEqual(
+      expect.arrayContaining(['Left', 'Right']),
+    );
+    expect(build.files.find((file) => file.path === 'game/objects/o_0002.tscn')?.state).toBe(
+      'approximate',
+    );
+  });
+
+  it('emits a ColorRect and checks its colour for a quick-backdrop fill', () => {
+    const ir = demoIr();
+    const patched = {
+      ...ir,
+      definitions: [
+        ...ir.definitions,
+        {
+          id: 'object:fill',
+          kind: 'empty' as const,
+          name: 'Quick Fill',
+          sourceType: 'quick-backdrop',
+          rectangle: {
+            width: 64,
+            height: 16,
+            color: [255, 0, 0] as const,
+            gradient: false,
+          },
+        },
+      ],
+      instances: [
+        ...ir.instances,
+        {
+          id: 'frame:2/instance:91',
+          definitionId: 'object:fill',
+          frameId: 'frame:2',
+          layerId: 'frame:2/layer:1',
+          position: [20, 30] as const,
+          drawOrder: 91,
+        },
+      ],
+    };
+    const build = buildGodotProject(patched);
+    const scene = text(build.files, 'game/objects/o_0002.tscn');
+    expect(scene).toContain('type="ColorRect"');
+    expect(scene).toContain('offset_right = 64');
+    expect(scene).toContain('offset_bottom = 16');
+    expect(scene).toContain('color = Color(1, 0, 0, 1)');
+    const expectedFill = build.expectations
+      .flatMap((entry) => entry.nodes)
+      .find((node) => node.path.endsWith('/Fill'));
+    expect(expectedFill).toMatchObject({
+      type: 'ColorRect',
+      color: [1, 0, 0, 1],
+      rectSize: [64, 16],
+    });
+  });
+
+  it('writes a JPEG asset under its own extension and references it from the sprite', () => {
+    const ir = demoIr();
+    const asset = ir.assets.find((entry) => entry.kind === 'image');
+    if (asset === undefined) throw new Error('image asset missing');
+    const patched = {
+      ...ir,
+      assets: ir.assets.map((entry) =>
+        entry.kind === 'image'
+          ? {
+              ...entry,
+              source: {
+                kind: 'encoded' as const,
+                format: 'jpeg' as const,
+                ref: entry.id,
+                extension: 'jpg',
+                mediaType: 'image/jpeg',
+              },
+            }
+          : entry,
+      ),
+    };
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+    const build = buildGodotProject(
+      patched,
+      undefined,
+      undefined,
+      new Map([[asset.id, { data: jpeg, extension: 'jpg', mediaType: 'image/jpeg' }]]),
+    );
+    const assetFile = build.files.find((file) => file.path.startsWith('game/assets/images/'));
+    expect(assetFile?.path).toBe('game/assets/images/a_0001.jpg');
+    expect(assetFile?.mediaType).toBe('image/jpeg');
+    expect(assetFile?.state).toBe('preserved');
+    expect([...(assetFile?.bytes ?? [])]).toEqual([0xff, 0xd8, 0xff, 0xd9]);
+    const objectScene = text(build.files, 'game/objects/o_0001.tscn');
+    expect(objectScene).toContain('res://assets/images/a_0001.jpg');
+    const sprite = build.expectations
+      .find((entry) => entry.scenePath.startsWith('res://objects/'))
+      ?.nodes.find((node) => node.type === 'Sprite2D');
+    expect(sprite?.texturePath).toBe('res://assets/images/a_0001.jpg');
+  });
+
   it('reuses the supplied image data instead of regenerating it', () => {
     const ir = demoIr();
     const asset = ir.assets[0]!;

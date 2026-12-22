@@ -8,7 +8,7 @@
  */
 
 import { DiagnosticError, issue, type ConversionState, type Issue } from '../core/diagnostics.ts';
-import type { DefinitionIR, FrameIR, ProjectIR, Vec2 } from '../ir/types.ts';
+import type { DefinitionIR, FrameIR, LabelFontIR, ProjectIR, Vec2 } from '../ir/types.ts';
 import { applyColorKey, encodePng, generateImage, type RgbaImage } from '../convert/png.ts';
 import { analyzeProjectEvents } from '../events/semantics.ts';
 import { buildEventRuntimeData, type RuntimeLayout } from '../events/runtime-data.ts';
@@ -65,8 +65,21 @@ export interface ExpectedNode {
   readonly centered?: boolean;
   /** Label facts expected from a text definition's generated scene. */
   readonly label?: ExpectedLabel;
+  /** Button text, for the answer buttons of a Question & Answer object. */
+  readonly buttonText?: string;
+  /** ColorRect colour (0..1 per channel), from a quick-backdrop fill. */
+  readonly color?: readonly [number, number, number, number];
+  /** ColorRect size in pixels. */
+  readonly rectSize?: readonly [number, number];
   /** 0-based index among siblings; draw order is tree order. */
   readonly siblingIndex: number;
+}
+
+/** A source image file kept byte-for-byte (JPEG pass-through). */
+export interface EncodedImageFile {
+  readonly data: Uint8Array;
+  readonly extension: string;
+  readonly mediaType: string;
 }
 
 export interface ExpectedLabel {
@@ -120,8 +133,8 @@ function definitionFileName(position: number): string {
   return `o_${String(position + 1).padStart(4, '0')}.tscn`;
 }
 
-function assetFileName(position: number): string {
-  return `a_${String(position + 1).padStart(4, '0')}.png`;
+function assetFileName(position: number, extension = 'png'): string {
+  return `a_${String(position + 1).padStart(4, '0')}.${extension}`;
 }
 
 function layerNodeName(position: number): string {
@@ -179,6 +192,35 @@ function offsetFor(origin: Vec2): Vec2 {
   return [-origin[0], -origin[1]];
 }
 
+interface SubResourceSpec {
+  readonly type: string;
+  readonly id: string;
+  readonly props: readonly (readonly [string, PropValue])[];
+}
+
+function ensureSystemFont(
+  font: LabelFontIR,
+  used: Set<string>,
+  subResources: SubResourceSpec[],
+  cache: Map<string, string>,
+): string {
+  const key = `${font.face}\u0000${font.weight}\u0000${String(font.italic)}`;
+  const existing = cache.get(key);
+  if (existing !== undefined) return existing;
+  const fontId = resourceId('SystemFont', font.face, used);
+  subResources.push({
+    type: 'SystemFont',
+    id: fontId,
+    props: [
+      ['font_names', raw(`PackedStringArray(${quote(font.face)})`)],
+      ['font_weight', num(font.weight)],
+      ['font_italic', bool(font.italic)],
+    ],
+  });
+  cache.set(key, fontId);
+  return fontId;
+}
+
 export function frameSceneName(frame: FrameIR): string {
   return `Frame_${String(frame.index).padStart(4, '0')}`;
 }
@@ -187,12 +229,12 @@ export function buildGodotProject(
   ir: ProjectIR,
   images?: ReadonlyMap<string, RgbaImage>,
   audio?: ReadonlyMap<string, Uint8Array>,
+  encodedImages?: ReadonlyMap<string, EncodedImageFile>,
 ): ProjectBuild {
   const issues: Issue[] = [];
   const files: GeneratedFile[] = [];
   const expectations: SceneExpectation[] = [];
 
-  const assetOrder = new Map<string, number>();
   const assetPathById = new Map<string, string>();
   const analysis = analyzeProjectEvents(ir);
   const framesWithProgram = new Set(
@@ -205,15 +247,31 @@ export function buildGodotProject(
 
   for (const [index, asset] of ir.assets.entries()) {
     if (asset.kind !== 'image') continue;
-    assetOrder.set(asset.id, index);
+    if (asset.source.kind === 'encoded') {
+      const encoded = encodedImages?.get(asset.id);
+      if (encoded === undefined) {
+        throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: asset.id });
+      }
+      const fileName = assetFileName(index, encoded.extension);
+      assetPathById.set(asset.id, `res://assets/images/${fileName}`);
+      files.push({
+        path: `game/assets/images/${fileName}`,
+        bytes: encoded.data,
+        mediaType: encoded.mediaType,
+        sourceIds: [asset.id],
+        state: 'preserved',
+      });
+      continue;
+    }
     let image = images?.get(asset.id) ?? generateImage(asset);
     if (asset.transparentColor !== undefined) {
       const keyed = applyColorKey(image, asset.transparentColor);
       image = keyed.image;
       transparentPixels += keyed.transparentPixels;
     }
-    const path = `game/assets/images/${assetFileName(index)}`;
-    assetPathById.set(asset.id, `res://assets/images/${assetFileName(index)}`);
+    const fileName = assetFileName(index);
+    const path = `game/assets/images/${fileName}`;
+    assetPathById.set(asset.id, `res://assets/images/${fileName}`);
     files.push({
       path,
       bytes: encodePng(image),
@@ -249,35 +307,130 @@ export function buildGodotProject(
       definitionSceneById.set(definition.id, scenePath);
       const horizontalAlignment = horizontalAlignmentValue(definition.alignment);
       const verticalAlignment = verticalAlignmentValue(definition.verticalAlignment);
+      const subResources: SubResourceSpec[] = [];
+      const fontCache = new Map<string, string>();
+      const fontProp = (font: LabelFontIR): readonly [string, PropValue] => [
+        'theme_override_fonts/font',
+        subResource(ensureSystemFont(font, used, subResources, fontCache)),
+      ];
+      const answers = definition.answers ?? [];
+      const addAlignment = (props: (readonly [string, PropValue])[]): void => {
+        if (horizontalAlignment !== 0) props.push(['horizontal_alignment', num(horizontalAlignment)]);
+        if (verticalAlignment !== 0) props.push(['vertical_alignment', num(verticalAlignment)]);
+      };
+      if (answers.length > 0) {
+        // Question & Answer: a Control container keeps the question Label and
+        // one Button per answer. The buttons are not wired to Fusion events.
+        const questionProps: (readonly [string, PropValue])[] = [
+          ['text', str(definition.text)],
+          [
+            'theme_override_colors/font_color',
+            color(...(definition.color.map((c) => c / 255) as [number, number, number]), 1),
+          ],
+          ['theme_override_font_sizes/font_size', num(definition.fontSize)],
+        ];
+        addAlignment(questionProps);
+        if (definition.font !== undefined) questionProps.push(fontProp(definition.font));
+        const answerNodes: SceneNode[] = answers.map((answer, answerIndex) => {
+          const props: (readonly [string, PropValue])[] = [
+            ['text', str(answer.text)],
+            [
+              'theme_override_colors/font_color',
+              color(...(answer.color.map((c) => c / 255) as [number, number, number]), 1),
+            ],
+            [
+              'theme_override_font_sizes/font_size',
+              num(answer.fontSize ?? answer.font?.size ?? definition.fontSize),
+            ],
+          ];
+          if (answer.font !== undefined) props.push(fontProp(answer.font));
+          return {
+            name: `Answer${String(answerIndex + 1)}`,
+            type: 'Button',
+            parent: 'QA',
+            props,
+          };
+        });
+        const textScene = serializeScene({
+          extResources: [],
+          ...(subResources.length === 0 ? {} : { subResources }),
+          nodes: [
+            { name: rootName, type: 'Node2D' },
+            {
+              name: 'QA',
+              type: 'VBoxContainer',
+              parent: '.',
+              props: [
+                ['offset_left', num(0)],
+                ['offset_top', num(0)],
+                ['offset_right', num(definition.boxSize.width)],
+                ['offset_bottom', num(definition.boxSize.height)],
+              ],
+            },
+            {
+              name: 'Question',
+              type: 'Label',
+              parent: 'QA',
+              props: questionProps,
+            },
+            ...answerNodes,
+          ],
+        });
+        files.push({
+          path: `game/objects/${definitionFileName(index)}`,
+          bytes: encodeText(textScene),
+          mediaType: 'text/plain',
+          sourceIds: [definition.id],
+          state: 'approximate',
+        });
+        expectations.push({
+          scenePath,
+          nodes: [
+            { path: rootName, type: 'Node2D', siblingIndex: 0 },
+            { path: `${rootName}/QA`, type: 'VBoxContainer', siblingIndex: 0 },
+            {
+              path: `${rootName}/QA/Question`,
+              type: 'Label',
+              siblingIndex: 0,
+              label: {
+                text: definition.text,
+                fontSize: definition.fontSize,
+                color: definition.color,
+                horizontalAlignment,
+                verticalAlignment,
+                ...(definition.font === undefined
+                  ? {}
+                  : {
+                      fontFace: definition.font.face,
+                      fontWeight: definition.font.weight,
+                      fontItalic: definition.font.italic,
+                    }),
+              },
+            },
+            ...answers.map((answer, answerIndex) => ({
+              path: `${rootName}/QA/Answer${String(answerIndex + 1)}`,
+              type: 'Button',
+              siblingIndex: answerIndex + 1,
+              buttonText: answer.text,
+            })),
+          ],
+        });
+        continue;
+      }
       const labelProps: (readonly [string, PropValue])[] = [
         ['offset_left', num(0)],
         ['offset_top', num(0)],
         ['offset_right', num(definition.boxSize.width)],
         ['offset_bottom', num(definition.boxSize.height)],
         ['text', str(definition.text)],
-        ['theme_override_colors/font_color', color(...definition.color.map((c) => c / 255) as [number, number, number], 1)],
+        [
+          'theme_override_colors/font_color',
+          color(...(definition.color.map((c) => c / 255) as [number, number, number]), 1),
+        ],
         ['theme_override_font_sizes/font_size', num(definition.fontSize)],
       ];
-      if (horizontalAlignment !== 0) {
-        labelProps.push(['horizontal_alignment', num(horizontalAlignment)]);
-      }
-      if (verticalAlignment !== 0) {
-        labelProps.push(['vertical_alignment', num(verticalAlignment)]);
-      }
-      const subResources: { type: string; id: string; props: (readonly [string, PropValue])[] }[] = [];
-      if (definition.font !== undefined) {
-        const fontId = resourceId('SystemFont', definition.id, used);
-        subResources.push({
-          type: 'SystemFont',
-          id: fontId,
-          props: [
-            ['font_names', raw(`PackedStringArray(${quote(definition.font.face)})`)],
-            ['font_weight', num(definition.font.weight)],
-            ['font_italic', bool(definition.font.italic)],
-          ],
-        });
-        labelProps.push(['theme_override_fonts/font', subResource(fontId)]);
-      }
+      addAlignment(labelProps);
+      if (definition.font !== undefined) labelProps.push(fontProp(definition.font));
       const textScene = serializeScene({
         extResources: [],
         ...(subResources.length === 0 ? {} : { subResources }),
@@ -332,9 +485,34 @@ export function buildGodotProject(
       const scenePath = `res://objects/${definitionFileName(index)}`;
       const rootName = definitionNodeName(index);
       definitionSceneById.set(definition.id, scenePath);
+      const rectangle = definition.rectangle;
+      const fillNode: SceneNode | undefined =
+        rectangle === undefined
+          ? undefined
+          : {
+              name: 'Fill',
+              type: 'ColorRect',
+              parent: '.',
+              props: [
+                ['offset_left', num(0)],
+                ['offset_top', num(0)],
+                ['offset_right', num(rectangle.width)],
+                ['offset_bottom', num(rectangle.height)],
+                [
+                  'color',
+                  color(
+                    toColorChannel(rectangle.color[0]),
+                    toColorChannel(rectangle.color[1]),
+                    toColorChannel(rectangle.color[2]),
+                    1,
+                  ),
+                ],
+                ['mouse_filter', num(2)],
+              ],
+            };
       const emptyScene = serializeScene({
         extResources: [],
-        nodes: [{ name: rootName, type: 'Node2D' }],
+        nodes: [{ name: rootName, type: 'Node2D' }, ...(fillNode === undefined ? [] : [fillNode])],
       });
       files.push({
         path: `game/objects/${definitionFileName(index)}`,
@@ -345,7 +523,25 @@ export function buildGodotProject(
       });
       expectations.push({
         scenePath,
-        nodes: [{ path: rootName, type: 'Node2D', siblingIndex: 0 }],
+        nodes: [
+          { path: rootName, type: 'Node2D', siblingIndex: 0 },
+          ...(rectangle === undefined
+            ? []
+            : [
+                {
+                  path: `${rootName}/Fill`,
+                  type: 'ColorRect',
+                  siblingIndex: 0,
+                  rectSize: [rectangle.width, rectangle.height] as const,
+                  color: [
+                    toColorChannel(rectangle.color[0]),
+                    toColorChannel(rectangle.color[1]),
+                    toColorChannel(rectangle.color[2]),
+                    1,
+                  ] as const,
+                } satisfies ExpectedNode,
+              ]),
+        ],
       });
       continue;
     }
@@ -466,11 +662,10 @@ export function buildGodotProject(
       });
       continue;
     }
-    const assetIndex = assetOrder.get(definition.assetId);
-    if (assetIndex === undefined) {
+    const texturePath = assetPathById.get(definition.assetId);
+    if (texturePath === undefined) {
       throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
     }
-    const texturePath = `res://assets/images/${assetFileName(assetIndex)}`;
     const textureId = resourceId('Texture2D', texturePath, used);
 
     const text = serializeScene({
@@ -722,14 +917,44 @@ function buildFrameScene(
       instanceSibling += 1;
 
       if (definition.kind === 'text') {
-        expectedNodes.push({
-          path: `${rootName}/${nodePath}/Label`,
-          type: 'Label',
-          siblingIndex: 0,
-        });
+        if (definition.answers !== undefined && definition.answers.length > 0) {
+          expectedNodes.push({
+            path: `${rootName}/${nodePath}/QA`,
+            type: 'VBoxContainer',
+            siblingIndex: 0,
+          });
+          expectedNodes.push({
+            path: `${rootName}/${nodePath}/QA/Question`,
+            type: 'Label',
+            siblingIndex: 0,
+          });
+          for (const [answerIndex, answer] of definition.answers.entries()) {
+            expectedNodes.push({
+              path: `${rootName}/${nodePath}/QA/Answer${String(answerIndex + 1)}`,
+              type: 'Button',
+              siblingIndex: answerIndex + 1,
+              buttonText: answer.text,
+            });
+          }
+        } else {
+          expectedNodes.push({
+            path: `${rootName}/${nodePath}/Label`,
+            type: 'Label',
+            siblingIndex: 0,
+          });
+        }
         continue;
       }
-      if (definition.kind === 'empty') continue;
+      if (definition.kind === 'empty') {
+        if (definition.rectangle !== undefined) {
+          expectedNodes.push({
+            path: `${rootName}/${nodePath}/Fill`,
+            type: 'ColorRect',
+            siblingIndex: 0,
+          });
+        }
+        continue;
+      }
 
       const origin = instance.originOverride ?? definition.origin;
       if (instance.originOverride !== undefined) {

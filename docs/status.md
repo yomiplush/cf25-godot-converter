@@ -64,13 +64,13 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 `MFU2` の実ファイルを読み、フレーム・レイヤー・オブジェクト定義・配置・画像を変換できるようにした。イベントは読む（実行は P4 節）。
 
 - 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
-- 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/クイック背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。音声バンク・音楽バンク・フォントバンクの内容は「音声・フォント」節で扱う。
+- 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、オブジェクト型 0〜9（クイック背景・背景・アクティブ・文字列・Q&A・スコア・ライフ・カウンター・フォーマット済みテキスト・サブアプリ）と拡張（32 以上）、配置（座標・レイヤー）、画像（zlib、形式 0〜9、RLE/RLEW/RLET、パレット、JPEG パススルー、32-bit アルファ、別アルファ面、色キー）。音声バンク・音楽バンク・フォントバンクの内容は「音声・フォント」節で扱う。
 - 画像のないオブジェクト: 最初のアニメーション/方向だけで画像ハンドルを集めていたため、`veterok.mfa` の Active 9 件が「画像なし」として落ちていた。実際はアニメーション 0 の方向 0 が空で、後ろのアニメーションに画像がある。**最初にフレームを持つ方向**を使うようリーダーを修正し、9 件すべてをスプライトとして出力した。拡張 12 件（型 32〜38）はどのアニメーションにも画像がなく、本当に見た目を持たないため、空の `Node2D` プレースホルダーとして定義と配置だけを残した。プレースホルダーは `I_PLACEHOLDER_OBJECTS` で 1 回だけ集計する。
 - 追加した読み取り: editor build 284 の `veterok.mfa` で、CExtension の Unicode フラグが **4 バイト**（1 バイトではない）こと、frame の password 直後が build 291 以下では空の Unicode CString `0x80000000`、build 292 以上では 12 バイトの `Ibs\0` ペイロードであることを確認した。COIExtension の `hasAnimations` + CAnimations、スコア（型 5）・フォーマット済みテキスト（型 8）・サブアプリ（型 9）のローダも追加し、旧 `MMF2` ヘッダー（LCID は `mfaBuild >= 5` のみ、CExtension にフラグなし）も読む。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似）。フォントはフォントバンクの LOGFONTW 参照を読み、`SystemFont` による近似にする（「音声・フォント」節）。参照が無い場合は Godot 既定フォント。
 - イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件、ALWAYS→CDISPLAY が 1 件、アクティブのオブジェクト固有条件 2:−17 → アクション 2:2 が 2 件。オブジェクト固有の ID は公開仕様に表がないが、P3/P4 では CTFAK の Active アクション表から対応分だけ名前と意味を追加した。`.001` も同じ 7 件だった）。パラメータは `code` ごとの包みから CExpression を復号し、LONG リテラル値を取り出す。
-当時は未復号だった文字列・倍精度などと実行系は P4 節で追加した（`REMARK` の本文は現在も未復号）。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。イベントの警告は専用の `W_EVENTS_NOT_EXECUTED` に分け、`W_UNSUPPORTED_ELEMENT` は実際に変換できなかった要素（スコア・フォーマット済みテキスト・サブアプリなど）にだけ使う。
-- 変換しないもの: RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
+当時は未復号だった文字列・倍精度などと実行系は P4 節で追加した（`REMARK` の本文は現在も未復号）。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。イベントの警告は専用の `W_EVENTS_NOT_EXECUTED` に分け、`W_UNSUPPORTED_ELEMENT` は実際に落とした要素（範囲外のアニメーション方向など）にだけ使う。
+- 変換しないもの: 公開資料が定義しないオブジェクト型 10〜31 と未知の画像形式。JPEG は再エンコードせず `.jpg` のまま渡し、RLEW / RLET は公開資料が仕様を明記していないため RLE と同じストリームと仮定して `W_APPROXIMATE` を付ける。停止位置と未解釈バイト数を必ず報告する。
 
 実行した検証:
 
@@ -96,15 +96,15 @@ node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
 | 実ファイル（非同梱） | 確認結果 |
 |---|---|
 | `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り。オブジェクトはなく、Godot で 2 シーン・7 ノードが一致 |
-| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像・フォント 1 件を **すべて変換**（文字列は Label、`Free Pixel` は `SystemFont`）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・18 テクスチャ・536 ノードが期待値と一致（ZIP 240,601 バイト） |
-| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張・効果音 19 件を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。実画像 564 件（アニメーション用 549 ハンドル + アニメーション外 15 件）、効果音 19 件（`.wav` 19、形式未対応 0）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。フォントバンクは 0 件。Godot 受入で 94 シーン・564 テクスチャ・1112 ノードが一致（ZIP 920,700 バイト） |
+| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像・フォント 1 件を **すべて変換**（文字列は Label、`Free Pixel` は `SystemFont`）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・18 テクスチャ・536 ノードが期待値と一致（ZIP 240,602 バイト） |
+| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張・効果音 19 件を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。実画像 564 件（アニメーション用 549 ハンドル + アニメーション外 15 件）、効果音 19 件（`.wav` 19、形式未対応 0）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。フォントバンクは 0 件。Godot 受入で 94 シーン・564 テクスチャ・1112 ノードが一致（ZIP 920,741 バイト） |
 
 未検証・制約:
 
 - インスタンス単位の原点・サイズ変更。フォントは LOGFONTW 参照からの近似で、埋め込みフォントやビットマップフォントは未対応（「音声・フォント」節）。
-- 空の `Node2D` プレースホルダーは配置と描画順だけを保持し、見た目も拡張の内部処理も持たない（元から画像がないオブジェクト）。画像はあるが未対応の見た目（スコア・フォーマット済みテキスト・サブアプリ）は従来どおり警告付きで落とす。
+- 空の `Node2D` プレースホルダーは配置と描画順だけを保持し、見た目も拡張の内部処理も持たない（画像も塗りもテキストもない定義）。テキストや塗りを持つオブジェクト（スコア・ライフ・Q&A・フォーマット済みテキスト・サブアプリ・固形/グラデーションのクイック背景）は Label / Control / `ColorRect` として近似出力する。
 - 2.5+ のビルド差は一部のみ確認。build 281〜296 のうち 282 / 285 / 287 / 289 / 290 は実サンプルなし。Version 6 と 7 を分けるレイアウトは未発見。旧 `MMF2` の `mfaBuild >= 5` は未確認。
-- Q&A（型 4）は未対応。スコア（5）・フォーマット済みテキスト（8）・サブアプリ（9）は読むが Godot のシーンには出さない。
+- Q&A（型 4）は質問と回答を読み、質問 Label と回答 Button の Control にする。スコア（5）・ライフ（6）はプロジェクトの初期値を Label にし、フォーマット済みテキスト（8）は RTF からプレーンテキストと最初のフォント/サイズを取り出して Label にする。サブアプリ（9）は `[Sub-Application]` Label、塗りだけのクイック背景（0）は色 1 の `ColorRect` にする。いずれも近似で、Q&A のボタン操作・RTF の書式・サブアプリの埋め込み・グラデーション/楕円/枠は再現しない（詳細は「画像形式とオブジェクト型」節）。
 - 読めるフレーム寸法は Int32 の範囲に広げたが、変換 IR の検査は frameSize 8192 までのまま。
 - 大きい作品（数百フレーム）の性能は未測定。
 
@@ -362,6 +362,106 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 音楽 1 件（MIDI、原物保存）、`PLAYSAMPLE` イベントを含めた。Godot で Label の
 `SystemFont`・サイズ・色・配置、WAV の `AudioStream` 読み込み、`playSample` の実行開始、
 MIDI の原物保存と警告を確認している。
+
+## 画像形式とオブジェクト型（追加ラウンド） — 部分合格
+
+残っていた画像形式（RLE 系・パレット・JPEG）とオブジェクト型（Q&A・スコア・フォーマット済み
+テキスト・サブアプリ・クイック背景の塗り）を、読むだけでなく Godot のシーンへ出すようにした。
+**新形式・新オブジェクト型は手元の実ファイルに 0 件で、合成フィクスチャだけで検証している。**
+
+実装したもの:
+
+- `src/profiles/mfu2-images.ts`: RLE / RLEW / RLET の展開（コマンド 0 で終端、128 超は
+  リテラル点、1〜128 は次の点の繰り返し）、16-bit 形式（形式 6/7）の RLE、LZX（zlib）→ RLE の順、
+  2 バイト境界の行パディングとパディング無しのフォールバック、形式 3 のフレームパレット、
+  JPEG のパススルー、別アルファ面、形式 8 の `Alpha` / `RGBA` フラグと透明色キー。
+  行レイアウトは画素行とアルファ面の詰め/パディングの組み合わせをデータ長から選ぶ。
+  実ファイルの「画素は詰め、アルファ面は 4 バイト境界」の組み合わせ（50×50、flags `0x18`）を
+  正しく扱えるようになった（Platformer Engine と Template に各 1 件、アルファ付き画像 28 件中の 2 件）。
+- `src/profiles/mfu2.ts`: 画像バンクとフレームのパレットを保持。Q&A（型 4）の質問・回答、
+  フォーマット済みテキスト（型 8）のボックス・色・RTF 本文、サブアプリ（型 9）のサイズ・フラグ、
+  クイック背景（型 0）の shape・枠・塗り・色・フラグを読む。画像形式 0〜9 はすべて受付。
+  公開資料に無いオブジェクト型 10〜31 は `E_PROFILE_UNKNOWN`（`undocumented object type`）で停止する。
+- `src/profiles/rtf.ts`: 新規。RTF からプレーンテキスト、デフォルトのフォントフェイス、
+  最初のテキストのサイズ・太字・斜体を取り出す。表・画像・色・途中の書式変更は扱わない。
+  `\'hh`、`\uN`、`\par`、`\line`、`\tab`、エスケープ、フォントテーブル、`\uc` に対応。
+- `src/profiles/mfu2-ir.ts`: Q&A を質問 Label + 回答 Button の Control、スコア/ライフを
+  プロジェクトの初期値を表示する Label、フォーマット済みテキストを抽出テキストの Label、
+  サブアプリを `[Sub-Application]` Label、固形/グラデーションのクイック背景を色 1 の
+  `ColorRect` にする。JPEG は `ImageAssetIR.source = encoded` として原本を保持する。
+  近似は `W_APPROXIMATE`（`qna-buttons-noninteractive`、`rtf-formatting`、
+  `sub-application-placeholder`、`quick-backdrop-gradient` / `-shape` / `-border`、
+  `jpeg-preview-omitted`、`jpeg-transparency`、`rle-variant-0x...`、
+  `palette-image-shared-across-palettes`）で報告する。
+- `src/ir/types.ts` / `src/godot/build.ts`: `TextDefinitionIR.answers`、`EmptyDefinitionIR.rectangle`、
+  `EncodedImageSource` を追加。Godot では Q&A を `Node2D` → `VBoxContainer` → `Label` /
+  `Button`、クイック背景の塗りを `Node2D` → `ColorRect`、JPEG を `game/assets/images/a_NNNN.jpg`
+  として出力する。期待値（`SceneExpectation`）は Label の文字・色・フォント、Button の文字、
+  `ColorRect` の色とサイズ、テクスチャの寸法と画素を検査できる。
+- テスト: `tests/mfu2.test.ts` に RLE（8-bit/16-bit、行パディング）、パレット、32-bit アルファ、
+  別アルファ面、JPEG、Q&A/RTF/サブアプリ/クイック背景、RLEW の警告、型 10〜31 の拒否を追加。
+  `tests/rtf.test.ts` を新設。`tests/godot-build.test.ts` に Q&A の Control、塗りの `ColorRect`、
+  JPEG の `.jpg` 出力を追加。Godot 受入には `synthetic-objects-images` を追加し、RLE/パレット/JPEG
+  のテクスチャと Label / Button / `ColorRect` を Godot 上で照合する。
+
+実サンプルの走査（ローカルの全 `.mfa`、重複を除いた 4 本来）:
+
+| ファイル | オブジェクト | 画像 |
+|---|---|---|
+| `veterok.mfa`（`d869d9c4…`） | active 55 / backdrop 15 / counter 7 / 拡張 12（型 32〜38）= 89 | 593（すべて形式 4・flags `0x08`） |
+| `Platformer Engine.mfa`（`2bac02a1…`） | active 6 / backdrop 5 / string 1 = 12 | 33（形式 4・flags `0x08` 19、`0x18` 14） |
+| `Template.mfa`（`8c9caae5…`） | 0 | 15（形式 4・flags `0x08` 1、`0x18` 14） |
+| CTFAK 同梱 `template.mfa` | active 1 | 2（形式 4・flags `0x08`） |
+
+- 画像は合計 643 件、すべて形式 4。RLE / RLEW / RLET（flags `0x01`/`0x02`/`0x04`）、
+  形式 3（パレット）、形式 5（JPEG）は **0 件**。
+- オブジェクト型 0（クイック背景）・4（Q&A）・5（スコア）・8（フォーマット済みテキスト）・
+  9（サブアプリ）は **0 件**。型 10〜31 も 0 件。
+- したがって今回追加した経路は実ファイルで一度も実行されていない。実ファイルで確認できたのは
+  既存の形式 4（LZX、一部は別アルファ面）の読み直しと、アルファ面のレイアウト修正（28 件中 2 件）。
+
+実行した検証:
+
+```sh
+npm run typecheck
+npm run test        # 199 tests passed（既存 185 件 + 今回 14 件、既存 1 件は期待値を更新）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed（Chromium 7 + Firefox 7）
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/veterok.mfa"
+# demo-ir:                   PASS scenes=3  textures=1  nodes=22   zipBytes=5302   events=0
+# event-ir:                  PASS scenes=10 textures=1  nodes=60   zipBytes=26448  events=1 runtimes=1
+# synthetic-mfu2:            PASS scenes=4  textures=2  nodes=24   zipBytes=27360  events=1 runtimes=1
+# synthetic-objects-images:  PASS scenes=10 textures=3  nodes=73   zipBytes=12840  events=0
+# real-mfa:                  PASS scenes=94 textures=564 nodes=1112 zipBytes=920741 events=4 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/Platformer Engine.mfa"
+# real-mfa: PASS scenes=14 textures=18 nodes=536 zipBytes=240602 events=1 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
+# real-mfa: PASS scenes=2 textures=0 nodes=7 zipBytes=6541 events=0
+```
+
+未確認・残っている近似:
+
+- RLEW / RLET は公開資料が仕様を明記していないため RLE と同じストリームと仮定している。
+  RLE 系・パレット・JPEG の実ファイルは 0 件で、合成データ以外で確認していない。
+- JPEG はパススルーで、透過（Alpha フラグ/透明色）を適用しない。静止プレビューにも描かない。
+  変換後の Godot シーンでは `.jpg` を Godot のインポーターが読み込む。
+- 同じパレット画像が複数フレームで別パレットを使う場合は最初のフレームのパレットで固定し、
+  `palette-image-shared-across-palettes` を出す。パレットのインデックスが範囲外の画素は黒にする。
+- Q&A の回答 Button は Fusion のイベントへ接続していない。質問・回答のレリーフや回答側の
+  配置フラグは Label / Button の配置に反映しない。
+- RTF はプレーンテキストと最初のフォント/サイズだけを使い、色・太字/斜体の途中変更・表・
+  画像・リンク・段落の書式は捨てる。
+- サブアプリは埋め込まず `[Sub-Application]` Label にする。内部フレームハンドルは読むが使わない。
+- クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形で近似する。
+  motif で画像が無い場合は空プレースホルダーにする。
+- スコア・ライフは初期値の Label で、Fusion の `SETSCORE` / `ADDSCORE` / `SUBSCORE` /
+  `SETLIVES` / `ADDLIVES` / `SUBLIVES` アクションやラベルの実行時更新は未実装。
+  Counter の 7:80〜7:82 は従来どおり実行できる。
+- 公開資料が定義しないオブジェクト型 10〜31 は推測せず停止する。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 

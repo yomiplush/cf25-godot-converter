@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { readMfu2 } from '../src/profiles/mfu2.ts';
 import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
-import { buildSyntheticEventArea, buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import {
+  buildSyntheticEventArea,
+  buildSyntheticMfu2,
+  syntheticTestJpeg,
+} from '../src/profiles/synthetic-mfu2.ts';
 import { convertMfu2Document } from '../src/convert/pipeline.ts';
 import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
@@ -95,6 +99,159 @@ describe('readMfu2', () => {
     expect([...decoded.image.data.subarray(0, 4)]).toEqual([0x2f, 0x6f, 0x4f, 255]);
     // The checker cell is 4x4, so the next cell is the lighter colour.
     expect([...decoded.image.data.subarray(16, 20)]).toEqual([0x8f, 0xd6, 0xa8, 255]);
+  });
+
+  it('decodes RLE RGB888 streams, including the two-byte row padding', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [
+        {
+          handle: 1,
+          width: 2,
+          height: 1,
+          format: 4,
+          flags: 0x01,
+          data: Uint8Array.from([2, 10, 20, 30, 0]),
+        },
+        {
+          handle: 2,
+          width: 1,
+          height: 2,
+          format: 4,
+          flags: 0x02,
+          data: Uint8Array.from([2, 1, 2, 3, 2, 4, 5, 6, 0]),
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const first = project?.banks.images[0];
+    const second = project?.banks.images[1];
+    if (first === undefined || second === undefined) throw new Error('images missing');
+    const firstDecoded = decodeMfaImage(bytes, first);
+    expect(firstDecoded.ok).toBe(true);
+    if (firstDecoded.ok) {
+      expect([...firstDecoded.image.data]).toEqual([10, 20, 30, 255, 10, 20, 30, 255]);
+    }
+    const secondDecoded = decodeMfaImage(bytes, second);
+    expect(secondDecoded.ok).toBe(true);
+    if (secondDecoded.ok) {
+      expect([...secondDecoded.image.data]).toEqual([1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+  });
+
+  it('decodes a 16-bit RLE image', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [
+        {
+          handle: 1,
+          width: 2,
+          height: 1,
+          format: 7,
+          flags: 0x01,
+          data: Uint8Array.from([2, 0x00, 0xf8, 0]),
+        },
+      ],
+    });
+    const image = readMfu2(bytes).project?.banks.images[0];
+    if (image === undefined) throw new Error('image missing');
+    const decoded = decodeMfaImage(bytes, image);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect([...decoded.image.data]).toEqual([255, 0, 0, 255, 255, 0, 0, 255]);
+    }
+  });
+
+  it('decodes palette images with the frame palette', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [
+        {
+          handle: 1,
+          width: 2,
+          height: 1,
+          format: 3,
+          data: Uint8Array.from([0, 1]),
+        },
+      ],
+      frames: [
+        {
+          name: 'Palette',
+          width: 8,
+          height: 8,
+          background: [0, 0, 0, 255],
+          palette: [
+            [255, 0, 0],
+            [0, 255, 0],
+          ],
+          layers: [],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const image = project?.banks.images[0];
+    const palette = project?.frames[0]?.palette ?? [];
+    if (image === undefined) throw new Error('image missing');
+    expect(palette).toEqual([
+      [255, 0, 0],
+      [0, 255, 0],
+    ]);
+    const decoded = decodeMfaImage(bytes, image, { palette });
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect([...decoded.image.data]).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+    expect(decodeMfaImage(bytes, image)).toEqual({ ok: false, reason: 'palette' });
+  });
+
+  it('handles 32-bit alpha, separate alpha planes and the tight-pixel/padded-alpha layout', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [
+        {
+          handle: 1,
+          width: 3,
+          height: 1,
+          format: 4,
+          flags: 0x10,
+          data: Uint8Array.from([10, 20, 30, 40, 50, 60, 70, 80, 90, 128, 200, 50, 0]),
+        },
+        { handle: 2, width: 1, height: 1, format: 8, flags: 0x80, data: Uint8Array.from([1, 2, 3, 4]) },
+        { handle: 3, width: 1, height: 1, format: 8, flags: 0x10, data: Uint8Array.from([1, 2, 3, 0, 128]) },
+        { handle: 4, width: 1, height: 1, format: 8, flags: 0, data: Uint8Array.from([1, 2, 3, 77]) },
+        {
+          handle: 5,
+          width: 2,
+          height: 1,
+          format: 4,
+          flags: 0x11,
+          data: Uint8Array.from([2, 5, 6, 7, 0, 200, 100, 0, 0]),
+        },
+        {
+          handle: 6,
+          width: 1,
+          height: 1,
+          format: 4,
+          flags: 0,
+          transparentColor: [5, 6, 7, 0],
+          data: Uint8Array.from([5, 6, 7]),
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const decode = (index: number): Uint8Array => {
+      const image = project?.banks.images[index];
+      if (image === undefined) throw new Error(`image ${index} missing`);
+      const decoded = decodeMfaImage(bytes, image);
+      if (!decoded.ok) throw new Error(decoded.reason);
+      return decoded.image.data;
+    };
+    expect([...decode(0)]).toEqual([
+      10, 20, 30, 128,
+      40, 50, 60, 200,
+      70, 80, 90, 50,
+    ]);
+    expect([...decode(1)]).toEqual([1, 2, 3, 4]);
+    expect([...decode(2)]).toEqual([1, 2, 3, 128]);
+    expect([...decode(3)]).toEqual([1, 2, 3, 255]);
+    expect([...decode(4)]).toEqual([5, 6, 7, 200, 5, 6, 7, 100]);
+    expect([...decode(5)]).toEqual([5, 6, 7, 0]);
   });
 
   it('reads frames, sizes, backgrounds and layers', () => {
@@ -641,8 +798,9 @@ describe('mfu2ToConversion', () => {
     expect(warning?.params).toEqual({ count: 1, instances: 1 });
   });
 
-  it('keeps the generic unsupported warning for an object whose visual is not converted yet', () => {
+  it('turns a Score object into a Label with the project initial score', () => {
     const bytes = buildSyntheticMfu2({
+      initialScore: 42,
       frames: [
         {
           name: 'A',
@@ -657,12 +815,292 @@ describe('mfu2ToConversion', () => {
     const project = readMfu2(bytes).project;
     if (project === null) throw new Error('project missing');
     const conversion = mfu2ToConversion(bytes, project);
-    const warning = conversion?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
-    expect(warning?.params).toEqual({ count: 1, element: 'objects-with-unsupported-visual' });
+    expect(conversion?.ir.definitions[0]).toMatchObject({
+      kind: 'text',
+      text: '42',
+      sourceType: 'score',
+      initialValue: 42,
+    });
+    expect(conversion?.issues.some((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT')).toBe(false);
     expect(conversion?.issues.map((entry) => entry.code)).not.toContain('I_PLACEHOLDER_OBJECTS');
-    // The generic code must not reuse the events wording.
-    expect(issueText(warning!, 'en')).not.toContain('game/custom/events/');
-    expect(issueText(warning!, 'ja')).not.toContain('game/custom/events/');
+  });
+
+  it('reads and emits Q&A, formatted text, sub-applications and quick-backdrop fills', () => {
+    const rtf =
+      '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil Arial;}}\\fs24 Hello \\b bold\\b0  world}';
+    const bytes = buildSyntheticMfu2({
+      fonts: [{ handle: 1, faceName: 'QuestionFace', height: -22, weight: 400 }],
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [],
+          objects: [
+            {
+              kind: 'question-answer' as const,
+              handle: 4,
+              name: 'Quiz',
+              question: 'Pick one',
+              answers: ['Left', 'Right'],
+              width: 200,
+              height: 100,
+              fontHandle: 1,
+              answerFontHandle: 1,
+              color: [255, 255, 0] as const,
+              answerColor: [0, 255, 255] as const,
+              flags: 0x001,
+            },
+            {
+              kind: 'formatted-text' as const,
+              handle: 8,
+              name: 'RTF',
+              text: rtf,
+              width: 140,
+              height: 40,
+              color: [255, 255, 255] as const,
+            },
+            {
+              kind: 'sub-application' as const,
+              handle: 9,
+              name: 'Sub',
+              path: 'child.mfa',
+              width: 120,
+              height: 60,
+            },
+            {
+              kind: 'quick-backdrop' as const,
+              handle: 0,
+              name: 'Solid',
+              width: 32,
+              height: 16,
+              shape: 2,
+              fillType: 1,
+              color1: 0xff0000ff,
+            },
+            {
+              kind: 'quick-backdrop' as const,
+              handle: 1,
+              name: 'Gradient',
+              width: 20,
+              height: 10,
+              shape: 2,
+              fillType: 2,
+              color1: 0xff0000ff,
+              color2: 0x0000ff00,
+            },
+          ],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const objects = project.frames[0]?.objects ?? [];
+    expect(objects[0]).toMatchObject({
+      type: 4,
+      text: 'Pick one',
+      textColor: [255, 255, 0],
+      fontHandle: 1,
+      textFlags: 0x001,
+    });
+    expect(objects[0]?.answers).toHaveLength(2);
+    expect(objects[0]?.answers?.[0]).toMatchObject({
+      text: 'Left',
+      color: [0, 255, 255],
+      fontHandle: 1,
+    });
+    expect(objects[1]).toMatchObject({
+      type: 8,
+      rtf,
+      textColor: [255, 255, 255],
+      textSize: [140, 40],
+    });
+    expect(objects[2]?.subApplication).toMatchObject({ width: 120, height: 60 });
+    expect(objects[3]?.quickBackdrop).toMatchObject({
+      width: 32,
+      height: 16,
+      shape: 2,
+      fillType: 1,
+      color1: 0xff0000ff,
+    });
+
+    const conversion = mfu2ToConversion(bytes, project);
+    const definitions = conversion?.ir.definitions ?? [];
+    const qna = definitions.find((definition) => definition.name === 'Quiz');
+    expect(qna).toMatchObject({
+      kind: 'text',
+      text: 'Pick one',
+      alignment: 'center',
+      verticalAlignment: 'top',
+      sourceType: 'question-answer',
+    });
+    if (qna?.kind === 'text') {
+      expect(qna.font).toMatchObject({ face: 'QuestionFace', size: 22, weight: 400 });
+      expect(qna.answers).toHaveLength(2);
+      expect(qna.answers?.[0]).toMatchObject({
+        text: 'Left',
+        color: [0, 255, 255],
+        fontSize: 22,
+      });
+    }
+    const formatted = definitions.find((definition) => definition.name === 'RTF');
+    expect(formatted).toMatchObject({
+      kind: 'text',
+      text: 'Hello bold world',
+      font: { face: 'Arial', size: 12, weight: 400 },
+      sourceType: 'formatted-text',
+    });
+    const sub = definitions.find((definition) => definition.name === 'Sub');
+    expect(sub).toMatchObject({
+      kind: 'text',
+      text: '[Sub-Application]',
+      sourceType: 'sub-application',
+    });
+    const solid = definitions.find((definition) => definition.name === 'Solid');
+    expect(solid).toMatchObject({
+      kind: 'empty',
+      rectangle: { width: 32, height: 16, color: [255, 0, 0], gradient: false },
+    });
+    const gradient = definitions.find((definition) => definition.name === 'Gradient');
+    expect(gradient).toMatchObject({
+      kind: 'empty',
+      rectangle: {
+        width: 20,
+        height: 10,
+        color: [255, 0, 0],
+        color2: [0, 255, 0],
+        gradient: true,
+      },
+    });
+    const effects = (conversion?.issues ?? [])
+      .filter((entry) => entry.code === 'W_APPROXIMATE')
+      .map((entry) => entry.params?.['effect']);
+    expect(effects).toEqual(
+      expect.arrayContaining([
+        'qna-buttons-noninteractive',
+        'rtf-formatting',
+        'sub-application-placeholder',
+        'quick-backdrop-gradient',
+      ]),
+    );
+    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
+    expect(conversion?.issues.map((entry) => entry.code)).not.toContain('I_PLACEHOLDER_OBJECTS');
+  });
+
+  it('passes JPEG image records through for Godot to import', () => {
+    const jpeg = syntheticTestJpeg();
+    const bytes = buildSyntheticMfu2({
+      images: [{ handle: 1, width: 4, height: 4, format: 5, data: jpeg }],
+      frames: [
+        {
+          name: 'J',
+          width: 8,
+          height: 8,
+          background: [0, 0, 0, 255] as const,
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active' as const,
+              handle: 1,
+              name: 'Photo',
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+          ],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    expect(project.banks.images[0]?.decodable).toBe(true);
+    const conversion = mfu2ToConversion(bytes, project);
+    const asset = conversion?.ir.assets.find((entry) => entry.id === 'image:1');
+    expect(asset).toMatchObject({
+      kind: 'image',
+      width: 4,
+      height: 4,
+      source: { kind: 'encoded', format: 'jpeg', extension: 'jpg', mediaType: 'image/jpeg' },
+    });
+    expect(conversion?.images.has('image:1')).toBe(false);
+    const encoded = conversion?.encodedImages.get('image:1');
+    expect(encoded?.extension).toBe('jpg');
+    expect(encoded?.data.length).toBe(jpeg.length);
+    expect(encoded?.data[0]).toBe(0xff);
+    expect(encoded?.data[1]).toBe(0xd8);
+  });
+
+  it('resolves palette images through the frame palette and reports RLEW as approximate', () => {
+    const bytes = buildSyntheticMfu2({
+      images: [
+        { handle: 1, width: 2, height: 1, format: 3, data: Uint8Array.from([0, 1]) },
+        {
+          handle: 2,
+          width: 2,
+          height: 1,
+          format: 4,
+          flags: 0x02,
+          data: Uint8Array.from([2, 10, 20, 30, 0]),
+        },
+      ],
+      frames: [
+        {
+          name: 'P',
+          width: 8,
+          height: 8,
+          background: [0, 0, 0, 255] as const,
+          palette: [
+            [255, 0, 0],
+            [0, 255, 0],
+          ],
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active' as const,
+              handle: 1,
+              name: 'Pal',
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+            {
+              kind: 'active' as const,
+              handle: 2,
+              name: 'Rle',
+              animations: [{ name: 'a', directions: [{ images: [2] }] }],
+            },
+          ],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    const paletteImage = conversion?.images.get('image:1');
+    expect(paletteImage).toBeDefined();
+    expect([...(paletteImage?.data ?? [])]).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+    const warning = conversion?.issues.find(
+      (entry) => entry.code === 'W_APPROXIMATE' && entry.params?.['effect'] === 'rle-variant-0x2',
+    );
+    expect(warning).toBeDefined();
+  });
+
+  it('reports undocumented object type ids instead of guessing', () => {
+    for (const type of [10, 11, 31]) {
+      const bytes = buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'U',
+            width: 8,
+            height: 8,
+            background: [0, 0, 0, 255] as const,
+            layers: [],
+            objects: [{ kind: 'unknown' as const, type, handle: 1, name: 'Future' }],
+          },
+        ],
+      });
+      const read = readMfu2(bytes);
+      const issue = read.issues.find((entry) => entry.code === 'E_PROFILE_UNKNOWN');
+      expect(issue?.params?.['reason']).toContain('undocumented object type');
+      expect(read.project?.stage).not.toBe('complete');
+    }
   });
 });
 

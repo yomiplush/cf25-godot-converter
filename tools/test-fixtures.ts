@@ -26,6 +26,7 @@ import type { ProjectIR } from '../src/ir/types.ts';
 import {
   buildSyntheticAudioEventArea,
   buildSyntheticMfu2,
+  syntheticTestJpeg,
   syntheticTestWav,
 } from '../src/profiles/synthetic-mfu2.ts';
 
@@ -36,6 +37,9 @@ const VERIFY_EVENTS_SOURCE = join(ROOT, 'tools', 'godot', 'verify_events.gd');
 const EVENT_FIXTURE_JSON = join(ROOT, 'fixtures', 'event-project.json');
 const SAMPLE_POINTS: readonly (readonly [number, number])[] = [
   [0, 0],
+  [1, 0],
+  [1, 1],
+  [3, 3],
   [8, 0],
   [0, 8],
   [8, 8],
@@ -74,6 +78,10 @@ interface GodotNode {
     readonly fontItalic?: boolean;
     readonly fontWeight?: number;
   };
+  readonly buttonText?: string;
+  readonly color?: readonly [number, number, number, number];
+  readonly offsetRight?: number;
+  readonly offsetBottom?: number;
 }
 
 interface GodotDump {
@@ -221,6 +229,37 @@ function compareScene(
         }
       }
     }
+    if (expected.buttonText !== undefined && actual.buttonText !== expected.buttonText) {
+      problems.push(
+        `${path}: expected Button text ${JSON.stringify(expected.buttonText)} but Godot has ${JSON.stringify(actual.buttonText ?? '')}`,
+      );
+    }
+    if (expected.color !== undefined) {
+      const color = actual.color;
+      if (color === undefined) {
+        problems.push(`${path}: expected ColorRect colour but Godot reported none`);
+      } else {
+        for (const [channel, name] of ['r', 'g', 'b', 'a'].entries()) {
+          if (Math.abs(color[channel]! - expected.color[channel]!) > 0.01) {
+            problems.push(
+              `${path}: expected ColorRect colour ${name}=${expected.color[channel]} but Godot reports ${color[channel]}`,
+            );
+          }
+        }
+      }
+    }
+    if (expected.rectSize !== undefined) {
+      if (
+        actual.offsetRight === undefined ||
+        actual.offsetBottom === undefined ||
+        Math.abs(actual.offsetRight - expected.rectSize[0]) > 0.01 ||
+        Math.abs(actual.offsetBottom - expected.rectSize[1]) > 0.01
+      ) {
+        problems.push(
+          `${path}: expected control size ${expected.rectSize.join('x')} but Godot reports ${String(actual.offsetRight)}x${String(actual.offsetBottom)}`,
+        );
+      }
+    }
     if (expected.spriteFrames !== undefined) {
       const frames = actual.spriteFrames;
       if (frames === undefined) {
@@ -302,6 +341,16 @@ interface AcceptanceCase {
   readonly runtimeExpectation?: readonly RuntimeStateExpectation[];
   readonly runtimeInfoExpectation?: RuntimeInfoExpectation;
   readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
+  readonly textureExpectations?: readonly {
+    readonly texturePath: string;
+    readonly width: number;
+    readonly height: number;
+    readonly pixels?: readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly rgba: readonly [number, number, number, number];
+    }[];
+  }[];
 }
 
 async function accept(testCase: AcceptanceCase): Promise<string> {
@@ -321,7 +370,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
       .map((file) => `res://${file.path.replace(/^game\//, '')}`),
   ];
   const textures = outcome.files
-    .filter((file) => file.path.endsWith('.png'))
+    .filter((file) => file.path.endsWith('.png') || file.path.endsWith('.jpg'))
     .map((file) => `res://${file.path.replace(/^game\//, '')}`);
   const audio = outcome.files
     .filter((file) => file.path.endsWith('.wav') || file.path.endsWith('.ogg'))
@@ -385,6 +434,36 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
             problems.push(`${texturePath} pixel (${x},${y}): expected ${expected.join(',')} got ${[r, g, b, a].join(',')}`);
           }
         }
+      }
+    }
+  }
+
+  for (const expectation of testCase.textureExpectations ?? []) {
+    const texture = dump.textures[expectation.texturePath];
+    if (texture === undefined) {
+      problems.push(`${expectation.texturePath}: texture was not sampled`);
+      continue;
+    }
+    if (texture.width !== expectation.width || texture.height !== expectation.height) {
+      problems.push(
+        `${expectation.texturePath}: expected ${expectation.width}x${expectation.height}, got ${texture.width}x${texture.height}`,
+      );
+    }
+    for (const expected of expectation.pixels ?? []) {
+      const sample = texture.samples.find(
+        (entry) => entry[0] === expected.x && entry[1] === expected.y,
+      );
+      if (sample === undefined) {
+        problems.push(
+          `${expectation.texturePath}: sample (${expected.x},${expected.y}) was not collected`,
+        );
+        continue;
+      }
+      const actual = sample.slice(2, 6);
+      if (actual.join(',') !== expected.rgba.join(',')) {
+        problems.push(
+          `${expectation.texturePath} pixel (${expected.x},${expected.y}): expected ${expected.rgba.join(',')} got ${actual.join(',')}`,
+        );
       }
     }
   }
@@ -751,6 +830,164 @@ async function main(): Promise<void> {
     label: 'synthetic-mfu2',
     outcome: synthetic,
     audioExpectation: [{ kind: 'playSample', path: 'res://assets/audio/a_0001.wav' }],
+  });
+
+  const objectsImages = await convertMfu2Document(
+    buildSyntheticMfu2({
+      initialScore: 42,
+      fonts: [{ handle: 1, faceName: 'Free Pixel', height: -20, weight: 400 }],
+      images: [
+        {
+          handle: 1,
+          width: 4,
+          height: 4,
+          format: 4,
+          flags: 0x01,
+          data: Uint8Array.from([16, 0x20, 0x40, 0x60, 0]),
+        },
+        {
+          handle: 2,
+          width: 2,
+          height: 2,
+          format: 3,
+          data: Uint8Array.from([0, 1, 0, 1]),
+        },
+        {
+          handle: 3,
+          width: 4,
+          height: 4,
+          format: 5,
+          data: syntheticTestJpeg(),
+        },
+      ],
+      frames: [
+        {
+          name: 'Objects and images',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255],
+          palette: [
+            [255, 0, 0],
+            [0, 255, 0],
+          ],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 10,
+              name: 'Rle',
+              animations: [{ name: 'a', directions: [{ images: [1] }] }],
+            },
+            {
+              kind: 'active',
+              handle: 11,
+              name: 'Palette',
+              animations: [{ name: 'a', directions: [{ images: [2] }] }],
+            },
+            {
+              kind: 'active',
+              handle: 12,
+              name: 'Jpeg',
+              animations: [{ name: 'a', directions: [{ images: [3] }] }],
+            },
+            {
+              kind: 'quick-backdrop',
+              handle: 13,
+              name: 'Quick Fill',
+              width: 64,
+              height: 24,
+              shape: 2,
+              fillType: 1,
+              color1: 0xff0000ff,
+            },
+            {
+              kind: 'score',
+              handle: 14,
+              name: 'Score',
+              width: 96,
+              height: 32,
+              fontHandle: 1,
+              color: [255, 255, 0],
+            },
+            {
+              kind: 'formatted-text',
+              handle: 15,
+              name: 'RTF',
+              text: '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fnil Arial;}}\\fs24 Hello \\b bold\\b0  world}',
+              width: 160,
+              height: 32,
+              color: [255, 255, 255],
+            },
+            {
+              kind: 'question-answer',
+              handle: 16,
+              name: 'Quiz',
+              question: 'Which door?',
+              answers: ['Left', 'Right'],
+              width: 200,
+              height: 100,
+              fontHandle: 1,
+              answerFontHandle: 1,
+              color: [255, 255, 255],
+              answerColor: [0, 255, 255],
+              flags: 0x001,
+            },
+            {
+              kind: 'sub-application',
+              handle: 17,
+              name: 'Sub',
+              path: 'child.mfa',
+              width: 120,
+              height: 60,
+            },
+          ],
+          instances: [
+            { objectHandle: 10, x: 20, y: 20 },
+            { objectHandle: 11, x: 60, y: 20 },
+            { objectHandle: 12, x: 100, y: 20 },
+            { objectHandle: 13, x: 20, y: 80 },
+            { objectHandle: 14, x: 20, y: 120 },
+            { objectHandle: 15, x: 20, y: 150 },
+            { objectHandle: 16, x: 220, y: 110 },
+            { objectHandle: 17, x: 220, y: 20 },
+          ],
+        },
+      ],
+    }),
+    { demo: false },
+  );
+  if (!objectsImages.ok) {
+    fail(`synthetic objects/images failed: ${JSON.stringify(objectsImages.issues)}`);
+  }
+  cases.push({
+    label: 'synthetic-objects-images',
+    outcome: objectsImages,
+    textureExpectations: [
+      {
+        texturePath: 'res://assets/images/a_0001.png',
+        width: 4,
+        height: 4,
+        pixels: [
+          { x: 0, y: 0, rgba: [0x20, 0x40, 0x60, 255] },
+          { x: 3, y: 3, rgba: [0x20, 0x40, 0x60, 255] },
+        ],
+      },
+      {
+        texturePath: 'res://assets/images/a_0002.png',
+        width: 2,
+        height: 2,
+        pixels: [
+          { x: 0, y: 0, rgba: [255, 0, 0, 255] },
+          { x: 1, y: 0, rgba: [0, 255, 0, 255] },
+          { x: 1, y: 1, rgba: [0, 255, 0, 255] },
+        ],
+      },
+      {
+        texturePath: 'res://assets/images/a_0003.jpg',
+        width: 4,
+        height: 4,
+      },
+    ],
   });
 
   const realArg = process.argv.find((argument) => argument.startsWith('--real='));

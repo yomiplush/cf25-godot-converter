@@ -122,7 +122,7 @@ export async function buildReportFiles(input: ReportInput): Promise<{ files: Gen
     entries: hashed.map(({ file }) => ({
       output: file.path,
       rule: `rule:${
-        file.mediaType === 'image/png'
+        file.mediaType === 'image/png' || file.mediaType === 'image/jpeg'
           ? 'image'
           : file.mediaType.startsWith('audio/')
             ? 'audio'

@@ -14,6 +14,8 @@ export interface SyntheticFrame {
   readonly width: number;
   readonly height: number;
   readonly background: readonly [number, number, number, number];
+  /** Frame palette, used by indexed (format 3) images. */
+  readonly palette?: readonly (readonly [number, number, number])[];
   readonly layers: readonly { readonly name: string; readonly flags: number; readonly scroll: readonly [number, number] }[];
   readonly objects?: readonly SyntheticObject[];
   readonly instances?: readonly SyntheticInstance[];
@@ -40,6 +42,13 @@ export interface SyntheticImage {
   readonly handle?: number;
   readonly width?: number;
   readonly height?: number;
+  /** EImageFormat; defaults to 8 (RGBA8888). */
+  readonly format?: number;
+  /** CImage flags; defaults to 0. */
+  readonly flags?: number;
+  /** Raw pixel payload. Defaults to the generated RGBA checker (format 8). */
+  readonly data?: Uint8Array;
+  readonly transparentColor?: readonly [number, number, number, number];
 }
 
 export interface SyntheticFont {
@@ -120,12 +129,32 @@ export type SyntheticObject =
       readonly name?: string;
       readonly fontHandle?: number;
       readonly color?: readonly [number, number, number];
+      readonly width?: number;
+      readonly height?: number;
     }
   | {
       readonly kind: 'formatted-text';
       readonly handle?: number;
       readonly name?: string;
       readonly text?: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly color?: readonly [number, number, number];
+      readonly flags?: number;
+    }
+  | {
+      readonly kind: 'question-answer';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly question?: string;
+      readonly answers?: readonly string[];
+      readonly width?: number;
+      readonly height?: number;
+      readonly fontHandle?: number;
+      readonly answerFontHandle?: number;
+      readonly color?: readonly [number, number, number];
+      readonly answerColor?: readonly [number, number, number];
+      readonly flags?: number;
     }
   | {
       readonly kind: 'sub-application';
@@ -148,6 +177,13 @@ export type SyntheticObject =
       readonly color?: readonly [number, number, number];
       /** COIString flags: 0x001 center, 0x002 right, 0x004 vcenter, 0x008 bottom. */
       readonly flags?: number;
+    }
+  | {
+      /** An object type the public reference does not define (for error tests). */
+      readonly kind: 'unknown';
+      readonly type: number;
+      readonly handle?: number;
+      readonly name?: string;
     };
 
 export interface SyntheticExtension {
@@ -172,11 +208,15 @@ export interface SyntheticOptions {
   readonly appWidth?: number;
   readonly appHeight?: number;
   readonly frameRate?: number;
+  readonly initialScore?: number;
+  readonly initialLives?: number;
   readonly frames?: readonly SyntheticFrame[];
   readonly imageWidth?: number;
   readonly imageHeight?: number;
   /** Image bank contents. Use handles that the animations reference. */
   readonly images?: readonly SyntheticImage[];
+  /** LOGPALETTE entries for the image bank. */
+  readonly imageBankPalette?: readonly (readonly [number, number, number])[];
   /** Font bank contents (`ATNF`). */
   readonly fonts?: readonly SyntheticFont[];
   /** Sound bank contents (`APMS`). */
@@ -274,44 +314,69 @@ class Writer {
 }
 
 /** Frame palettes have no version word: a UInt32 count then the entries. */
-function writeFramePalette(writer: Writer): void {
-  writer.u32(0);
+function writeFramePalette(
+  writer: Writer,
+  palette: readonly (readonly [number, number, number])[],
+): void {
+  writer.u32(palette.length);
+  for (const [red, green, blue] of palette) writer.u8(red).u8(green).u8(blue).u8(0);
 }
 
-function writePalette(writer: Writer): void {
+function writePalette(
+  writer: Writer,
+  palette: readonly (readonly [number, number, number])[],
+): void {
   writer.u16(0x0300); // LOGPALETTE.palVersion
-  writer.u16(0); // no entries
+  writer.u16(palette.length);
+  for (const [red, green, blue] of palette) writer.u8(red).u8(green).u8(blue).u8(0);
 }
 
-function writeImage(writer: Writer, handle: number, width: number, height: number): void {
-  const dataSize = width * height * 4;
+function writeImage(
+  writer: Writer,
+  image: SyntheticImage,
+  handle: number,
+  width: number,
+  height: number,
+): void {
+  const format = image.format ?? 8;
+  const imageFlags = image.flags ?? 0;
+  let data = image.data;
+  if (data === undefined) {
+    if (format !== 8) {
+      throw new Error(`synthetic image ${String(handle)} needs data for format ${String(format)}`);
+    }
+    data = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const offset = (y * width + x) * 4;
+        const checker = (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0;
+        data[offset] = checker ? 0x2f : 0x8f;
+        data[offset + 1] = checker ? 0x6f : 0xd6;
+        data[offset + 2] = checker ? 0x4f : 0xa8;
+        data[offset + 3] = 255;
+      }
+    }
+  }
+  const transparent = image.transparentColor ?? [0, 0, 0, 0];
   writer.u32(handle);
   writer.u32(0); // checksum
   writer.u32(1); // references
-  writer.u32(dataSize);
+  writer.u32(data.length);
   writer.i16(width);
   writer.i16(height);
-  writer.u8(8); // RGBA8888
-  writer.u8(0); // flags
+  writer.u8(format);
+  writer.u8(imageFlags);
   writer.u16(0); // padding
   writer.i16(4); // hotspot x
   writer.i16(6); // hotspot y
   writer.i16(10); // action point x
   writer.i16(2); // action point y
-  writer.u8(0).u8(0).u8(0).u8(0); // transparent colour
-
-  const pixels = new Uint8Array(dataSize);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const offset = (y * width + x) * 4;
-      const checker = (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0;
-      pixels[offset] = checker ? 0x2f : 0x8f;
-      pixels[offset + 1] = checker ? 0x6f : 0xd6;
-      pixels[offset + 2] = checker ? 0x4f : 0xa8;
-      pixels[offset + 3] = 255;
-    }
-  }
-  writer.push(pixels);
+  writer
+    .u8(transparent[0] ?? 0)
+    .u8(transparent[1] ?? 0)
+    .u8(transparent[2] ?? 0)
+    .u8(transparent[3] ?? 0);
+  writer.push(data);
 }
 
 function writeImageBank(
@@ -319,14 +384,16 @@ function writeImageBank(
   images: readonly SyntheticImage[],
   defaultWidth: number,
   defaultHeight: number,
+  palette: readonly (readonly [number, number, number])[],
 ): void {
   writer.ascii('AGMI');
   writer.i32(0);
-  writePalette(writer);
+  writePalette(writer, palette);
   writer.u32(images.length);
   for (const [index, image] of images.entries()) {
     writeImage(
       writer,
+      image,
       image.handle ?? index + 1,
       image.width ?? defaultWidth,
       image.height ?? defaultHeight,
@@ -358,6 +425,23 @@ export function syntheticTestWav(options: { readonly sampleRate?: number; readon
   writer.u32(data.length);
   writer.push(data);
   return writer.toBytes();
+}
+
+const SYNTHETIC_JPEG_BASE64 =
+  '/9j/4AAQSkZJRgABAQAAAAAAAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAEAAQDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADwKLIf/2Q==';
+
+/**
+ * A valid 4x4 JPEG (generated for this harness). The converter passes JPEG
+ * records through unchanged, so the fixture checks the Godot import and not a
+ * pixel-exact decode.
+ */
+export function syntheticTestJpeg(): Uint8Array {
+  const decoded = atob(SYNTHETIC_JPEG_BASE64);
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index += 1) {
+    bytes[index] = decoded.charCodeAt(index);
+  }
+  return bytes;
 }
 
 export interface SyntheticAudioEventAction {
@@ -731,8 +815,32 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
     const [r = 255, g = 255, b = 255] = object.color ?? [];
     writer.u32((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | 0xff000000);
     writer.u32(object.fontHandle ?? 0xffffffff); // font
-    writer.i32(96); // width
-    writer.i32(32); // height
+    writer.i32(object.width ?? 96); // width
+    writer.i32(object.height ?? 32); // height
+  } else if (object.kind === 'question-answer') {
+    writeObjectHeader(writer, 4, handle, object.name ?? 'Question & Answer', unicode);
+    writeObjectCommon(writer);
+    writer.u32(object.width ?? 200);
+    writer.u32(object.height ?? 80);
+    writer.u32(object.fontHandle ?? 0xffffffff);
+    const [qr = 255, qg = 255, qb = 255] = object.color ?? [];
+    writer.u32((qr & 0xff) | ((qg & 0xff) << 8) | ((qb & 0xff) << 16) | 0xff000000);
+    writer.u32(object.flags ?? 0);
+    writer.u32(0); // question relief
+    writer.u32(0); // unknown
+    writer.cstring(object.question ?? 'Question', unicode);
+    writer.u32(0); // question paragraph flags
+    writer.u32(object.answerFontHandle ?? object.fontHandle ?? 0xffffffff);
+    const [ar = 255, ag = 255, ab = 255] = object.answerColor ?? [];
+    writer.u32((ar & 0xff) | ((ag & 0xff) << 8) | ((ab & 0xff) << 16) | 0xff000000);
+    writer.u32(object.flags ?? 0);
+    writer.u32(0); // answer relief
+    const answers = object.answers ?? ['Yes', 'No'];
+    writer.u32(answers.length);
+    for (const answer of answers) {
+      writer.cstring(answer, unicode);
+      writer.u32(0); // answer paragraph flags
+    }
   } else if (object.kind === 'string') {
     writeObjectHeader(writer, 3, handle, object.name ?? 'String', unicode);
     writeObjectCommon(writer);
@@ -749,12 +857,13 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
   } else if (object.kind === 'formatted-text') {
     writeObjectHeader(writer, 8, handle, object.name ?? 'Formatted Text', unicode);
     writeObjectCommon(writer);
-    writer.i32(160); // width
-    writer.i32(24); // height
-    writer.u32(0); // flags
-    writer.u32(0xffffffff); // colour
+    writer.i32(object.width ?? 160); // width
+    writer.i32(object.height ?? 24); // height
+    writer.u32(object.flags ?? 0); // flags
+    const [fr = 255, fg = 255, fb = 255] = object.color ?? [];
+    writer.u32((fr & 0xff) | ((fg & 0xff) << 8) | ((fb & 0xff) << 16) | 0xff000000);
     writer.cstring(object.text ?? '{\\rtf1}', unicode);
-  } else {
+  } else if (object.kind === 'sub-application') {
     writeObjectHeader(writer, 9, handle, object.name ?? 'Sub-Application', unicode);
     writeObjectCommon(writer);
     writer.cstring(object.path ?? '', unicode);
@@ -764,6 +873,8 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
     writer.u32(flags);
     if ((flags & 0x4000) !== 0) writer.i32(object.frameHandle ?? 0); // internal frame
     writer.i32(-1); // trailing word
+  } else {
+    writeObjectHeader(writer, object.type, handle, object.name ?? 'Unknown', unicode);
   }
 }
 
@@ -787,7 +898,7 @@ function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, 
     writer.u32(0).u32(0);
   }
   writer.i32(0).i32(0); // editor position
-  writeFramePalette(writer);
+  writeFramePalette(writer, frame.palette ?? []);
   writer.i32(0); // icon handle
   writer.i32(0); // editor layer
   writer.u32(frame.layers.length);
@@ -869,7 +980,7 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writeAudioBank(writer, 'APMS', options.sounds ?? []);
   writeAudioBank(writer, 'ASUM', options.music ?? []);
   writer.ascii('AGMI').i32(0); // icons
-  writePalette(writer);
+  writePalette(writer, []);
   writer.u32(0);
   const defaultWidth = options.imageWidth ?? 16;
   const defaultHeight = options.imageHeight ?? 16;
@@ -878,7 +989,7 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
     (defaultWidth > 0 && defaultHeight > 0
       ? [{ handle: 1, width: defaultWidth, height: defaultHeight }]
       : []);
-  writeImageBank(writer, images, defaultWidth, defaultHeight);
+  writeImageBank(writer, images, defaultWidth, defaultHeight, options.imageBankPalette ?? []);
 
   // Duplicate name, author, duplicate description, copyright, company, version.
   writer.cstring(name, unicode);
@@ -895,8 +1006,8 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writer.u32(0x000001); // graphic flags
   writer.cstring('', unicode); // help file
   writer.cstring('', unicode); // vitalize preview
-  writer.i32(0); // initial score
-  writer.i32(3); // initial lives
+  writer.i32(options.initialScore ?? 0); // initial score
+  writer.i32(options.initialLives ?? 3); // initial lives
   writer.i32(options.frameRate ?? 60);
   writer.u32(0); // build type
   writer.cstring('', unicode); // target path
