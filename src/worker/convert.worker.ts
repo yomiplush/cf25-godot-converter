@@ -68,6 +68,7 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       images: project.banks.images.length,
       objectsRead: false,
       stage: project.stage,
+      events: project.frames.reduce((sum, frame) => sum + frame.events.length, 0),
       unparsedBytes: project.unparsed?.length ?? 0,
     };
     if (project.frames.length === 0) {

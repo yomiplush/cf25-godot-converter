@@ -350,7 +350,7 @@ export function App() {
             <dl class="facts" data-testid="profile">
               <dt>{x('profile')}</dt>
               <dd>
-                {`editor=${profile.editorVersion}.${profile.editorBuild} version=${profile.version}.${profile.subVersion} language=${profile.language} frames=${profile.frames} layers=${profile.layers} images=${profile.images} stage=${profile.stage} unread=${profile.unparsedBytes}B`}
+                {`editor=${profile.editorVersion}.${profile.editorBuild} version=${profile.version}.${profile.subVersion} language=${profile.language} frames=${profile.frames} layers=${profile.layers} images=${profile.images} events=${profile.events} stage=${profile.stage} unread=${profile.unparsedBytes}B`}
               </dd>
             </dl>
           )}
