@@ -60,9 +60,9 @@ mkdir -p fixtures/local
 npm run probe:mfa -- fixtures/local/empty-01.mfa
 ```
 
-出力の `mfaBuild` / `product` / `buildVersion` / `languageId` / `bankMarker` を、エディターの表示と突き合わせる。一致しなければ `docs/formats/mfa-header.md` の仮説がそのビルドでは成り立っていない。
+出力にはフレーム・レイヤー・オブジェクト・配置・画像の件数と、読み切れた段階（`stage`）が出る。エディターの表示と件数を突き合わせ、一致しなければ `docs/formats/mfu2.md` の読み方を疑う。
 
-この値がそろって初めて、`src/profiles/detect.ts` の `VERIFIED_PROFILES` に 1 件追加できる。追加すると実 MFA が「未検証で停止」から先へ進めるようになる。ただし P2（本文の解析）はまだ存在しないため、次に必要なのは `docs/formats/` のセクション調査である。
+件数が一致したサンプルは `fixtures/manifest.json` の `measuredSamples` に SHA-256 と件数を記録し、`tools/test-fixtures.ts --real=<file>` で Godot まで通す。
 
 ## やってはいけないこと
 

@@ -8,7 +8,7 @@
 
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { parseIrDocument } from '../ir/validate.ts';
-import { readMfu2 } from '../profiles/mfu2.ts';
+import { readMfu2, type Mfu2Project } from '../profiles/mfu2.ts';
 import { mfu2ToConversion } from '../profiles/mfu2-ir.ts';
 import type { ProjectIR } from '../ir/types.ts';
 import { buildGodotProject, type GeneratedFile, type SceneExpectation } from '../godot/build.ts';
@@ -122,12 +122,24 @@ export async function convertMfu2Document(
   bytes: Uint8Array,
   options: ConversionOptions,
 ): Promise<ConversionOutcome> {
+  report(options, 'validate', 0, 1);
+  const read = readMfu2(bytes);
+  report(options, 'validate', 1, 1);
+  if (read.project === null) return { ok: false, issues: read.issues };
+  return convertMfu2Project(bytes, read.project, options);
+}
+
+/**
+ * Same as `convertMfu2Document`, but reuses a project that has already been
+ * parsed (the worker reads it once for the inventory before converting).
+ */
+export async function convertMfu2Project(
+  bytes: Uint8Array,
+  project: Mfu2Project,
+  options: ConversionOptions,
+): Promise<ConversionOutcome> {
   try {
-    report(options, 'validate', 0, 1);
-    const read = readMfu2(bytes);
-    report(options, 'validate', 1, 1);
-    const project = read.project;
-    if (project === null) return { ok: false, issues: read.issues };
+    const read = { issues: project.issues };
     const conversion = mfu2ToConversion(bytes, project);
     if (conversion === null) {
       return {
@@ -144,7 +156,7 @@ export async function convertMfu2Document(
       frames: project.frames.length,
       layers: project.frames.reduce((sum, frame) => sum + frame.layers.length, 0),
       images: project.banks.images.length,
-      objectsRead: false,
+      objectsRead: project.frames.some((frame) => frame.objects.length > 0),
       editorBuild: project.header.editorBuild,
       editorVersion: project.header.editorVersion,
       stage: project.stage,
@@ -258,7 +270,10 @@ async function executeIr(
     counts: build.counts,
     preview: { png: previewPng, width: previewFrame.image.width, height: previewFrame.image.height },
     demo: options.demo,
-    partial: inventory.kind === 'mfu2' && !inventory.objectsRead,
+    // A real project is partial while anything is unsupported or approximated.
+    partial:
+      inventory.kind === 'mfu2' &&
+      (initialIssues.some((entry) => entry.severity !== 'info') || !inventory.objectsRead),
     verification,
     expectations: build.expectations,
   };

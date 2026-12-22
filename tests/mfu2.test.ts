@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { decodeImage, readMfu2 } from '../src/profiles/mfu2.ts';
+import { readMfu2 } from '../src/profiles/mfu2.ts';
+import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
@@ -53,11 +54,13 @@ describe('readMfu2', () => {
     const bytes = buildSyntheticMfu2({ imageWidth: 16, imageHeight: 16 });
     const image = readMfu2(bytes).project?.banks.images[0];
     if (image === undefined) throw new Error('image missing');
-    const pixels = decodeImage(bytes, image);
-    expect(pixels?.length).toBe(16 * 16 * 4);
-    expect([...(pixels?.subarray(0, 4) ?? [])]).toEqual([0x2f, 0x6f, 0x4f, 255]);
+    const decoded = decodeMfaImage(bytes, image);
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    expect(decoded.image.data.length).toBe(16 * 16 * 4);
+    expect([...decoded.image.data.subarray(0, 4)]).toEqual([0x2f, 0x6f, 0x4f, 255]);
     // The checker cell is 4x4, so the next cell is the lighter colour.
-    expect([...(pixels?.subarray(16, 20) ?? [])]).toEqual([0x8f, 0xd6, 0xa8, 255]);
+    expect([...decoded.image.data.subarray(16, 20)]).toEqual([0x8f, 0xd6, 0xa8, 255]);
   });
 
   it('reads frames, sizes, backgrounds and layers', () => {

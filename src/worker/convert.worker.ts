@@ -9,7 +9,7 @@
  */
 
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
-import { convertIrDocument, convertMfu2Document, type Stage } from '../convert/pipeline.ts';
+import { convertIrDocument, convertMfu2Project, type Stage } from '../convert/pipeline.ts';
 import { readMfu2 } from '../profiles/mfu2.ts';
 import { MESSAGE_SCHEMA_VERSION } from '../version.ts';
 import {
@@ -77,7 +77,7 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
 
     // convertMfu2Document returns the reader's issues as part of the outcome, so
     // they are not posted twice.
-    const outcome = await convertMfu2Document(bytes, {
+    const outcome = await convertMfu2Project(bytes, project, {
       demo: false,
       signal: controller.signal,
       onProgress: (event) => {
