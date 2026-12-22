@@ -75,9 +75,8 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       return;
     }
 
-    for (const entry of read.issues) {
-      post({ type: 'issue', schemaVersion: MESSAGE_SCHEMA_VERSION, jobId, issue: entry });
-    }
+    // convertMfu2Document returns the reader's issues as part of the outcome, so
+    // they are not posted twice.
     const outcome = await convertMfu2Document(bytes, {
       demo: false,
       signal: controller.signal,
