@@ -154,7 +154,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   };
   const eventsJson = {
     schemaVersion: 1,
-    note: 'Conditions and actions are identified only; parameters are not decoded and nothing is executed yet.',
+    note: 'Conditions and actions are identified. Expression parameters are decoded structurally; non-expression parameter payloads stay opaque and nothing is executed yet.',
     frames: project.frames.map((frame, index) => ({
       frame: frame.name,
       index: index + 1,

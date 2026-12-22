@@ -40,8 +40,22 @@
 組み込み条件 110 件・アクション 141 件は公開仕様の表から `src/profiles/mfu2-event-names.ts` に生成。
 **オブジェクト固有の ID（`2:−17` / `2:2` など）は仕様に表がなく、未対応**。
 
+## パラメータ
+
+条件・アクションの後ろにはパラメータが `UInt16 size, UInt16 code` の包みで並ぶ（bare な CExpression ではない）。
+式を持つ code では、包みの中身が `Int16 comparison` + CExpression の列で、`objectType == 0` **かつ** `id == 0` で終端する。
+CExpression は `Int16 objectType, Int16 id, UInt16 dataSize` で、`objectType > 0` または `== -7` のとき
+`objectInfo` / `objectInfoList` が続く。終端を `objectType == 0` だけで判定すると誤る（実ファイルで確認）。
+
+実装は `EventParameterRecord { code, comparison?, expressions? }`。式以外の code（`REMARK` の 37、`CDISPLAY` の 16 など）は
+中身を推測せず `{ code }` としてサイズぶんスキップする。組み込み LONG 式（objectType -1, id 0）だけは
+Int32 のリテラル値を `value` に取り出す（文字列・倍精度・グローバル名は未復号）。
+
+実測（Platformer Engine）: 条件 7・アクション 7 のうち、式パラメータ 4 件から CExpression 8 個・LONG 値 4 個（すべて 1）を復号。
+`REMARK` の code 37 が 4 件、`CDISPLAY` の code 16 が 1 件は未復号のまま。
+
 ## 次にやること
 
-1. 条件・アクション直後のパラメータ（`CExpression`）をサイズ境界の内側で復号する
-2. 実行に必要な条件/アクションの対応表（`ALWAYS`、`COMPARE`、キー入力、座標設定、生成・破棄、ダイアログ表示）
+1. 未復号のパラメータ（文字列・倍精度・REMARK のリッチテキスト、`CDISPLAY` の位置指定）
+2. 実行に必要な条件/アクションの対応表（`ALWAYS`、`COMPARE`、キー入力、座標設定、生成・破棄、ダイアログ表示、アクティブ固有 `2:−17` / `2:2`）
 3. 構造化したイベントを IR に載せ、同梱 GDScript の実行系に接続する（P4）

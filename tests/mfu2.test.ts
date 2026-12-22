@@ -209,6 +209,71 @@ describe('readEventBlock', () => {
     return buffer;
   }
 
+  function parameterRecord(code: number, payload: Uint8Array): Uint8Array {
+    const record = new Uint8Array(4 + payload.length);
+    const view = new DataView(record.buffer);
+    view.setUint16(0, record.length, true);
+    view.setUint16(2, code, true);
+    record.set(payload, 4);
+    return record;
+  }
+
+  function longExpression(value: number): Uint8Array {
+    const expression = new Uint8Array(10);
+    const view = new DataView(expression.buffer);
+    view.setInt16(0, -1, true);
+    view.setInt16(2, 0, true);
+    view.setUint16(4, 10, true);
+    view.setInt32(6, value, true);
+    return expression;
+  }
+
+  function expressionParameter(
+    code: number,
+    comparison: number,
+    ...expressions: readonly Uint8Array[]
+  ): Uint8Array {
+    const length = 2 + expressions.reduce((sum, expression) => sum + expression.length, 0) + 4;
+    const payload = new Uint8Array(length);
+    const view = new DataView(payload.buffer);
+    view.setInt16(0, comparison, true);
+    let cursor = 2;
+    for (const expression of expressions) {
+      payload.set(expression, cursor);
+      cursor += expression.length;
+    }
+    return parameterRecord(code, payload); // trailing 4 bytes are the (0, 0) terminator
+  }
+
+  function eventBlockWithTails(conditionTail: Uint8Array, actionTail: Uint8Array): Uint8Array {
+    const condition = 16 + conditionTail.length;
+    const action = 14 + actionTail.length;
+    const eventSize = 14 + condition + action;
+    const buffer = new Uint8Array(4 + 8 + eventSize);
+    const view = new DataView(buffer.buffer);
+    buffer.set([0x06, 0x04, 0x00, 0x00], 0);
+    buffer.set([0x45, 0x76, 0x74, 0x73], 4); // Evts
+    view.setUint32(8, eventSize, true);
+    const start = 12;
+    view.setInt16(start, -eventSize, true);
+    buffer[start + 2] = 1; // conditions
+    buffer[start + 3] = 1; // actions
+    view.setUint16(start + 4, 0, true);
+    const condStart = start + 14;
+    view.setUint16(condStart, condition, true);
+    view.setInt16(condStart + 2, -1, true);
+    view.setInt16(condStart + 4, -11, true); // ENDGROUP
+    buffer[condStart + 12] = 1; // parameter count
+    buffer.set(conditionTail, condStart + 16);
+    const actionStart = condStart + condition;
+    view.setUint16(actionStart, action, true);
+    view.setInt16(actionStart + 2, -1, true);
+    view.setInt16(actionStart + 4, 3, true);
+    buffer[actionStart + 12] = 1;
+    buffer.set(actionTail, actionStart + 14);
+    return buffer;
+  }
+
   it('reads tags and event identifiers without decoding parameters', () => {
     const buffer = eventBlock();
     const result = readEventBlock(buffer, 0, buffer.length);
@@ -222,6 +287,57 @@ describe('readEventBlock', () => {
       parameterCount: 1,
     });
     expect(result.events[0]?.actions[0]).toMatchObject({ objectType: -1, id: 3, parameterCount: 2 });
+  });
+
+  it('decodes CExpression identifiers and integer literals', () => {
+    const activeExpression = new Uint8Array(10);
+    const activeView = new DataView(activeExpression.buffer);
+    activeView.setInt16(0, 2, true);
+    activeView.setInt16(2, 11, true);
+    activeView.setUint16(4, 10, true);
+    activeView.setUint16(6, 5, true); // objectInfo
+    activeView.setUint16(8, 6, true); // objectInfoList
+
+    const buffer = eventBlockWithTails(
+      expressionParameter(23, 3, longExpression(42)),
+      expressionParameter(22, 0, longExpression(7), activeExpression),
+    );
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.events[0]?.conditions[0]?.parameters).toEqual([
+      {
+        code: 23,
+        comparison: 3,
+        expressions: [{ objectType: -1, id: 0, dataSize: 10, value: 42 }],
+      },
+    ]);
+    expect(result.events[0]?.conditions[0]?.parametersTruncated).toBe(false);
+    expect(result.events[0]?.actions[0]?.parameters).toEqual([
+      {
+        code: 22,
+        comparison: 0,
+        expressions: [
+          { objectType: -1, id: 0, dataSize: 10, value: 7 },
+          { objectType: 2, id: 11, dataSize: 10, objectInfo: 5, objectInfoList: 6 },
+        ],
+      },
+    ]);
+    expect(result.events[0]?.actions[0]?.parametersTruncated).toBe(false);
+  });
+
+  it('stops cleanly when an expression runs past its parameter', () => {
+    const broken = longExpression(1);
+    new DataView(broken.buffer).setUint16(4, 100, true); // dataSize past the parameter
+    const buffer = eventBlockWithTails(
+      expressionParameter(23, 0, broken),
+      expressionParameter(22, 0, longExpression(7)),
+    );
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.events[0]?.conditions[0]).toMatchObject({
+      objectType: -1,
+      id: -11,
+      parametersTruncated: true,
+      parameters: [{ code: 23, comparison: 0, expressions: [] }],
+    });
   });
 
   it('stops instead of guessing when a record runs past the block', () => {
