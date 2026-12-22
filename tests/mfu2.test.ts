@@ -239,7 +239,7 @@ describe('event name table', () => {
     expect(conditionName(-1, -1)).toBe('ALWAYS');
     expect(conditionName(-1, -3)).toBe('COMPARE');
     expect(actionName(-1, 0)).toBe('SKIP');
-    expect(actionName(-1, 3)).toBe('CDISPLAY');
+    expect(actionName(-3, 7)).toBe('CDISPLAY');
   });
 
   it('leaves object-specific and unknown ids numeric', () => {
