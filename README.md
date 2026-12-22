@@ -21,6 +21,7 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 ## 動かす
 
 ```sh
+nvm use            # .nvmrc: Node 24.23.0
 npm ci
 npm run dev        # http://localhost:5173
 ```

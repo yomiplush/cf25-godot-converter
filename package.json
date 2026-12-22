@@ -6,7 +6,8 @@
   "description": "Clickteam Fusion 2.5 MFA to Godot 4 project converter that runs entirely in the browser",
   "license": "MIT",
   "engines": {
-    "node": ">=22.18.0"
+    "node": "24.x",
+    "npm": "11.x"
   },
   "scripts": {
     "dev": "vite",

@@ -15,10 +15,15 @@ export default defineConfig({
   webServer: {
     // Test the production bundle, not the dev server: the design requires the
     // page to be silent after the first load, and HMR would hide a regression.
-    command: `npm run build && npx vite preview --port ${PORT} --strictPort`,
+    // Bind explicitly: on CI runners `localhost` can resolve to IPv6 only, and
+    // the health check below uses 127.0.0.1.
+    command: `npm run build && npx vite preview --host 127.0.0.1 --port ${PORT} --strictPort`,
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: false,
     timeout: 120000,
+    // Keep the server log in CI so a startup failure is visible in the job output.
+    stdout: 'pipe',
+    stderr: 'pipe',
   },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
