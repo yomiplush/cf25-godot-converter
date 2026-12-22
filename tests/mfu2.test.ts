@@ -4,6 +4,7 @@ import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 import { readEventBlock } from '../src/profiles/mfu2-events.ts';
+import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
 
 describe('container identification', () => {
@@ -230,5 +231,20 @@ describe('readEventBlock', () => {
     const result = readEventBlock(buffer, 0, buffer.length);
     expect(result.events).toHaveLength(0);
     expect(result.truncated).toBe(true);
+  });
+});
+
+describe('event name table', () => {
+  it('names the documented built-in conditions and actions', () => {
+    expect(conditionName(-1, -1)).toBe('ALWAYS');
+    expect(conditionName(-1, -3)).toBe('COMPARE');
+    expect(actionName(-1, 0)).toBe('SKIP');
+    expect(actionName(-1, 3)).toBe('CDISPLAY');
+  });
+
+  it('leaves object-specific and unknown ids numeric', () => {
+    expect(conditionName(2, -17)).toBeNull();
+    expect(actionName(2, 2)).toBeNull();
+    expect(conditionName(-1, -9999)).toBeNull();
   });
 });
