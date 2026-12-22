@@ -128,6 +128,8 @@ export function App() {
         onDone: (blob, fileName) => {
           setArchive({ blob, name: fileName });
           setPhase('done');
+          // A finished job cannot be retried; release the retained input bytes.
+          setLastInput(null);
         },
         onFailed: (failedIssues, facts) => {
           setIssues(failedIssues);
@@ -179,6 +181,7 @@ export function App() {
     runner.current?.cancel();
     setPhase('canceled');
     setProgress(null);
+    setLastInput(null);
   }, []);
 
   const discard = useCallback(() => {

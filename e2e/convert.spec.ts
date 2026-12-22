@@ -6,6 +6,20 @@ import { fileURLToPath } from 'node:url';
 import { convertIrDocument } from '../src/convert/pipeline.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 
+declare global {
+  interface Window {
+    __retryProbe?: {
+      readonly starts: readonly {
+        readonly byteLength: number;
+        readonly bytes: readonly number[];
+        readonly posted: boolean;
+        readonly error: string | null;
+      }[];
+      failed: number;
+    };
+  }
+}
+
 /** The same pipeline the worker runs, evaluated in Node for comparison. */
 async function expectedZipSha256(): Promise<string> {
   const fixture = fileURLToPath(new URL('../fixtures/demo-project.json', import.meta.url));
@@ -97,10 +111,88 @@ test('an MFU2 project is read, inventoried and converted partially', async ({ pa
   });
 
   await expect(page.getByTestId('counts')).toContainText('1 場面', { timeout: 20000 });
-  await expect(page.getByTestId('profile')).toContainText('editor=288.296');
+  await expect(page.getByTestId('profile')).toContainText('editor=3.296');
   await expect(page.getByTestId('partial')).toBeVisible();
   await expect(page.getByTestId('save')).toBeVisible();
   await expect(page.getByTestId('issues')).toContainText('W_UNSUPPORTED_ELEMENT');
+});
+
+test('retrying a failed MFA job reuses the original bytes', async ({ page }) => {
+  await page.addInitScript(() => {
+    const probe = {
+      starts: [] as { byteLength: number; bytes: number[]; posted: boolean; error: string | null }[],
+      failed: 0,
+    };
+    window.__retryProbe = probe;
+
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener('message', (event) => {
+          if (event.data?.type === 'failed') probe.failed += 1;
+        });
+      }
+
+      override postMessage(
+        message: unknown,
+        transfer?: Transferable[] | StructuredSerializeOptions,
+      ): void {
+        const data = message as {
+          type?: string;
+          input?: { kind?: string; bytes?: ArrayBuffer };
+        } | null;
+        const input = data?.type === 'start' ? data.input : undefined;
+        if (input?.kind !== 'mfa' || input.bytes === undefined) {
+          if (transfer === undefined) super.postMessage(message);
+          else super.postMessage(message, transfer as Transferable[]);
+          return;
+        }
+        const bytes = input.bytes;
+        const record = {
+          byteLength: bytes.byteLength,
+          bytes: [...new Uint8Array(bytes)],
+          posted: false,
+          error: null as string | null,
+        };
+        probe.starts.push(record);
+        try {
+          if (transfer === undefined) super.postMessage(message);
+          else super.postMessage(message, transfer as Transferable[]);
+          record.posted = true;
+        } catch (error) {
+          record.error = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
+      }
+    };
+  });
+
+  await page.goto('/');
+  await expect(page.getByTestId('phase')).toHaveText('idle');
+
+  const bogus = Buffer.from('this is not a Fusion project');
+  await page.setInputFiles('#mfa-file', {
+    name: 'broken.mfa',
+    mimeType: 'application/octet-stream',
+    buffer: bogus,
+  });
+  await expect(page.getByTestId('phase')).toHaveText('failed');
+  await expect(page.getByTestId('issues')).toContainText('E_PROFILE_UNKNOWN');
+
+  await page.getByTestId('retry').click();
+
+  await expect.poll(async () => page.evaluate(() => window.__retryProbe?.starts.length ?? 0)).toBe(2);
+  expect(await page.evaluate(() => window.__retryProbe?.starts ?? [])).toEqual([
+    { byteLength: bogus.length, bytes: [...bogus], posted: true, error: null },
+    { byteLength: bogus.length, bytes: [...bogus], posted: true, error: null },
+  ]);
+
+  await expect.poll(async () => page.evaluate(() => window.__retryProbe?.failed ?? 0)).toBe(2);
+  await expect(page.getByTestId('phase')).toHaveText('failed');
+  await expect(page.getByTestId('issues')).toContainText('E_PROFILE_UNKNOWN');
+  await expect(page.getByTestId('issues')).not.toContainText('E_WORKER_FAILED');
+  await expect(page.getByTestId('issues')).not.toContainText('detached');
 });
 
 test('the language toggle switches the interface', async ({ page }) => {

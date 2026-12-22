@@ -93,7 +93,10 @@ export class ConversionClient {
           };
 
     try {
-      this.#worker.postMessage(start, input.bytes === undefined ? [] : [input.bytes]);
+      // Do not transfer the buffer: the interface keeps StartInput for retry,
+      // and the main-thread runner may also need it. Structured clone copies
+      // the bytes and leaves the caller's ArrayBuffer attached.
+      this.#worker.postMessage(start);
     } catch (error) {
       this.#failCurrent([
         issue('E_WORKER_FAILED', { code: error instanceof Error ? error.message : 'postMessage' }),
