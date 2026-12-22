@@ -48,7 +48,16 @@ export interface ImageAssetIR {
  * Real MFA images arrive as `rgba8` byte ranges once the reader lands (P2/P3);
  * that variant is deliberately absent instead of half-implemented.
  */
-export type ImageSource = GeneratedCheckerSource;
+export type ImageSource = GeneratedCheckerSource | DecodedImageSource;
+
+/**
+ * Pixels supplied out of band by a reader (the MFU2 path decodes them from the
+ * project). The IR never carries image bytes inline.
+ */
+export interface DecodedImageSource {
+  readonly kind: 'decoded';
+  readonly ref: string;
+}
 
 export interface GeneratedCheckerSource {
   readonly kind: 'generated';
@@ -76,6 +85,8 @@ export interface FrameIR {
   /** 1-based order shown in Fusion. */
   readonly index: number;
   readonly name: string;
+  /** Frame size; Fusion frames can differ from the application window. */
+  readonly size?: { readonly width: number; readonly height: number };
   readonly background: readonly [number, number, number];
   readonly layers: readonly LayerIR[];
   readonly sourceRange?: ByteRange;

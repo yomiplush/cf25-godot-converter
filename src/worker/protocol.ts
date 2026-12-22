@@ -17,7 +17,7 @@ export interface StartMessage {
   readonly jobId: string;
   readonly input:
     | { readonly kind: 'demo-json'; readonly name: string; readonly text: string }
-    | { readonly kind: 'mfa'; readonly name: string; readonly size: number; readonly prefix: ArrayBuffer };
+    | { readonly kind: 'mfa'; readonly name: string; readonly size: number; readonly bytes: ArrayBuffer };
   readonly demo: boolean;
 }
 
@@ -40,6 +40,7 @@ export interface InventoryMessage {
   readonly schemaVersion: typeof MESSAGE_SCHEMA_VERSION;
   readonly jobId: string;
   readonly demo: boolean;
+  readonly partial: boolean;
   readonly title: string;
   readonly counts: {
     readonly frames: number;
@@ -47,6 +48,7 @@ export interface InventoryMessage {
     readonly instances: number;
     readonly assets: number;
   };
+  readonly profile?: MfaProfile;
 }
 
 export interface ProgressMessage {
@@ -91,21 +93,29 @@ export interface FailedMessage {
   readonly schemaVersion: typeof MESSAGE_SCHEMA_VERSION;
   readonly jobId: string;
   readonly issues: readonly Issue[];
-  /** Facts read from an MFA header, shown even when conversion is refused. */
-  readonly profile?: {
-    readonly mfaBuild: number;
-    readonly product: number;
-    readonly buildVersion: number;
-    readonly languageId: number | null;
-    readonly name: string;
-    readonly bankMarker: string;
-  };
+  /** What was read from the container, shown even when conversion is refused. */
+  readonly profile?: MfaProfile;
 }
 
 export interface WorkerReadyMessage {
   readonly type: 'worker-ready';
   readonly schemaVersion: typeof MESSAGE_SCHEMA_VERSION;
   readonly jobId: '';
+}
+
+export interface MfaProfile {
+  readonly version: number;
+  readonly subVersion: number;
+  readonly editorVersion: number;
+  readonly editorBuild: number;
+  readonly language: number;
+  readonly name: string;
+  readonly frames: number;
+  readonly layers: number;
+  readonly images: number;
+  readonly objectsRead: boolean;
+  readonly stage: string;
+  readonly unparsedBytes: number;
 }
 
 export type WorkerToUi =

@@ -8,6 +8,8 @@
 
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { parseIrDocument } from '../ir/validate.ts';
+import { readMfu2 } from '../profiles/mfu2.ts';
+import { mfu2ToConversion } from '../profiles/mfu2-ir.ts';
 import type { ProjectIR } from '../ir/types.ts';
 import { buildGodotProject, type GeneratedFile, type SceneExpectation } from '../godot/build.ts';
 import { generateImage, encodePng, type RgbaImage } from '../convert/png.ts';
@@ -31,6 +33,19 @@ export interface ConversionOptions {
   readonly onProgress?: (event: ProgressEvent) => void;
 }
 
+/** What the input contained, before any conversion happened. */
+export interface Inventory {
+  readonly kind: 'demo' | 'mfu2';
+  readonly title: string;
+  readonly frames: number;
+  readonly layers: number;
+  readonly images: number;
+  readonly objectsRead: boolean;
+  readonly editorBuild?: number;
+  readonly editorVersion?: number;
+  readonly stage?: string;
+}
+
 export interface ConversionResult {
   readonly files: readonly GeneratedFile[];
   readonly zip: Uint8Array;
@@ -44,6 +59,7 @@ export interface ConversionResult {
   };
   readonly preview: { readonly png: Uint8Array; readonly width: number; readonly height: number };
   readonly demo: boolean;
+  readonly partial: boolean;
   readonly verification: VerificationState;
   /** What the Godot verification tool compares against, derived from the IR. */
   readonly expectations: readonly SceneExpectation[];
@@ -83,15 +99,86 @@ async function runPipeline(text: string, options: ConversionOptions): Promise<Co
   if (!validation.ok || validation.ir === null) {
     return { ok: false, issues: validation.issues };
   }
-  const ir: ProjectIR = validation.ir;
   report(options, 'validate', 1, 1);
+  const ir = validation.ir;
+  return executeIr(ir, options, [], {
+    kind: 'demo',
+    title: ir.title,
+    frames: ir.frames.length,
+    layers: ir.frames.reduce((sum, frame) => sum + frame.layers.length, 0),
+    images: ir.assets.length,
+    objectsRead: true,
+  });
+}
+
+/**
+ * Reads a real Fusion project and converts the documented part of it.
+ *
+ * The reader stops at `CChunk`, so the resulting project contains frames,
+ * sizes, backgrounds and layers but no objects. It is returned as a partial
+ * conversion, never as a complete one.
+ */
+export async function convertMfu2Document(
+  bytes: Uint8Array,
+  options: ConversionOptions,
+): Promise<ConversionOutcome> {
+  try {
+    report(options, 'validate', 0, 1);
+    const read = readMfu2(bytes);
+    report(options, 'validate', 1, 1);
+    const project = read.project;
+    if (project === null) return { ok: false, issues: read.issues };
+    const conversion = mfu2ToConversion(bytes, project);
+    if (conversion === null) {
+      return {
+        ok: false,
+        issues: [
+          ...read.issues,
+          issue('E_PROFILE_UNKNOWN', { reason: 'no frames in the documented range' }),
+        ],
+      };
+    }
+    const inventory: Inventory = {
+      kind: 'mfu2',
+      title: project.header.name,
+      frames: project.frames.length,
+      layers: project.frames.reduce((sum, frame) => sum + frame.layers.length, 0),
+      images: project.banks.images.length,
+      objectsRead: false,
+      editorBuild: project.header.editorBuild,
+      editorVersion: project.header.editorVersion,
+      stage: project.stage,
+    };
+    return await executeIr(
+      conversion.ir,
+      options,
+      [...read.issues, ...conversion.issues],
+      inventory,
+      conversion.images,
+    );
+  } catch (error) {
+    if (error instanceof DiagnosticError) {
+      return { ok: false, issues: [issue(error.code, { ...error.params })] };
+    }
+    throw error;
+  }
+}
+
+async function executeIr(
+  ir: ProjectIR,
+  options: ConversionOptions,
+  initialIssues: readonly Issue[],
+  inventory: Inventory,
+  prebuiltImages?: ReadonlyMap<string, RgbaImage>,
+): Promise<ConversionOutcome> {
   checkAbort(options.signal);
 
   report(options, 'assets', 0, ir.assets.length);
   const images = new Map<string, RgbaImage>();
   for (const [index, asset] of ir.assets.entries()) {
     checkAbort(options.signal);
-    images.set(asset.id, generateImage(asset));
+    const prebuilt = prebuiltImages?.get(asset.id);
+    images.set(asset.id, prebuilt ?? generateImage(asset));
     report(options, 'assets', index + 1, ir.assets.length);
   }
 
@@ -109,7 +196,7 @@ async function runPipeline(text: string, options: ConversionOptions): Promise<Co
     detail: '構造と参照のみ検査済み。プレビューは静止画で、実行ロジックの一致は判定していません。',
   };
 
-  const issues: Issue[] = [...build.issues, issue('I_UNCHECKED_IN_GODOT')];
+  const issues: Issue[] = [...initialIssues, ...build.issues, issue('I_UNCHECKED_IN_GODOT')];
   if (previewFrame.clippedInstances > 0) {
     issues.push(
       issue(
@@ -162,6 +249,7 @@ async function runPipeline(text: string, options: ConversionOptions): Promise<Co
     counts: build.counts,
     preview: { png: previewPng, width: previewFrame.image.width, height: previewFrame.image.height },
     demo: options.demo,
+    partial: inventory.kind === 'mfu2' && !inventory.objectsRead,
     verification,
     expectations: build.expectations,
   };

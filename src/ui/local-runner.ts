@@ -7,8 +7,8 @@
  */
 
 import { DiagnosticError, issue } from '../core/diagnostics.ts';
-import { convertIrDocument } from '../convert/pipeline.ts';
-import { probeMfaHeader } from '../profiles/detect.ts';
+import { convertIrDocument, convertMfu2Document } from '../convert/pipeline.ts';
+import { readMfu2 } from '../profiles/mfu2.ts';
 import { outputFileName } from '../worker/protocol.ts';
 import type {
   ConversionHandlers,
@@ -62,20 +62,37 @@ export class LocalRunner implements ConversionRunner {
     signal: AbortSignal,
   ): Promise<void> {
     if (input.kind === 'mfa') {
-      const probe = probeMfaHeader(new Uint8Array(input.prefix ?? new ArrayBuffer(0)));
-      const facts = probe.facts;
-      handlers.onFailed?.(
-        probe.issues,
-        facts === null
-          ? undefined
-          : {
-              mfaBuild: facts.mfaBuild,
-              product: facts.product,
-              buildVersion: facts.buildVersion,
-              languageId: facts.languageId,
-              name: facts.name,
-              bankMarker: facts.bankMarker,
-            },
+      const bytes = new Uint8Array(input.bytes ?? new ArrayBuffer(0));
+      const read = readMfu2(bytes);
+      if (read.project === null) {
+        handlers.onFailed?.(read.issues);
+        return;
+      }
+      const outcome = await convertMfu2Document(bytes, {
+        demo: false,
+        signal,
+        onProgress: (event) => handlers.onProgress?.(event.stage, event.done, event.total),
+      });
+      if (signal.aborted || this.#disposed) return;
+      if (!outcome.ok) {
+        handlers.onFailed?.(outcome.issues);
+        return;
+      }
+      handlers.onInventory?.({
+        counts: outcome.counts,
+        demo: true,
+        partial: outcome.partial,
+        title: input.name,
+      });
+      for (const entry of outcome.issues) handlers.onIssue?.(entry);
+      const previewUrl = URL.createObjectURL(
+        new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),
+      );
+      handlers.onPreview?.(previewUrl, outcome.preview.width, outcome.preview.height);
+      handlers.onDone?.(
+        new Blob([asArrayBuffer(outcome.zip)], { type: 'application/zip' }),
+        outputFileName(false),
+        outcome.counts,
       );
       return;
     }
@@ -93,7 +110,12 @@ export class LocalRunner implements ConversionRunner {
       return;
     }
 
-    handlers.onInventory?.(outcome.counts);
+    handlers.onInventory?.({
+      counts: outcome.counts,
+      demo: true,
+      partial: outcome.partial,
+      title: input.name,
+    });
     for (const entry of outcome.issues) handlers.onIssue?.(entry);
     const previewUrl = URL.createObjectURL(
       new Blob([asArrayBuffer(outcome.preview.png)], { type: 'image/png' }),

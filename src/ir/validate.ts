@@ -397,10 +397,14 @@ export function validateIr(document: unknown): IrValidation {
         visible: Boolean(layer['visible']),
         scroll: layer['scroll'] as Vec2,
       }));
+      const size = record['size'];
       return {
         id: String(record['id']),
         index: Number(record['index']),
         name: String(record['name']),
+        ...(size === undefined
+          ? {}
+          : { size: size as { width: number; height: number } }),
         background: record['background'] as readonly [number, number, number],
         layers,
       };

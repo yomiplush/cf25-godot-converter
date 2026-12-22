@@ -7,7 +7,7 @@
  */
 
 import type { Issue } from '../core/diagnostics.ts';
-import type { Stage } from '../worker/protocol.ts';
+import type { MfaProfile, Stage } from '../worker/protocol.ts';
 
 export interface Counts {
   readonly frames: number;
@@ -16,25 +16,26 @@ export interface Counts {
   readonly assets: number;
 }
 
-export interface ProfileFacts {
-  readonly mfaBuild: number;
-  readonly product: number;
-  readonly buildVersion: number;
-  readonly languageId: number | null;
-  readonly name: string;
-  readonly bankMarker: string;
-}
+export type ProfileFacts = MfaProfile;
 
 export interface StartInput {
   readonly kind: 'demo-json' | 'mfa';
   readonly name: string;
   readonly text?: string;
-  readonly prefix?: ArrayBuffer;
+  readonly bytes?: ArrayBuffer;
   readonly size?: number;
 }
 
+export interface InventoryInfo {
+  readonly counts: Counts;
+  readonly demo: boolean;
+  readonly partial: boolean;
+  readonly title: string;
+  readonly profile?: MfaProfile;
+}
+
 export interface ConversionHandlers {
-  readonly onInventory?: (counts: Counts) => void;
+  readonly onInventory?: (info: InventoryInfo) => void;
   readonly onProgress?: (stage: Stage, done: number, total: number) => void;
   readonly onIssue?: (entry: Issue) => void;
   readonly onPreview?: (url: string, width: number, height: number) => void;

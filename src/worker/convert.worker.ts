@@ -9,12 +9,13 @@
  */
 
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
-import { convertIrDocument, type Stage } from '../convert/pipeline.ts';
-import { probeMfaHeader } from '../profiles/detect.ts';
+import { convertIrDocument, convertMfu2Document, type Stage } from '../convert/pipeline.ts';
+import { readMfu2 } from '../profiles/mfu2.ts';
 import { MESSAGE_SCHEMA_VERSION } from '../version.ts';
 import {
   outputFileName,
   type FailedMessage,
+  type MfaProfile,
   type UiToWorker,
   type WorkerToUi,
 } from './protocol.ts';
@@ -48,27 +49,71 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
   const { jobId } = message;
 
   if (message.input.kind === 'mfa') {
-    // P0 scope: identify the file and report what was read. No MFA body parsing
-    // exists yet, so this must not look like a conversion attempt.
-    const prefix = new Uint8Array(message.input.prefix);
+    const bytes = new Uint8Array(message.input.bytes);
+    const read = readMfu2(bytes);
+    const project = read.project;
+    if (project === null) {
+      fail(jobId, read.issues);
+      return;
+    }
+    const profile: MfaProfile = {
+      version: project.header.version,
+      subVersion: project.header.subVersion,
+      editorVersion: project.header.editorVersion,
+      editorBuild: project.header.editorBuild,
+      language: project.header.language,
+      name: project.header.name,
+      frames: project.frames.length,
+      layers: project.frames.reduce((sum, frame) => sum + frame.layers.length, 0),
+      images: project.banks.images.length,
+      objectsRead: false,
+      stage: project.stage,
+      unparsedBytes: project.unparsed?.length ?? 0,
+    };
     post({
-      type: 'progress',
+      type: 'inventory',
       schemaVersion: MESSAGE_SCHEMA_VERSION,
       jobId,
-      stage: 'probe',
-      done: 0,
-      total: 1,
+      demo: false,
+      partial: true,
+      title: project.header.name,
+      counts: {
+        frames: project.frames.length,
+        definitions: 0,
+        instances: 0,
+        assets: project.banks.images.length,
+      },
+      profile,
     });
-    const probe = probeMfaHeader(prefix);
-    const facts = probe.facts;
-    fail(jobId, probe.issues, facts === null ? undefined : {
-      mfaBuild: facts.mfaBuild,
-      product: facts.product,
-      buildVersion: facts.buildVersion,
-      languageId: facts.languageId,
-      name: facts.name,
-      bankMarker: facts.bankMarker,
+    if (project.frames.length === 0) {
+      fail(jobId, read.issues);
+      return;
+    }
+
+    for (const entry of read.issues) {
+      post({ type: 'issue', schemaVersion: MESSAGE_SCHEMA_VERSION, jobId, issue: entry });
+    }
+    const outcome = await convertMfu2Document(bytes, {
+      demo: false,
+      signal: controller.signal,
+      onProgress: (event) => {
+        if (currentJobId !== jobId) return;
+        post({
+          type: 'progress',
+          schemaVersion: MESSAGE_SCHEMA_VERSION,
+          jobId,
+          stage: event.stage as Stage,
+          done: event.done,
+          total: event.total,
+        });
+      },
     });
+    if (currentJobId !== jobId) return;
+    if (!outcome.ok) {
+      fail(jobId, outcome.issues);
+      return;
+    }
+    postConverted(jobId, outcome, false);
     return;
   }
 
@@ -103,11 +148,18 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       schemaVersion: MESSAGE_SCHEMA_VERSION,
       jobId,
       demo: outcome.demo,
+      partial: outcome.partial,
       title: message.input.name,
       counts: outcome.counts,
     });
   }
 
+  postConverted(jobId, outcome, false);
+}
+
+type ConvertedOutcome = Extract<Awaited<ReturnType<typeof convertIrDocument>>, { ok: true }>;
+
+function postConverted(jobId: string, outcome: ConvertedOutcome, demo: boolean): void {
   for (const entry of outcome.issues) {
     post({ type: 'issue', schemaVersion: MESSAGE_SCHEMA_VERSION, jobId, issue: entry });
   }
@@ -132,9 +184,9 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       schemaVersion: MESSAGE_SCHEMA_VERSION,
       jobId,
       zip: zipCopy.buffer as ArrayBuffer,
-      fileName: outputFileName(outcome.demo),
+      fileName: outputFileName(demo),
       counts: outcome.counts,
-      demo: outcome.demo,
+      demo,
       verifiedInGodot: outcome.verification.godot !== 'not-run',
     },
     [zipCopy.buffer as ArrayBuffer],

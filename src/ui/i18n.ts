@@ -27,10 +27,10 @@ export const EXTRA_TEXT = {
     en: 'The demo uses synthetic intermediate data and is not a real MFA conversion.',
   },
   mfaNote: {
-    ja: '実 MFA の本文解析はまだ実装していません。形式判定だけを行い、読めた値を表示します。',
-    en: 'Parsing a real MFA body is not implemented yet. Only the format probe runs and the read values are shown.',
+    ja: '実 MFA（MFU2）から場面・レイヤー・オブジェクト・配置・画像を変換します。イベントと一部のオブジェクト種別は未対応です。',
+    en: 'Reads a real MFU2 project and converts frames, layers, objects, placements and artwork. Events and some object types are not supported yet.',
   },
-  profile: { ja: '読めたヘッダー', en: 'Header fields read' },
+  profile: { ja: '読み取り結果', en: 'What was read' },
   saveHint: {
     ja: '保存した ZIP を展開し、Godot のインポートから game/project.godot を選びます。',
     en: 'Unpack the saved ZIP, then import game/project.godot from Godot.',
@@ -38,8 +38,8 @@ export const EXTRA_TEXT = {
   canceling: { ja: '中止しています…', en: 'Canceling…' },
   canceled: { ja: '変換を中止しました。', en: 'Conversion canceled.' },
   counts: {
-    ja: '{frames} 場面 / {definitions} 定義 / {instances} 配置 / {assets} 素材',
-    en: '{frames} frames / {definitions} definitions / {instances} instances / {assets} assets',
+    ja: '{frames} 場面 / {definitions} オブジェクト / {instances} 配置 / {assets} 画像',
+    en: '{frames} frames / {definitions} objects / {instances} placements / {assets} images',
   },
   failedTitle: { ja: '変換できませんでした', en: 'Conversion failed' },
   noPreview: { ja: 'プレビューはありません。', en: 'No preview.' },
@@ -53,6 +53,7 @@ export const EXTRA_TEXT = {
     en: 'Not verified in Godot',
   },
   demoBadge: { ja: '開発デモ', en: 'Developer demo' },
+  partialBadge: { ja: '部分変換', en: 'Partial conversion' },
   mainThread: {
     ja: 'Worker を使えないため、メインスレッドで変換します（結果は同じです）',
     en: 'The worker is unavailable, so conversion runs on the main thread (same output)',

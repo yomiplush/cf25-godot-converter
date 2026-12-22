@@ -1,0 +1,1241 @@
+/**
+ * Reader for the documented part of the Clickteam Fusion 2.5 `.mfa` container.
+ *
+ * Source of truth: <https://mfa.ilikefemboys.com/> (Yunivers, "Clickteam Fusion
+ * 2.5 Project File"), downloaded as markdown and summarised in
+ * docs/formats/mfu2.md. That document is explicitly unfinished and the author
+ * says it covers about 20 % of the format, so this reader follows one rule:
+ *
+ *   parse only what is documented, verify what was parsed, and stop at the first
+ *   structure the document does not describe.
+ *
+ * The stop point is a real structure: `CChunk` (object chunks, frame chunks and
+ * project chunks) has no published layout, and it sits before every object
+ * loader, so object definitions, instances and events are not reachable yet. The
+ * reader records the exact offset and the remaining byte count instead of
+ * guessing, so the next person knows where to continue.
+ */
+
+import { Cursor, decodeUtf16Le } from '../core/bytes.ts';
+import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
+import { limitValue } from '../core/limits.ts';
+
+export const MFU2_MAGIC = 'MFU2';
+
+export type Mfu2Stage =
+  | 'header'
+  | 'preview'
+  | 'banks'
+  | 'project'
+  | 'installer'
+  | 'globals'
+  | 'extensions'
+  | 'qualifiers'
+  | 'frames'
+  | 'complete';
+
+const STAGE_ORDER: readonly Mfu2Stage[] = [
+  'header',
+  'preview',
+  'banks',
+  'project',
+  'installer',
+  'globals',
+  'extensions',
+  'qualifiers',
+  'frames',
+  'complete',
+];
+
+export interface Mfu2Header {
+  readonly version: number;
+  readonly subVersion: number;
+  readonly editorVersion: number;
+  readonly editorBuild: number;
+  readonly language: number;
+  readonly name: string;
+  readonly description: string;
+  readonly savedPath: string;
+}
+
+export interface ValueRecord {
+  readonly name: string;
+  readonly kind: 'int' | 'float' | 'string';
+  readonly value: number | string;
+}
+
+export interface ImageRecord {
+  readonly handle: number;
+  readonly width: number;
+  readonly height: number;
+  readonly format: number;
+  readonly flags: number;
+  readonly hotspot: readonly [number, number];
+  readonly actionPoint: readonly [number, number];
+  readonly transparentColor: readonly [number, number, number, number];
+  readonly dataOffset: number;
+  readonly dataLength: number;
+  readonly decodable: boolean;
+  readonly blockedReason?: string;
+}
+
+export interface LayerRecord {
+  readonly name: string;
+  readonly flags: number;
+  readonly visible: boolean;
+  readonly hiddenAtStart: boolean;
+  readonly scroll: readonly [number, number];
+}
+
+export interface ObjectRecord {
+  readonly handle: number;
+  readonly type: number;
+  readonly typeName: string;
+  readonly name: string;
+  readonly iconHandle: number;
+  readonly flags: number;
+  readonly objectFlags: number;
+  readonly newObjectFlags: number;
+  readonly hotspot: readonly [number, number];
+  readonly actionPoint: readonly [number, number];
+  /** Image handles from the first animation direction. */
+  readonly imageHandles: readonly number[];
+  readonly animationNames: readonly string[];
+  readonly directionCount: number;
+}
+
+export interface InstanceRecord {
+  readonly handle: number;
+  readonly objectHandle: number;
+  readonly x: number;
+  readonly y: number;
+  readonly layer: number;
+  readonly flags: number;
+}
+
+export interface FrameRecord {
+  readonly handle: number;
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  readonly background: readonly [number, number, number, number];
+  readonly flags: number;
+  readonly maxObjects: number;
+  readonly editorPosition: readonly [number, number];
+  readonly iconHandle: number;
+  readonly editorLayer: number;
+  readonly layers: readonly LayerRecord[];
+  readonly hasFadeIn: boolean;
+  readonly hasFadeOut: boolean;
+  readonly objects: readonly ObjectRecord[];
+  readonly instances: readonly InstanceRecord[];
+  /** Offset where the event programs start; they are not parsed yet. */
+  readonly eventsOffset: number;
+  readonly eventsRead: boolean;
+  readonly offset: number;
+  /** Bytes consumed by the documented prefix of this frame. */
+  readonly parsedBytes: number;
+}
+
+export interface Mfu2Project {
+  readonly header: Mfu2Header;
+  readonly preview: { readonly width: number; readonly height: number } | null;
+  readonly banks: {
+    readonly fonts: number;
+    readonly sounds: number;
+    readonly music: number;
+    readonly icons: number;
+    readonly images: readonly ImageRecord[];
+  };
+  readonly app: {
+    readonly width: number;
+    readonly height: number;
+    readonly borderColor: readonly [number, number, number, number];
+    readonly displayFlags: number;
+    readonly graphicFlags: number;
+    readonly initialScore: number;
+    readonly initialLives: number;
+    readonly frameRate: number;
+    readonly buildType: number;
+    readonly targetPath: string;
+    readonly author: string;
+    readonly copyright: string;
+    readonly company: string;
+    readonly projectVersion: string;
+  };
+  readonly globals: { readonly values: readonly ValueRecord[]; readonly strings: readonly ValueRecord[] };
+  readonly extensions: readonly { readonly name: string; readonly fileName: string; readonly subType: string }[];
+  readonly qualifiers: readonly string[];
+  readonly frames: readonly FrameRecord[];
+  /** Offset of the CFrames section, for diagnostics and continuation. */
+  readonly framesSectionOffset: number;
+  /** Last stage that finished without a bounds or validation error. */
+  readonly stage: Mfu2Stage;
+  readonly issues: readonly Issue[];
+  /** First byte this reader did not interpret, and why. */
+  readonly unparsed: { readonly offset: number; readonly length: number; readonly reason: string } | null;
+}
+
+export interface Mfu2ReadResult {
+  readonly project: Mfu2Project | null;
+  readonly issues: readonly Issue[];
+}
+
+/**
+ * A WinAPI LOGPALETTE: version word, entry count word, then PALETTEENTRY[].
+ * Used by the image banks.
+ */
+function readPalette(cursor: Cursor): void {
+  cursor.u16(); // palVersion
+  const entries = cursor.u16();
+  if (entries > 4096) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'palette entries', value: entries });
+  }
+  cursor.take(entries * 4);
+}
+
+/**
+ * The frame palette is a LOGPALETTE without the version word: a 32-bit count
+ * then the entries (the reference calls this out explicitly, and real files
+ * confirm it).
+ */
+function readFramePalette(cursor: Cursor): void {
+  const entries = cursor.u32();
+  if (entries > 4096) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'palette entries', value: entries });
+  }
+  cursor.take(entries * 4);
+}
+
+function readImage(cursor: Cursor): ImageRecord {
+  const handle = cursor.u32();
+  cursor.u32(); // allegedly a checksum
+  cursor.u32(); // reference count
+  const dataSize = cursor.u32();
+  const width = cursor.i16();
+  const height = cursor.i16();
+  const format = cursor.u8();
+  const flags = cursor.u8();
+  cursor.take(2); // padding
+  const hotspot: [number, number] = [cursor.i16(), cursor.i16()];
+  const actionPoint: [number, number] = [cursor.i16(), cursor.i16()];
+  const transparentColor: [number, number, number, number] = [
+    cursor.u8(),
+    cursor.u8(),
+    cursor.u8(),
+    cursor.u8(),
+  ];
+  if (dataSize > cursor.remaining) {
+    throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+      offset: cursor.position,
+      length: dataSize,
+      size: cursor.base + cursor.length,
+    });
+  }
+  const dataOffset = cursor.position;
+  cursor.skip(dataSize);
+
+  const compressed = (flags & 0x0f) !== 0;
+  const decodable = !compressed && format !== 3;
+  return {
+    handle,
+    width,
+    height,
+    format,
+    flags,
+    hotspot,
+    actionPoint,
+    transparentColor,
+    dataOffset,
+    dataLength: dataSize,
+    decodable,
+    ...(decodable ? {} : { blockedReason: compressed ? 'rle-or-lzx' : 'palette' }),
+  };
+}
+
+function readImageBank(cursor: Cursor): ImageRecord[] {
+  const header = cursor.ascii(4);
+  if (header !== 'AGMI') {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `image bank header ${header}` });
+  }
+  cursor.i32(); // unknown
+  readPalette(cursor);
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  const images: ImageRecord[] = [];
+  for (let index = 0; index < count; index += 1) images.push(readImage(cursor));
+  return images;
+}
+
+function readSoundLike(cursor: Cursor, expected: string): number {
+  const header = cursor.ascii(4);
+  if (header !== expected) {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `bank header ${header}` });
+  }
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  for (let index = 0; index < count; index += 1) {
+    cursor.u32(); // handle
+    cursor.u32(); // checksum
+    cursor.u32(); // references
+    const dataSize = cursor.u32();
+    const flags = cursor.u32();
+    cursor.u32(); // frequency
+    const nameLength = cursor.i32();
+    if (nameLength < 0 || nameLength * 2 > dataSize && (flags & 0x20) === 0) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'sound name length' });
+    }
+    cursor.skip(nameLength * 2);
+    const payload = (flags & 0x20) !== 0 ? dataSize : dataSize - nameLength * 2;
+    if (payload < 0 || payload > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: payload,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(payload);
+  }
+  return count;
+}
+
+function readValue(cursor: Cursor): ValueRecord {
+  const name = cursor.cstring().text;
+  const type = cursor.u32();
+  if (type === 0) return { name, kind: 'int', value: cursor.i32() };
+  if (type === 1) return { name, kind: 'float', value: cursor.f32() };
+  if (type === 2) return { name, kind: 'string', value: cursor.cstring().text };
+  throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `value type ${type}` });
+}
+
+function readValueList(cursor: Cursor): ValueRecord[] {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  const values: ValueRecord[] = [];
+  for (let index = 0; index < count; index += 1) values.push(readValue(cursor));
+  return values;
+}
+
+function readTransition(cursor: Cursor): void {
+  cursor.cstring(); // DLL name
+  cursor.cstring(); // module name
+  cursor.u32(); // DLL handle
+  cursor.ascii(4); // module id
+  cursor.i32(); // duration
+  cursor.u32(); // flags
+  cursor.u32(); // colour
+  const dataSize = cursor.u32();
+  if (dataSize > cursor.remaining) {
+    throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+      offset: cursor.position,
+      length: dataSize,
+      size: cursor.base + cursor.length,
+    });
+  }
+  cursor.skip(dataSize);
+}
+
+function readLayerList(cursor: Cursor): LayerRecord[] {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  const layers: LayerRecord[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const name = cursor.cstring().text;
+    const flags = cursor.u32();
+    const scrollX = cursor.f32();
+    const scrollY = cursor.f32();
+    if (!Number.isFinite(scrollX) || !Number.isFinite(scrollY) || Math.abs(scrollX) > 100 || Math.abs(scrollY) > 100) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'layer scroll coefficient' });
+    }
+    layers.push({
+      name,
+      flags,
+      visible: (flags & 0x01) !== 0,
+      hiddenAtStart: (flags & 0x08) !== 0,
+      scroll: [scrollX, scrollY],
+    });
+  }
+  return layers;
+}
+
+function readChunks(cursor: Cursor): void {
+  for (let guard = 0; guard < 256; guard += 1) {
+    const id = cursor.u8();
+    if (id === 0) return;
+    const size = cursor.u32();
+    if (size > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: size,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(size);
+  }
+  throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'chunk count' });
+}
+
+function readValueListBody(cursor: Cursor): void {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  for (let index = 0; index < count; index += 1) {
+    cursor.cstring(); // name
+    const type = cursor.u32();
+    if (type === 0) cursor.i32();
+    else if (type === 1) cursor.f32();
+    else if (type === 2) cursor.cstring();
+    else throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `value type ${type}` });
+  }
+}
+
+function readMovements(cursor: Cursor): void {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  for (let index = 0; index < count; index += 1) {
+    cursor.cstring(); // name
+    cursor.cstring(); // extension
+    cursor.u32(); // identifier
+    const dataSize = cursor.u32();
+    if (dataSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: dataSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(dataSize);
+  }
+}
+
+function readBehaviours(cursor: Cursor): void {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  for (let index = 0; index < count; index += 1) {
+    cursor.cstring(); // name
+    const dataSize = cursor.u32();
+    if (dataSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: dataSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(dataSize);
+  }
+}
+
+/** COICommon, shared by every object loader except backdrops. */
+function readObjectCommon(cursor: Cursor): { objectFlags: number; newObjectFlags: number } {
+  const objectFlags = cursor.u32();
+  const newObjectFlags = cursor.u32();
+  cursor.u32(); // background colour
+  cursor.skip(18); // nine 16-bit qualifier slots, the last always empty
+  readValueListBody(cursor); // alterable values
+  readValueListBody(cursor); // alterable strings
+  readMovements(cursor);
+  readBehaviours(cursor);
+  // Two boolean fade flags; a set flag means a CTransition follows.
+  const hasFadeIn = cursor.u8() !== 0;
+  if (hasFadeIn) readTransition(cursor);
+  const hasFadeOut = cursor.u8() !== 0;
+  if (hasFadeOut) readTransition(cursor);
+  return { objectFlags, newObjectFlags };
+}
+
+interface AnimationsResult {
+  readonly imageHandles: readonly number[];
+  readonly animationNames: readonly string[];
+  readonly directionCount: number;
+}
+
+/** CAnimations for an active object: animations -> directions -> image handles. */
+function readAnimations(cursor: Cursor): AnimationsResult {
+  const animationCount = cursor.u32();
+  if (animationCount > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: animationCount });
+  }
+  const imageHandles: number[] = [];
+  const animationNames: string[] = [];
+  let directionCount = 0;
+  for (let animationIndex = 0; animationIndex < animationCount; animationIndex += 1) {
+    const animationName = cursor.cstring().text;
+    animationNames.push(animationName);
+    const directions = cursor.u32();
+    if (directions > 64) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'animation directions' });
+    }
+    directionCount += directions;
+    for (let directionIndex = 0; directionIndex < directions; directionIndex += 1) {
+      cursor.u32(); // direction index
+      cursor.u32(); // minimum speed
+      cursor.u32(); // maximum speed
+      cursor.u32(); // repeat
+      cursor.u32(); // repeat from
+      const frames = cursor.u32();
+      if (frames > 4096) {
+        throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'animation frames' });
+      }
+      for (let frameIndex = 0; frameIndex < frames; frameIndex += 1) {
+        const handle = cursor.u32();
+        if (animationIndex === 0 && directionIndex === 0) imageHandles.push(handle);
+      }
+    }
+  }
+  return { imageHandles, animationNames, directionCount };
+}
+
+const OBJECT_TYPE_NAMES: Record<number, string> = {
+  0: 'quick-backdrop',
+  1: 'backdrop',
+  2: 'active',
+  3: 'string',
+  4: 'question-answer',
+  5: 'score',
+  6: 'lives',
+  7: 'counter',
+  8: 'formatted-text',
+  9: 'sub-application',
+};
+
+function readObject(cursor: Cursor): ObjectRecord {
+  const type = cursor.i32();
+  const handle = cursor.u32();
+  const name = cursor.cstring().text;
+  cursor.i32(); // transparent
+  cursor.i32(); // ink effect
+  cursor.u32(); // ink effect parameter
+  cursor.i32(); // anti-aliasing
+  const flags = cursor.u32();
+  const iconType = cursor.i32();
+  if (iconType !== 1) {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'object icon type' });
+  }
+  const iconHandle = cursor.u32();
+  readChunks(cursor);
+
+  let objectFlags = 0;
+  let newObjectFlags = 0;
+  let hotspot: [number, number] = [0, 0];
+  let actionPoint: [number, number] = [0, 0];
+  let imageHandles: number[] = [];
+  let animationNames: string[] = [];
+  let directionCount = 0;
+
+  if (type === 2) {
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    const hasAnimations = cursor.u8();
+    if (hasAnimations !== 0) {
+      const animations = readAnimations(cursor);
+      imageHandles = [...animations.imageHandles];
+      animationNames = [...animations.animationNames];
+      directionCount = animations.directionCount;
+    }
+  } else if (type === 1) {
+    cursor.u32(); // obstacle type
+    cursor.u32(); // collision type
+    const pictureHandle = cursor.u32();
+    if (pictureHandle !== 0xffffffff) imageHandles = [pictureHandle];
+  } else if (type === 0) {
+    cursor.u32(); // obstacle type
+    cursor.u32(); // collision type
+    cursor.i32(); // width
+    cursor.i32(); // height
+    cursor.i32(); // shape
+    cursor.i32(); // border size
+    cursor.u32(); // border colour
+    cursor.i32(); // fill type
+    cursor.u32(); // colour 1
+    cursor.u32(); // colour 2
+    cursor.i32(); // flags
+    const quickImage = cursor.i32();
+    if (quickImage >= 0) imageHandles = [quickImage];
+  } else if (type === 3) {
+    // String object: common, box, font, colour, flags, then paragraphs.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    cursor.u32(); // width
+    cursor.u32(); // height
+    cursor.u32(); // font handle
+    cursor.u32(); // colour
+    cursor.u32(); // flags
+    cursor.u32(); // reserved
+    const paragraphs = cursor.u32();
+    if (paragraphs > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: paragraphs });
+    }
+    for (let index = 0; index < paragraphs; index += 1) {
+      cursor.cstring();
+      cursor.u32();
+    }
+  } else if (type === 7) {
+    // Counter: common, value range, display settings, images, font.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    cursor.i32(); // value
+    cursor.i32(); // minimum
+    cursor.i32(); // maximum
+    cursor.u32(); // display type
+    cursor.u32(); // count flags
+    cursor.u32(); // colour 1
+    cursor.u32(); // colour 2
+    cursor.u32(); // vertical gradient
+    cursor.i32(); // count type
+    cursor.i32(); // width
+    cursor.i32(); // height
+    const imageCount = cursor.u32();
+    if (imageCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
+    }
+    for (let index = 0; index < imageCount; index += 1) cursor.u32();
+    cursor.u32(); // font
+  } else if (type === 6) {
+    // Lives object.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    cursor.u32(); // player
+    const imageCount = cursor.i32();
+    if (imageCount < 0 || imageCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'lives image count' });
+    }
+    for (let index = 0; index < imageCount; index += 1) cursor.i32();
+    cursor.i32(); // display type
+    cursor.i32(); // flags
+    cursor.i32(); // font
+    cursor.i32(); // width
+    cursor.i32(); // height
+  } else if (type >= 32) {
+    // Extension object: common, optional identity block, then a size-prefixed blob.
+    const common = readObjectCommon(cursor);
+    objectFlags = common.objectFlags;
+    newObjectFlags = common.newObjectFlags;
+    const extensionType = cursor.i32();
+    if (extensionType === -1) {
+      cursor.cstring(); // extension name
+      cursor.cstring(); // file name
+      cursor.u32(); // magic
+      cursor.cstring(); // sub-type
+    }
+    const dataSize = cursor.u32();
+    if (dataSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: dataSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(dataSize);
+  } else {
+    const typeName = OBJECT_TYPE_NAMES[type] ?? `type-${type}`;
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `object type ${typeName}` });
+  }
+
+  return {
+    handle,
+    type,
+    typeName: OBJECT_TYPE_NAMES[type] ?? `type-${type}`,
+    name,
+    iconHandle,
+    flags,
+    objectFlags,
+    newObjectFlags,
+    hotspot,
+    actionPoint,
+    imageHandles,
+    animationNames,
+    directionCount,
+  };
+}
+
+function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> {
+  const start = cursor.position;
+  const handle = cursor.u32();
+  const name = cursor.cstring().text;
+  const width = cursor.i32();
+  const height = cursor.i32();
+  if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame size' });
+  }
+  const background: [number, number, number, number] = [cursor.u8(), cursor.u8(), cursor.u8(), cursor.u8()];
+  const flags = cursor.u32();
+  const maxObjects = cursor.u32();
+  cursor.cstring(); // password
+  const unknownSize = cursor.u32();
+  if (unknownSize > cursor.remaining) {
+    throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+      offset: cursor.position,
+      length: unknownSize,
+      size: cursor.base + cursor.length,
+    });
+  }
+  cursor.skip(unknownSize);
+  const editorX = cursor.i32();
+  const editorY = cursor.i32();
+  readFramePalette(cursor);
+  const iconHandle = cursor.i32();
+  const editorLayer = cursor.i32();
+  const layers = readLayerList(cursor);
+
+  const hasFadeIn = cursor.u8() !== 0;
+  if (hasFadeIn) readTransition(cursor);
+  const hasFadeOut = cursor.u8() !== 0;
+  if (hasFadeOut) readTransition(cursor);
+
+  const objectCount = cursor.u32();
+  if (objectCount > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: objectCount });
+  }
+  const objects: ObjectRecord[] = [];
+  for (let index = 0; index < objectCount; index += 1) objects.push(readObject(cursor));
+
+  const folderCount = cursor.u32();
+  if (folderCount > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: folderCount });
+  }
+  for (let index = 0; index < folderCount; index += 1) {
+    const header = cursor.u32();
+    if (header === 0x70000004) {
+      cursor.cstring();
+      const members = cursor.u32();
+      if (members > limitValue('maxCollectionCount')) {
+        throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: members });
+      }
+      cursor.skip(members * 4);
+    } else {
+      cursor.u32();
+    }
+  }
+
+  const instanceCount = cursor.u32();
+  if (instanceCount > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: instanceCount });
+  }
+  const instances: InstanceRecord[] = [];
+  for (let index = 0; index < instanceCount; index += 1) {
+    const x = cursor.i32();
+    const y = cursor.i32();
+    const layer = cursor.u32();
+    const instanceHandle = cursor.i32();
+    const instanceFlags = cursor.u32();
+    cursor.u32(); // parent type
+    const objectHandle = cursor.u32();
+    cursor.u32(); // parent handle
+    instances.push({ handle: instanceHandle, objectHandle, x, y, layer, flags: instanceFlags });
+  }
+
+  // Events follow, then the frame chunk list. Event programs are a separate
+  // documented-in-progress structure, so the reader stops here and the caller
+  // jumps to the next frame using the offset table.
+  const eventsOffset = cursor.position;
+  void start;
+  return {
+    handle,
+    name,
+    width,
+    height,
+    background,
+    flags,
+    maxObjects,
+    editorPosition: [editorX, editorY],
+    iconHandle,
+    editorLayer,
+    layers,
+    hasFadeIn,
+    hasFadeOut,
+    objects,
+    instances,
+    eventsOffset,
+    eventsRead: false,
+  };
+}
+
+/** Locates the frames start using the offset table, and says whether it matched. */
+function resolveFrameBase(
+  sectionStart: number,
+  afterOffsets: number,
+  offsets: readonly number[],
+): { base: number; verified: boolean } {
+  const first = offsets[0] ?? 0;
+  const candidates = [sectionStart, afterOffsets, 0];
+  for (const base of candidates) {
+    if (base + first === afterOffsets) return { base, verified: true };
+  }
+  return { base: afterOffsets - first, verified: false };
+}
+
+export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
+  const cursor = new Cursor(bytes, 0, 'mfu2');
+  const issues: Issue[] = [];
+  let stage: Mfu2Stage = 'header';
+  let unparsed: Mfu2Project['unparsed'] = null;
+
+  const partial: Partial<Mfu2Project> = {};
+  let project: Mfu2Project | null = null;
+
+  const fail = (reason: string): void => {
+    unparsed = {
+      offset: cursor.position,
+      length: cursor.base + cursor.length - cursor.position,
+      reason,
+    };
+  };
+
+  try {
+    const magic = cursor.ascii(4);
+    if (magic !== MFU2_MAGIC) {
+      return {
+        project: null,
+        issues: [issue('E_PROFILE_UNKNOWN', { reason: magic === 'MMF2' ? 'legacy-mmf2' : 'magic' })],
+      };
+    }
+    const version = cursor.u16();
+    const subVersion = cursor.u16();
+    const editorVersion = cursor.u32();
+    const editorBuild = cursor.u32();
+    const language = cursor.u32();
+    const name = cursor.cstring().text;
+    const description = cursor.cstring().text;
+    const savedPath = cursor.cstring().text;
+    (partial as { header: Mfu2Header }).header = {
+      version,
+      subVersion,
+      editorVersion,
+      editorBuild,
+      language,
+      name,
+      description,
+      savedPath,
+    };
+    stage = 'preview';
+
+    // CPreviewImage: a size-prefixed bitmap; only the dimensions are read.
+    const previewSize = cursor.u32();
+    if (previewSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: previewSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    let preview: Mfu2Project['preview'] = null;
+    if (previewSize >= 40) {
+      const header = cursor.bytes.subarray(cursor.position - cursor.base, cursor.position - cursor.base + 40);
+      const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+      preview = { width: view.getInt32(4, true), height: view.getInt32(8, true) };
+    }
+    cursor.skip(previewSize);
+    (partial as { preview: Mfu2Project['preview'] }).preview = preview;
+    stage = 'banks';
+
+    const fontsHeader = cursor.ascii(4);
+    if (fontsHeader !== 'ATNF') {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `font bank header ${fontsHeader}` });
+    }
+    const fontCount = cursor.u32();
+    if (fontCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: fontCount });
+    }
+    cursor.skip(fontCount * 108);
+
+    const soundCount = readSoundLike(cursor, 'APMS');
+    const musicCount = readSoundLike(cursor, 'ASUM');
+
+    const iconsHeader = cursor.ascii(4);
+    if (iconsHeader !== 'AGMI') {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `icon bank header ${iconsHeader}` });
+    }
+    cursor.i32();
+    readPalette(cursor);
+    const iconCount = cursor.u32();
+    if (iconCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: iconCount });
+    }
+    for (let index = 0; index < iconCount; index += 1) readImage(cursor);
+
+    const images = readImageBank(cursor);
+    (partial as { banks: Mfu2Project['banks'] }).banks = {
+      fonts: fontCount,
+      sounds: soundCount,
+      music: musicCount,
+      icons: iconCount,
+      images,
+    };
+    stage = 'project';
+
+    cursor.cstring(); // duplicate name
+    const author = cursor.cstring().text;
+    cursor.cstring(); // duplicate description
+    const copyright = cursor.cstring().text;
+    const company = cursor.cstring().text;
+    const projectVersion = cursor.cstring().text;
+
+    const width = cursor.i32();
+    const height = cursor.i32();
+    const borderColor: [number, number, number, number] = [cursor.u8(), cursor.u8(), cursor.u8(), cursor.u8()];
+    const displayFlags = cursor.u32();
+    const graphicFlags = cursor.u32();
+    cursor.cstring(); // help file path
+    cursor.cstring(); // vitalize preview path
+    const initialScore = cursor.i32();
+    const initialLives = cursor.i32();
+    const frameRate = cursor.i32();
+    const buildType = cursor.u32();
+    cursor.cstring(); // target file path
+    cursor.cstring(); // effects folder
+    cursor.cstring(); // command line
+    cursor.cstring(); // about
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'project size' });
+    }
+    const app = {
+      width,
+      height,
+      borderColor,
+      displayFlags,
+      graphicFlags,
+      initialScore,
+      initialLives,
+      frameRate,
+      buildType,
+      targetPath: '',
+      author,
+      copyright,
+      company,
+      projectVersion,
+    };
+    (partial as { app: Mfu2Project['app'] }).app = app;
+    stage = 'installer';
+
+    // Installer data is documented only as an opaque size-prefixed block.
+    const installerSize = cursor.u32();
+    if (installerSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: installerSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(installerSize);
+
+    const binaryCount = cursor.u32();
+    if (binaryCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: binaryCount });
+    }
+    for (let index = 0; index < binaryCount; index += 1) cursor.cstring();
+
+    const playerCount = cursor.i32();
+    if (playerCount < 0 || playerCount > 64) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'player count' });
+    }
+    for (let index = 0; index < playerCount; index += 1) {
+      cursor.u32(); // control type
+      const keyCount = cursor.i32();
+      if (keyCount < 0 || keyCount > 256) {
+        throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'player key count' });
+      }
+      cursor.skip(keyCount * 4);
+    }
+
+    const menuBarSize = cursor.u32();
+    if (menuBarSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: menuBarSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(menuBarSize);
+
+    cursor.u32(); // MDI window menu index
+    const menuImageCount = cursor.u32();
+    if (menuImageCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: menuImageCount });
+    }
+    cursor.skip(menuImageCount * 8);
+    stage = 'globals';
+
+    // Both lists are plain CListVariables: a count, then that many CValues.
+    const values = readValueList(cursor);
+    const strings = readValueList(cursor);
+    (partial as { globals: Mfu2Project['globals'] }).globals = { values, strings };
+
+    const globalEventsSize = cursor.u32();
+    if (globalEventsSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: globalEventsSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    cursor.skip(globalEventsSize);
+
+    cursor.u32(); // graphic mode
+    const iconHandleCount = cursor.u32();
+    if (iconHandleCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: iconHandleCount });
+    }
+    cursor.skip(iconHandleCount * 4);
+    stage = 'qualifiers';
+
+    const qualifierCount = cursor.u32();
+    if (qualifierCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: qualifierCount });
+    }
+    const qualifiers: string[] = [];
+    for (let index = 0; index < qualifierCount; index += 1) {
+      qualifiers.push(cursor.cstring().text);
+      cursor.u32(); // handle
+    }
+    (partial as { qualifiers: readonly string[] }).qualifiers = qualifiers;
+    stage = 'extensions';
+
+    const extensionCount = cursor.u32();
+    if (extensionCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: extensionCount });
+    }
+    const extensions: { name: string; fileName: string; subType: string }[] = [];
+    for (let index = 0; index < extensionCount; index += 1) {
+      cursor.u32(); // handle
+      const fileName = cursor.cstring().text;
+      const extensionName = cursor.cstring().text;
+      cursor.u32(); // magic number
+      const subType = cursor.cstring().text;
+      cursor.u8(); // unicode flag
+      extensions.push({ name: extensionName, fileName, subType });
+    }
+    (partial as { extensions: Mfu2Project['extensions'] }).extensions = extensions;
+    stage = 'frames';
+
+    const framesSectionStart = cursor.position;
+    (partial as { framesSectionOffset: number }).framesSectionOffset = framesSectionStart;
+    const frameCount = cursor.u32();
+    if (frameCount > limitValue('maxCollectionCount')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: frameCount });
+    }
+    const offsets: number[] = [];
+    for (let index = 0; index < frameCount; index += 1) offsets.push(cursor.u32());
+    const endOfFramesOffset = cursor.u32();
+    const afterOffsets = cursor.position;
+    const { base, verified } = resolveFrameBase(framesSectionStart, afterOffsets, offsets);
+    if (!verified) {
+      issues.push(
+        issue('W_APPROXIMATE', { effect: 'frame-offset-table' }, { sourceId: 'mfa:frames' }),
+      );
+    }
+
+    const frames: FrameRecord[] = [];
+    for (let index = 0; index < frameCount; index += 1) {
+      const offset = base + (offsets[index] ?? 0);
+      const nextOffset = index + 1 < frameCount ? base + (offsets[index + 1] ?? 0) : null;
+      if (offset < afterOffsets || offset > cursor.base + cursor.length) {
+        throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame offset' });
+      }
+      cursor.seek(offset);
+      const start = cursor.position;
+      const frame = readFrame(cursor);
+      // Offsets are absolute in some builds and section-relative in others; the
+      // file length is the only unambiguous end.
+      const sectionEnd = Math.min(cursor.base + cursor.length, base + endOfFramesOffset);
+      const limit = nextOffset ?? sectionEnd;
+      if (cursor.position > limit) {
+        throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'frame overlap' });
+      }
+      // Events are not parsed yet; the offset table says where the frame ends.
+      cursor.seek(limit);
+      frames.push({ ...frame, offset: start, parsedBytes: cursor.position - start });
+    }
+    (partial as { frames: readonly FrameRecord[] }).frames = frames;
+    stage = 'complete';
+
+    const eventsOffset = frames[0]?.eventsOffset ?? cursor.position;
+    issues.push(
+      issue('W_UNSUPPORTED_ELEMENT', { count: frameCount, at: eventsOffset, element: 'events' }, { sourceId: 'mfa:events' }),
+    );
+
+    project = {
+      header: partial.header as Mfu2Header,
+      preview: partial.preview ?? null,
+      banks: partial.banks as Mfu2Project['banks'],
+      app: partial.app as Mfu2Project['app'],
+      globals: partial.globals as Mfu2Project['globals'],
+      extensions: partial.extensions ?? [],
+      qualifiers: partial.qualifiers ?? [],
+      frames,
+      stage,
+      framesSectionOffset: partial.framesSectionOffset ?? 0,
+      issues,
+      unparsed:
+        eventsOffset < bytes.length
+          ? { offset: eventsOffset, length: bytes.length - eventsOffset, reason: 'events and frame chunks (not parsed)' }
+          : null,
+    };
+    return { project, issues };
+  } catch (error) {
+    if (!(error instanceof DiagnosticError)) throw error;
+    fail(error.code);
+    issues.push(issue(error.code, { ...error.params }));
+    if (partial.header === undefined) return { project: null, issues };
+
+    // Return what was verified so far; the caller decides what can be done with it.
+    project = {
+      header: partial.header,
+      preview: partial.preview ?? null,
+      banks: partial.banks ?? { fonts: 0, sounds: 0, music: 0, icons: 0, images: [] },
+      app: partial.app ?? {
+        width: 0,
+        height: 0,
+        borderColor: [0, 0, 0, 255],
+        displayFlags: 0,
+        graphicFlags: 0,
+        initialScore: 0,
+        initialLives: 0,
+        frameRate: 0,
+        buildType: 0,
+        targetPath: '',
+        author: '',
+        copyright: '',
+        company: '',
+        projectVersion: '',
+      },
+      globals: partial.globals ?? { values: [], strings: [] },
+      extensions: partial.extensions ?? [],
+      qualifiers: partial.qualifiers ?? [],
+      frames: partial.frames ?? [],
+      stage,
+      framesSectionOffset: partial.framesSectionOffset ?? 0,
+      issues,
+      unparsed,
+    };
+    return { project, issues };
+  }
+}
+
+export function stageIndex(stage: Mfu2Stage): number {
+  return STAGE_ORDER.indexOf(stage);
+}
+
+/** Decodes an image record into RGBA8 using the documented uncompressed formats. */
+export function decodeImage(bytes: Uint8Array, image: ImageRecord): Uint8Array | null {
+  if (!image.decodable) return null;
+  const width = image.width;
+  const height = image.height;
+  if (width <= 0 || height <= 0) return null;
+  const pixels = width * height;
+  const source = bytes.subarray(image.dataOffset, image.dataOffset + image.dataLength);
+  const out = new Uint8Array(pixels * 4);
+
+  const expand5 = (value: number): number => Math.round((value / 31) * 255);
+  const expand4 = (value: number): number => Math.round((value / 15) * 255);
+  const expand6 = (value: number): number => Math.round((value / 63) * 255);
+
+  switch (image.format) {
+    case 0: {
+      if (source.length < pixels * 4) return null;
+      for (let index = 0; index < pixels; index += 1) {
+        const offset = index * 4;
+        out[offset] = source[offset + 2] ?? 0;
+        out[offset + 1] = source[offset + 1] ?? 0;
+        out[offset + 2] = source[offset] ?? 0;
+        out[offset + 3] = source[offset + 3] ?? 0;
+      }
+      return out;
+    }
+    case 1: {
+      if (source.length < pixels * 2) return null;
+      const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
+      for (let index = 0; index < pixels; index += 1) {
+        const value = view.getUint16(index * 2, true);
+        out[index * 4] = expand4((value >> 12) & 0x0f);
+        out[index * 4 + 1] = expand4((value >> 8) & 0x0f);
+        out[index * 4 + 2] = expand4((value >> 4) & 0x0f);
+        out[index * 4 + 3] = expand4(value & 0x0f);
+      }
+      return out;
+    }
+    case 2: {
+      if (source.length < pixels * 2) return null;
+      const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
+      for (let index = 0; index < pixels; index += 1) {
+        const value = view.getUint16(index * 2, true);
+        out[index * 4] = expand5((value >> 11) & 0x1f);
+        out[index * 4 + 1] = expand5((value >> 6) & 0x1f);
+        out[index * 4 + 2] = expand5((value >> 1) & 0x1f);
+        out[index * 4 + 3] = (value & 0x01) !== 0 ? 255 : 0;
+      }
+      return out;
+    }
+    case 4: {
+      if (source.length < pixels * 3) return null;
+      for (let index = 0; index < pixels; index += 1) {
+        out[index * 4] = source[index * 3] ?? 0;
+        out[index * 4 + 1] = source[index * 3 + 1] ?? 0;
+        out[index * 4 + 2] = source[index * 3 + 2] ?? 0;
+        out[index * 4 + 3] = 255;
+      }
+      return out;
+    }
+    case 6: {
+      if (source.length < pixels * 2) return null;
+      const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
+      for (let index = 0; index < pixels; index += 1) {
+        const value = view.getUint16(index * 2, true);
+        out[index * 4] = expand5((value >> 10) & 0x1f);
+        out[index * 4 + 1] = expand5((value >> 5) & 0x1f);
+        out[index * 4 + 2] = expand5(value & 0x1f);
+        out[index * 4 + 3] = 255;
+      }
+      return out;
+    }
+    case 7: {
+      if (source.length < pixels * 2) return null;
+      const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
+      for (let index = 0; index < pixels; index += 1) {
+        const value = view.getUint16(index * 2, true);
+        out[index * 4] = expand5((value >> 11) & 0x1f);
+        out[index * 4 + 1] = expand6((value >> 5) & 0x3f);
+        out[index * 4 + 2] = expand5(value & 0x1f);
+        out[index * 4 + 3] = 255;
+      }
+      return out;
+    }
+    case 8: {
+      if (source.length < pixels * 4) return null;
+      out.set(source.subarray(0, pixels * 4));
+      return out;
+    }
+    case 9: {
+      if (source.length < pixels * 4) return null;
+      for (let index = 0; index < pixels; index += 1) {
+        const offset = index * 4;
+        const alpha = source[offset] ?? 0;
+        out[offset] = source[offset + 1] ?? 0;
+        out[offset + 1] = source[offset + 2] ?? 0;
+        out[offset + 2] = source[offset + 3] ?? 0;
+        out[offset + 3] = alpha;
+      }
+      return out;
+    }
+    default:
+      return null;
+  }
+}
+
+export { decodeUtf16Le };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Uint8ArrayReader, ZipReader } from '@zip.js/zip.js';
-import { convertIrDocument } from '../src/convert/pipeline.ts';
+import { convertIrDocument, convertMfu2Document } from '../src/convert/pipeline.ts';
+import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 import { demoDocumentText, demoIr } from './helpers.ts';
 
 async function convert(text = demoDocumentText()) {
@@ -99,5 +100,38 @@ describe('convertIrDocument', () => {
   it('keeps the IR count in the report consistent with the fixture', () => {
     const ir = demoIr();
     expect(ir.frames).toHaveLength(1);
+  });
+});
+
+describe('convertMfu2Document', () => {
+  it('converts the documented part of an MFU2 file and says it is partial', async () => {
+    const outcome = await convertMfu2Document(buildSyntheticMfu2(), { demo: false });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.partial).toBe(true);
+    expect(outcome.counts.frames).toBe(1);
+    expect(outcome.issues.map((entry) => entry.code)).toContain('W_UNSUPPORTED_ELEMENT');
+    const frame = outcome.files.find((file) => file.path === 'game/frames/f_0001.tscn');
+    expect(frame).toBeDefined();
+    const text = new TextDecoder().decode(frame?.bytes ?? new Uint8Array());
+    expect(text).toContain('Layer_0001');
+    expect(text).toContain('Layer_0002');
+  });
+
+  it('writes the MFU2 frames and layers into the report', async () => {
+    const outcome = await convertMfu2Document(buildSyntheticMfu2(), { demo: false });
+    if (!outcome.ok) throw new Error('conversion failed');
+    const summary = new TextDecoder().decode(
+      outcome.files.find((file) => file.path === 'report/summary.md')?.bytes ?? new Uint8Array(),
+    );
+    expect(summary).toContain('ステージ 1');
+    expect(summary).toContain('部分');
+  });
+
+  it('refuses bytes that are not an MFU2 container', async () => {
+    const outcome = await convertMfu2Document(new TextEncoder().encode('not a project'), { demo: false });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.issues.map((entry) => entry.code)).toContain('E_PROFILE_UNKNOWN');
   });
 });

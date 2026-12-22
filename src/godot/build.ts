@@ -296,6 +296,7 @@ function buildFrameScene(
   const expectedNodes: ExpectedNode[] = [];
   const rootName = frameSceneName(frame);
   const background = frame.background;
+  const frameSize = frame.size ?? ir.frameSize;
 
   nodes.push({ name: rootName, type: 'Node2D' });
 
@@ -305,8 +306,8 @@ function buildFrameScene(
     type: 'ColorRect',
     parent: '.',
     props: [
-      ['offset_right', num(ir.frameSize.width)],
-      ['offset_bottom', num(ir.frameSize.height)],
+      ['offset_right', num(frameSize.width)],
+      ['offset_bottom', num(frameSize.height)],
       ['color', color(toColorChannel(background[0]), toColorChannel(background[1]), toColorChannel(background[2]), 1)],
       ['mouse_filter', num(2)],
     ],

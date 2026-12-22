@@ -25,7 +25,6 @@ interface SaveFilePickerWindow extends Window {
 }
 
 const DEMO_TEXT = JSON.stringify(demoDocument);
-const PREFIX_BYTES = 64 * 1024;
 /** A demo IR document is a few kilobytes; anything far larger is not one. */
 const MAX_DEMO_JSON_BYTES = 8 * 1024 * 1024;
 
@@ -41,6 +40,7 @@ export function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [archive, setArchive] = useState<{ blob: Blob; name: string } | null>(null);
   const [profile, setProfile] = useState<ProfileFacts | null>(null);
+  const [partial, setPartial] = useState(false);
   const [runnerUnavailable, setRunnerUnavailable] = useState(false);
   const [lastInput, setLastInput] = useState<StartInput | null>(null);
 
@@ -91,6 +91,7 @@ export function App() {
     setCounts(null);
     setProgress(null);
     setProfile(null);
+    setPartial(false);
   }, [releasePreview]);
 
   const failLocally = useCallback((codeOrIssue: Issue) => {
@@ -112,7 +113,11 @@ export function App() {
       setPhase(input.kind === 'demo-json' ? 'converting' : 'probing');
 
       active.start(input, {
-        onInventory: (nextCounts) => setCounts(nextCounts),
+        onInventory: (info) => {
+          setCounts(info.counts);
+          setPartial(info.partial);
+          if (info.profile !== undefined) setProfile(info.profile);
+        },
         onProgress: (stage, done, total) => setProgress({ stage, done, total }),
         onIssue: (entry) => setIssues((previous) => [...previous, entry]),
         onPreview: (url) => {
@@ -152,8 +157,8 @@ export function App() {
         begin({ kind: 'demo-json', name: file.name, text: await file.text() });
         return;
       }
-      const prefix = await file.slice(0, PREFIX_BYTES).arrayBuffer();
-      begin({ kind: 'mfa', name: file.name, prefix, size: file.size });
+      const bytes = await file.arrayBuffer();
+      begin({ kind: 'mfa', name: file.name, bytes, size: file.size });
     },
     [begin, failLocally],
   );
@@ -330,7 +335,10 @@ export function App() {
               {sourceName}
             </span>
             {demo && <span class="badge badge--demo">{x('demoBadge')}</span>}
-            {phase === 'done' && <span class="badge badge--warn">{x('unverifiedBadge')}</span>}
+            {partial && <span class="badge badge--warn" data-testid="partial">{x('partialBadge')}</span>}
+            {phase === 'done' && !partial && (
+              <span class="badge badge--warn">{x('unverifiedBadge')}</span>
+            )}
           </p>
           {counts !== null && (
             <p data-testid="counts">{interpolateCounts(x('counts'), counts)}</p>
@@ -339,7 +347,7 @@ export function App() {
             <dl class="facts" data-testid="profile">
               <dt>{x('profile')}</dt>
               <dd>
-                {`mfaBuild=${profile.mfaBuild} product=${profile.product} buildVersion=${profile.buildVersion} language=${profile.languageId ?? '-'} bank=${profile.bankMarker} name=${profile.name}`}
+                {`editor=${profile.editorVersion}.${profile.editorBuild} version=${profile.version}.${profile.subVersion} language=${profile.language} frames=${profile.frames} layers=${profile.layers} images=${profile.images} stage=${profile.stage} unread=${profile.unparsedBytes}B`}
               </dd>
             </dl>
           )}

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { convertIrDocument } from '../src/convert/pipeline.ts';
+import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 
 /** The same pipeline the worker runs, evaluated in Node for comparison. */
 async function expectedZipSha256(): Promise<string> {
@@ -13,19 +14,9 @@ async function expectedZipSha256(): Promise<string> {
   return createHash('sha256').update(outcome.zip).digest('hex');
 }
 
-/** A header-only MFA stub: MMF2 magic, four fields, one name, one bank tag. */
+/** A synthetic MFU2 container; not a real Fusion file (see docs/formats/mfu2.md). */
 function mfaStub(): Buffer {
-  const name = Buffer.from('テスト', 'utf8');
-  const header = Buffer.alloc(4 + 16 + 4 + name.length + 4);
-  header.write('MMF2', 0, 'ascii');
-  header.writeUInt32LE(5, 4);
-  header.writeUInt32LE(1, 8);
-  header.writeUInt32LE(290, 12);
-  header.writeUInt32LE(1, 16);
-  header.writeUInt32LE(name.length, 20);
-  name.copy(header, 24);
-  header.write('ATNF', 24 + name.length, 'ascii');
-  return header;
+  return Buffer.from(buildSyntheticMfu2({ name: 'E2E プロジェクト' }));
 }
 
 test('demo conversion: ready, preview, save, no network', async ({ page }) => {
@@ -92,7 +83,10 @@ test('demo conversion: ready, preview, save, no network', async ({ page }) => {
   expect(requests.filter((url) => !url.startsWith('blob:'))).toEqual([]);
 });
 
-test('a real MFA is identified, reported and refused', async ({ page }) => {
+test('an MFU2 project is read, inventoried and converted partially', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
+  });
   await page.goto('/');
   await expect(page.getByTestId('phase')).toHaveText('idle');
 
@@ -102,10 +96,11 @@ test('a real MFA is identified, reported and refused', async ({ page }) => {
     buffer: mfaStub(),
   });
 
-  await expect(page.getByTestId('profile')).toContainText('mfaBuild=5', { timeout: 15000 });
-  await expect(page.getByTestId('profile')).toContainText('buildVersion=290');
-  await expect(page.getByTestId('issues')).toContainText('E_PROFILE_UNVERIFIED');
-  await expect(page.getByTestId('save')).toHaveCount(0);
+  await expect(page.getByTestId('counts')).toContainText('1 場面', { timeout: 20000 });
+  await expect(page.getByTestId('profile')).toContainText('editor=288.296');
+  await expect(page.getByTestId('partial')).toBeVisible();
+  await expect(page.getByTestId('save')).toBeVisible();
+  await expect(page.getByTestId('issues')).toContainText('W_UNSUPPORTED_ELEMENT');
 });
 
 test('the language toggle switches the interface', async ({ page }) => {

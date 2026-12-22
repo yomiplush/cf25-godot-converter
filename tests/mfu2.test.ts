@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+import { decodeImage, readMfu2 } from '../src/profiles/mfu2.ts';
+import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
+import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import { inspectPrefix } from '../src/profiles/detect.ts';
+
+describe('container identification', () => {
+  it('recognises the documented MFU2 magic', () => {
+    expect(inspectPrefix(buildSyntheticMfu2()).kind).toBe('mfa');
+  });
+
+  it('does not accept the old MMF2 magic the reference parser assumed', () => {
+    const info = inspectPrefix(new TextEncoder().encode('MMF2....'));
+    expect(info.kind).toBe('unknown');
+    expect(info.legacyMagic).toBe('MMF2');
+  });
+
+  it('ignores a JSON document', () => {
+    expect(inspectPrefix(new TextEncoder().encode('  {"a":1}')).kind).toBe('demo-json');
+  });
+});
+
+describe('readMfu2', () => {
+  it('reads the documented header and project settings', () => {
+    const read = readMfu2(buildSyntheticMfu2({ name: 'デモ計画', editorBuild: 296 }));
+    const project = read.project;
+    expect(project).not.toBeNull();
+    expect(project?.header.name).toBe('デモ計画');
+    expect(project?.header.editorBuild).toBe(296);
+    expect(project?.header.language).toBe(1041);
+    expect(project?.app.frameRate).toBe(60);
+    expect(project?.app.initialLives).toBe(3);
+    expect(project?.stage).toBe('complete');
+  });
+
+  it('reads ASCII strings when the unicode flag is clear', () => {
+    const read = readMfu2(buildSyntheticMfu2({ name: 'ascii name', unicodeStrings: false }));
+    expect(read.project?.header.name).toBe('ascii name');
+  });
+
+  it('reads images with their documented geometry', () => {
+    const read = readMfu2(buildSyntheticMfu2({ imageWidth: 16, imageHeight: 8 }));
+    const image = read.project?.banks.images[0];
+    expect(image?.width).toBe(16);
+    expect(image?.height).toBe(8);
+    expect(image?.format).toBe(8);
+    expect(image?.hotspot).toEqual([4, 6]);
+    expect(image?.actionPoint).toEqual([10, 2]);
+    expect(image?.decodable).toBe(true);
+  });
+
+  it('decodes an uncompressed RGBA8888 image', () => {
+    const bytes = buildSyntheticMfu2({ imageWidth: 16, imageHeight: 16 });
+    const image = readMfu2(bytes).project?.banks.images[0];
+    if (image === undefined) throw new Error('image missing');
+    const pixels = decodeImage(bytes, image);
+    expect(pixels?.length).toBe(16 * 16 * 4);
+    expect([...(pixels?.subarray(0, 4) ?? [])]).toEqual([0x2f, 0x6f, 0x4f, 255]);
+    // The checker cell is 4x4, so the next cell is the lighter colour.
+    expect([...(pixels?.subarray(16, 20) ?? [])]).toEqual([0x8f, 0xd6, 0xa8, 255]);
+  });
+
+  it('reads frames, sizes, backgrounds and layers', () => {
+    const read = readMfu2(buildSyntheticMfu2());
+    const frame = read.project?.frames[0];
+    expect(frame?.name).toBe('ステージ 1');
+    expect(frame?.width).toBe(320);
+    expect(frame?.height).toBe(240);
+    expect(frame?.background).toEqual([24, 28, 36, 255]);
+    expect(frame?.layers.map((layer) => layer.name)).toEqual(['背景と個体', 'UI']);
+    expect(frame?.layers[1]?.scroll).toEqual([0, 0]);
+  });
+
+  it('reads global values', () => {
+    const read = readMfu2(
+      buildSyntheticMfu2({
+        globalValues: [
+          { name: 'スコア', type: 0, value: 42 },
+          { name: '名前', type: 2, value: 'ゆに' },
+        ],
+      }),
+    );
+    expect(read.project?.globals.values).toEqual([
+      { name: 'スコア', kind: 'int', value: 42 },
+      { name: '名前', kind: 'string', value: 'ゆに' },
+    ]);
+  });
+
+  it('marks objects as unsupported rather than guessing the chunk layout', () => {
+    const bytes = buildSyntheticMfu2();
+    const project = readMfu2(bytes).project;
+    const warning = project?.issues.find((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT');
+    expect(warning?.params?.['element']).toBe('events');
+    // This synthetic file ends exactly where the documented frame prefix ends,
+    // so there is nothing left over to report.
+    expect(project?.unparsed).toBeNull();
+  });
+
+  it('reports leftover bytes when the file continues past the documented part', () => {
+    const base = buildSyntheticMfu2();
+    const bytes = new Uint8Array(base.length + 32);
+    bytes.set(base);
+    const project = readMfu2(bytes).project;
+    expect(project?.unparsed).toEqual({
+      offset: base.length,
+      length: 32,
+      reason: 'events and frame chunks (not parsed)',
+    });
+  });
+
+  it('handles several frames', () => {
+    const frames = [
+      { name: 'A', width: 320, height: 240, background: [0, 0, 0, 255] as const, layers: [] },
+      {
+        name: 'B',
+        width: 640,
+        height: 480,
+        background: [10, 20, 30, 255] as const,
+        layers: [{ name: 'L', flags: 0x08, scroll: [1, 1] as const }],
+      },
+    ];
+    const read = readMfu2(buildSyntheticMfu2({ frames }));
+    expect(read.project?.frames.map((frame) => frame.name)).toEqual(['A', 'B']);
+    expect(read.project?.frames[1]?.width).toBe(640);
+    expect(read.project?.frames[1]?.layers[0]?.hiddenAtStart).toBe(true);
+  });
+
+  it('never throws on truncated input, and says where it stopped', () => {
+    const bytes = buildSyntheticMfu2();
+    for (const length of [0, 1, 3, 4, 8, 24, 100, 400, 1200, bytes.length - 1]) {
+      const read = readMfu2(bytes.subarray(0, length));
+      if (length < 4) {
+        expect(read.project).toBeNull();
+      } else if (read.project !== null) {
+        expect(['header', 'preview', 'banks', 'project', 'installer', 'globals', 'extensions', 'qualifiers', 'frames']).toContain(
+          read.project.stage,
+        );
+      }
+    }
+  });
+
+  it('rejects a corrupted bank header instead of resynchronising', () => {
+    const bytes = buildSyntheticMfu2();
+    const text = new TextEncoder().encode('APMS');
+    const index = findBytes(bytes, text);
+    expect(index).toBeGreaterThan(0);
+    bytes[index] = 0x58;
+    const read = readMfu2(bytes);
+    expect(read.issues.map((entry) => entry.code)).toContain('E_PROFILE_UNKNOWN');
+  });
+});
+
+describe('mfu2ToConversion', () => {
+  it('keeps frames, per-frame sizes, backgrounds and layers', () => {
+    const bytes = buildSyntheticMfu2();
+    const project = readMfu2(bytes).project;
+    if (project === null) throw new Error('project missing');
+    const ir = mfu2ToConversion(bytes, project)?.ir;
+    expect(ir?.frames).toHaveLength(1);
+    expect(ir?.frames[0]?.size).toEqual({ width: 320, height: 240 });
+    expect(ir?.frames[0]?.background).toEqual([24, 28, 36]);
+    expect(ir?.frames[0]?.layers[0]?.visible).toBe(true);
+    // Objects are not reachable yet, and the IR says so by being empty.
+    expect(ir?.definitions).toEqual([]);
+    expect(ir?.instances).toEqual([]);
+  });
+});
+
+function findBytes(haystack: Uint8Array, needle: Uint8Array): number {
+  outer: for (let index = 0; index + needle.length <= haystack.length; index += 1) {
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (haystack[index + offset] !== needle[offset]) continue outer;
+    }
+    return index;
+  }
+  return -1;
+}

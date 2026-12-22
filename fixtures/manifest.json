@@ -41,5 +41,41 @@
     "redistributable": false,
     "confirmedBy": "human name and date",
     "notes": ""
-  }
+  },
+  "measuredSamples": [
+    {
+      "id": "external-platformer-engine",
+      "file": "Platformer Engine.mfa (not committed)",
+      "origin": "github.com/Ambratolm/ctf-examples (MIT)",
+      "sha256": "2bac02a1820877160e4d5c700cd46c745a116b31bfdfabed5941e8ca14132b6d",
+      "bytes": 423160,
+      "editorVersion": 3,
+      "editorBuild": 292,
+      "formatVersion": "7.0",
+      "expected": {
+        "frames": 1,
+        "objects": 12,
+        "instances": 82,
+        "images": 33
+      },
+      "verified": "Godot 4.5.2: 13 scenes, 11 textures, 528 nodes matched expectations"
+    },
+    {
+      "id": "external-template",
+      "file": "Template.mfa (not committed)",
+      "origin": "github.com/Ambratolm/ctf-examples (MIT)",
+      "sha256": "8c9caae5249039b54bc230d0a69e7467da5482d65ad8c338364ec39438035eb3",
+      "bytes": 193891,
+      "editorVersion": 3,
+      "editorBuild": 292,
+      "formatVersion": "6.0",
+      "expected": {
+        "frames": 1,
+        "objects": 0,
+        "instances": 0,
+        "images": 15
+      },
+      "verified": "reader reached the complete stage"
+    }
+  ]
 }

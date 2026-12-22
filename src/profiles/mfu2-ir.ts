@@ -1,0 +1,184 @@
+/**
+ * Turns a parsed MFU2 project into the intermediate representation.
+ *
+ * Frames, layers, objects and instances are read from the file; artwork is
+ * decoded from the image bank and handed to the pipeline out of band, so the IR
+ * still carries no pixel data.
+ *
+ * Everything that cannot be represented is reported: objects without artwork
+ * (text, counters), instances of those objects, and events (not parsed yet).
+ */
+
+import { issue, type Issue } from '../core/diagnostics.ts';
+import type { RgbaImage } from '../convert/png.ts';
+import type { AssetIR, DefinitionIR, FrameIR, InstanceIR, LayerIR, ProjectIR } from '../ir/types.ts';
+import { decodeMfaImage } from './mfu2-images.ts';
+import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
+
+export interface Mfu2Conversion {
+  readonly ir: ProjectIR;
+  readonly images: Map<string, RgbaImage>;
+  readonly issues: readonly Issue[];
+}
+
+function clampByte(value: number): number {
+  return Math.max(0, Math.min(255, Math.round(value)));
+}
+
+export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2Conversion | null {
+  const first = project.frames[0];
+  if (first === undefined) return null;
+
+  const issues: Issue[] = [];
+  const images = new Map<string, RgbaImage>();
+  const imageById = new Map(project.banks.images.map((image) => [image.handle, image]));
+  const assets: AssetIR[] = [];
+  const assetByImage = new Map<number, AssetIR>();
+  const definitions: DefinitionIR[] = [];
+  const instances: InstanceIR[] = [];
+  const frames: FrameIR[] = [];
+  let skippedInstances = 0;
+  let skippedObjects = 0;
+
+  for (const [frameIndex, frame] of project.frames.entries()) {
+    const frameId = `frame:${frame.handle}`;
+    const layers: LayerIR[] = frame.layers.map((layer, layerIndex) => ({
+      id: `${frameId}/layer:${layerIndex}`,
+      index: layerIndex,
+      name: layer.name,
+      visible: !layer.hiddenAtStart,
+      scroll: [layer.scroll[0], layer.scroll[1]],
+    }));
+    if (layers.length === 0) {
+      layers.push({ id: `${frameId}/layer:0`, index: 0, name: 'Layer 1', visible: true, scroll: [1, 1] });
+    }
+
+    const definitionByObject = new Map<number, DefinitionIR>();
+    for (const object of frame.objects) {
+      const definition = buildDefinition(object, frameId, imageById, bytes, images, assetByImage, assets, issues);
+      if (definition === null) {
+        skippedObjects += 1;
+        continue;
+      }
+      definitions.push(definition);
+      definitionByObject.set(object.handle, definition);
+    }
+
+    let drawOrder = 0;
+    for (const instance of frame.instances) {
+      const definition = definitionByObject.get(instance.objectHandle);
+      if (definition === undefined) {
+        skippedInstances += 1;
+        continue;
+      }
+      const layerIndex =
+        instance.layer >= 0 && instance.layer < layers.length ? instance.layer : 0;
+      instances.push({
+        id: `${frameId}/instance:${instance.handle}`,
+        definitionId: definition.id,
+        frameId,
+        layerId: `${frameId}/layer:${layerIndex}`,
+        position: [instance.x, instance.y],
+        drawOrder,
+      });
+      drawOrder += 1;
+    }
+
+    frames.push({
+      id: frameId,
+      index: frameIndex + 1,
+      name: frame.name,
+      size: { width: frame.width, height: frame.height },
+      background: [
+        clampByte(frame.background[0]),
+        clampByte(frame.background[1]),
+        clampByte(frame.background[2]),
+      ],
+      layers,
+    });
+  }
+
+  if (skippedObjects > 0) {
+    issues.push(
+      issue('W_UNSUPPORTED_ELEMENT', { count: skippedObjects, element: 'objects-without-artwork' }, { sourceId: 'mfa:objects' }),
+    );
+  }
+  if (skippedInstances > 0) {
+    issues.push(
+      issue('W_UNSUPPORTED_ELEMENT', { count: skippedInstances, element: 'instances-without-artwork' }, { sourceId: 'mfa:instances' }),
+    );
+  }
+  if (frames.some((frame) => project.frames.find((entry) => `frame:${entry.handle}` === frame.id)?.instances.length === 0)) {
+    issues.push(issue('W_UNSUPPORTED_ELEMENT', { element: 'events' }, { sourceId: 'mfa:events' }));
+  }
+
+  const ir: ProjectIR = {
+    schemaVersion: 1,
+    id: `project:${project.header.editorBuild}:${project.header.name}`,
+    title: project.header.name.length > 0 ? project.header.name : 'Fusion project',
+    frameSize: { width: first.width, height: first.height },
+    frameRate: project.app.frameRate > 0 ? project.app.frameRate : 60,
+    startFrame: frames[0]?.id ?? '',
+    assets,
+    definitions,
+    frames,
+    instances,
+  };
+  return { ir, images, issues };
+}
+
+function buildDefinition(
+  object: ObjectRecord,
+  frameId: string,
+  imageById: ReadonlyMap<number, ImageRecord>,
+  bytes: Uint8Array,
+  images: Map<string, RgbaImage>,
+  assetByImage: Map<number, AssetIR>,
+  assets: AssetIR[],
+  issues: Issue[],
+): DefinitionIR | null {
+  const imageHandle = object.imageHandles[0];
+  if (imageHandle === undefined) return null;
+  const record = imageById.get(imageHandle);
+  if (record === undefined) {
+    issues.push(
+      issue('E_UNRESOLVED_REFERENCE', { path: object.name, target: `image:${imageHandle}` }, { sourceId: `object:${object.handle}` }),
+    );
+    return null;
+  }
+
+  let asset = assetByImage.get(imageHandle);
+  if (asset === undefined) {
+    const decoded = decodeMfaImage(bytes, record);
+    if (!decoded.ok) {
+      issues.push(
+        issue(
+          'E_ASSET_UNSUPPORTED',
+          { path: `${object.name} (${decoded.reason})` },
+          { sourceId: `image:${imageHandle}` },
+        ),
+      );
+      return null;
+    }
+    asset = {
+      id: `image:${imageHandle}`,
+      kind: 'image',
+      width: decoded.image.width,
+      height: decoded.image.height,
+      source: { kind: 'decoded', ref: `mfa:${imageHandle}` },
+    };
+    images.set(asset.id, decoded.image);
+    assets.push(asset);
+    assetByImage.set(imageHandle, asset);
+  }
+
+  return {
+    id: `${frameId}/object:${object.handle}`,
+    kind: 'active',
+    name: object.name,
+    assetId: asset.id,
+    origin: [record.hotspot[0], record.hotspot[1]],
+    actionPoint: [record.actionPoint[0], record.actionPoint[1]],
+    frameIndex: 0,
+  };
+}

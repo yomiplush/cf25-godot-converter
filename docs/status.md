@@ -59,6 +59,34 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 2. 採取したビルドだけ `VERIFIED_PROFILES` に追加する。
 3. ヘッダー以降のセクション境界を `docs/formats/` に追記する（P2 の前提）。
 
+## P2: 実 MFA（MFU2）→ IR → Godot — 部分合格
+
+`MFU2` の実ファイルを読み、フレーム・レイヤー・オブジェクト定義・配置・画像を変換できるようにした。イベントは未対応。
+
+- 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
+- 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。
+- 変換しないもの: イベント、一部のオブジェクト種別（画像を持たないものは「オブジェクトはあるが画像がない」として警告）、RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
+
+実行した検証:
+
+```sh
+node tools/test-fixtures.ts --real="/path/to/Platformer Engine.mfa"
+# demo-ir:        PASS scenes=3  textures=1  nodes=22
+# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
+# real-mfa:       PASS scenes=13 textures=11 nodes=528  zipBytes=212322
+```
+
+| 実ファイル（非同梱） | 確認結果 |
+|---|---|
+| `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り |
+| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像。Godot で 13 シーン・528 ノードが期待値と一致 |
+
+未検証・制約:
+
+- イベント、インスタンス単位の原点・サイズ変更、テキスト/カウンターの Godot 側表現。
+- 2.5+ のビルド差（手元では v6 / v7 のみ）。
+- 大きい作品（数百フレーム）の性能は未測定。
+
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 
 実装したもの:

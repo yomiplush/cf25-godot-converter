@@ -87,13 +87,13 @@ export class ConversionClient {
               kind: 'mfa',
               name: input.name,
               size: input.size ?? 0,
-              prefix: input.prefix ?? new ArrayBuffer(0),
+              bytes: input.bytes ?? new ArrayBuffer(0),
             },
             demo: false,
           };
 
     try {
-      this.#worker.postMessage(start, input.prefix === undefined ? [] : [input.prefix]);
+      this.#worker.postMessage(start, input.bytes === undefined ? [] : [input.bytes]);
     } catch (error) {
       this.#failCurrent([
         issue('E_WORKER_FAILED', { code: error instanceof Error ? error.message : 'postMessage' }),
@@ -130,7 +130,13 @@ export class ConversionClient {
 
     switch (raw.type) {
       case 'inventory':
-        this.#handlers.onInventory?.(raw.counts);
+        this.#handlers.onInventory?.({
+          counts: raw.counts,
+          demo: raw.demo,
+          partial: raw.partial,
+          title: raw.title,
+          ...(raw.profile === undefined ? {} : { profile: raw.profile }),
+        });
         return;
       case 'progress':
         this.#handlers.onProgress?.(raw.stage, raw.done, raw.total);

@@ -39,9 +39,10 @@ Godot 4.5.2 は CI と開発機の検査にだけ使い、成果物には含め�
 
 | 資料 | ライセンス | 使い方 |
 |---|---|---|
-| [spindlymist/knytt_map_exporter](https://github.com/spindlymist/knytt_map_exporter)（`mmfparser/data/mfa.py`） | GPL-3.0 | MFA 先頭ヘッダーのフィールド順と意味を読むための参照。コードは複製していない。事実の記録は `docs/formats/mfa-header.md` |
-| [gc1dk/Gc.idks-Clickteam-Decompiler](https://github.com/gc1dk/Gc.idks-Clickteam-Decompiler) | 未確認 | README の主張のみ確認。採用していない |
-| [LexianDEV/FlowKit](https://github.com/LexianDEV/FlowKit) | 未確認 | 将来の編集用出力の候補。採用していない |
+| [mfa.ilikefemboys.com](https://mfa.ilikefemboys.com/)（Yunivers） | 文書（著作権は著者） | MFU2 の各構造のフィールド順と意味。事実の記録は `docs/formats/mfu2.md` |
+| [CTFAK](https://github.com/CTFAK/CTFAK) | AGPL-3.0 | チャンク形式・オブジェクト/インスタンス/アニメーション・画像圧縮の確認。**コードは参照のみで複製していない**（AGPL のコードを混入させない） |
+| [Anaconda](https://github.com/fnmwolf/Anaconda) | GPL | チャンク形式の裏取り。**コードは参照のみで複製していない** |
+| [spindlymist/knytt_map_exporter](https://github.com/spindlymist/knytt_map_exporter)（`mmfparser/data/mfa.py`） | GPL-3.0 | 初期調査。ヘッダーの前提（`MMF2`）は実ファイルと一致せず、現在は使っていない |
 
 GPL のコードを混入させないため、参照実装からは「読む順序」と「意味」だけを記録し、実装は独立に書いている。条件が不明なものは取り込まない方針を維持する。
 

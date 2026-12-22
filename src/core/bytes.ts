@@ -125,6 +125,27 @@ export class Cursor {
     return value;
   }
 
+  u16(): number {
+    this.#check(2);
+    const value = this.#view().getUint16(this.#offset, true);
+    this.#offset += 2;
+    return value;
+  }
+
+  i16(): number {
+    this.#check(2);
+    const value = this.#view().getInt16(this.#offset, true);
+    this.#offset += 2;
+    return value;
+  }
+
+  f32(): number {
+    this.#check(4);
+    const value = this.#view().getFloat32(this.#offset, true);
+    this.#offset += 4;
+    return value;
+  }
+
   i32(): number {
     this.#check(4);
     const value = this.#view().getInt32(this.#offset, true);
@@ -146,7 +167,32 @@ export class Cursor {
     return value;
   }
 
-  /** Length-prefixed byte string, as stored by MFA for names and paths. */
+  /**
+   * Clickteam CString: a UInt32 whose high bit flags UTF-16LE and whose low 31
+   * bits are the character count (see docs/formats/mfu2.md).
+   */
+  cstring(): { text: string; unicode: boolean } {
+    const raw = this.u32();
+    const unicode = (raw & 0x80000000) !== 0;
+    const characters = raw & 0x7fffffff;
+    if (characters > limitValue('maxStringBytes')) {
+      throw new DiagnosticError('E_LIMIT_EXCEEDED', {
+        limit: 'maxStringBytes',
+        value: characters,
+        at: this.position,
+      });
+    }
+    if (unicode) {
+      this.#check(characters * 2);
+      const bytes = this.take(characters * 2);
+      return { text: decodeUtf16Le(bytes), unicode: true };
+    }
+    this.#check(characters);
+    const bytes = this.take(characters);
+    return { text: new TextDecoder('windows-1252', { fatal: false }).decode(bytes), unicode: false };
+  }
+
+  /** Length-prefixed byte string, as stored by MFA for raw blobs. */
   lengthPrefixedBytes(): Uint8Array {
     const length = this.u32();
     if (length > limitValue('maxStringBytes')) {
@@ -173,6 +219,16 @@ export class Cursor {
       });
     }
   }
+}
+
+export function decodeUtf16Le(bytes: Uint8Array): string {
+  const view = new Uint16Array(bytes.length / 2);
+  for (let index = 0; index < view.length; index += 1) {
+    view[index] = (bytes[index * 2] ?? 0) | ((bytes[index * 2 + 1] ?? 0) << 8);
+  }
+  return new TextDecoder('utf-16le', { fatal: false }).decode(
+    new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
+  );
 }
 
 /** Decodes UTF-8 without turning every bad byte into a silent substitution. */

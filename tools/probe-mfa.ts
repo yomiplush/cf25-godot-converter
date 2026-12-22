@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { probeMfaHeader } from '../src/profiles/detect.ts';
+import { readMfu2 } from '../src/profiles/mfu2.ts';
 import { issueText } from '../src/report/messages.ts';
 
 const target = process.argv[2];
@@ -21,29 +21,44 @@ if (target === undefined) {
 
 const bytes = readFileSync(target);
 const sha256 = createHash('sha256').update(bytes).digest('hex');
-const probe = probeMfaHeader(bytes.subarray(0, Math.min(bytes.length, 64 * 1024)));
+const read = readMfu2(bytes);
+const project = read.project;
 
 console.log(`file:   ${target}`);
 console.log(`bytes:  ${bytes.length}`);
 console.log(`sha256: ${sha256}`);
-console.log(`kind:   ${probe.kind}`);
-console.log(`head:   ${[...bytes.subarray(0, 32)].map((byte) => byte.toString(16).padStart(2, '0')).join(' ')}`);
+console.log(`head:   ${[...bytes.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, '0')).join(' ')}`);
 
-if (probe.facts !== null) {
-  console.log('header fields read:');
-  console.log(`  mfaBuild    = ${probe.facts.mfaBuild}`);
-  console.log(`  product     = ${probe.facts.product}`);
-  console.log(`  buildVersion= ${probe.facts.buildVersion}`);
-  console.log(`  languageId  = ${probe.facts.languageId ?? '(not present)'}`);
-  console.log(`  name        = ${probe.facts.name}`);
-  console.log(`  bankMarker  = ${probe.facts.bankMarker}`);
-  console.log(`  headerBytes = ${probe.facts.headerBytes}`);
+if (project !== null) {
+  console.log('header:');
+  console.log(`  name          = ${project.header.name}`);
+  console.log(`  version       = ${project.header.version}.${project.header.subVersion}`);
+  console.log(`  editor        = ${project.header.editorVersion} build ${project.header.editorBuild}`);
+  console.log(`  language      = ${project.header.language}`);
+  console.log(`  window        = ${project.app.width}x${project.app.height}`);
+  console.log(`  frame rate    = ${project.app.frameRate}`);
+  console.log(`  stage reached = ${project.stage}`);
+  console.log('content:');
+  console.log(`  frames        = ${project.frames.length}`);
+  console.log(`  layers        = ${project.frames.reduce((sum, frame) => sum + frame.layers.length, 0)}`);
+  console.log(`  images        = ${project.banks.images.length}`);
+  console.log(`  sounds/music  = ${project.banks.sounds}/${project.banks.music}`);
+  console.log(`  extensions    = ${project.extensions.length}`);
+  console.log(`  globals       = ${project.globals.values.length} values, ${project.globals.strings.length} strings`);
+  if (project.unparsed !== null) {
+    console.log(`  unparsed      = ${project.unparsed.length} bytes at ${project.unparsed.offset} (${project.unparsed.reason})`);
+  }
+  for (const frame of project.frames.slice(0, 20)) {
+    console.log(`  frame ${frame.handle}: "${frame.name}" ${frame.width}x${frame.height}, ${frame.layers.length} layers`);
+  }
+} else {
+  console.log('not a documented MFU2 container');
 }
 
 console.log('issues:');
-for (const entry of probe.issues) {
+for (const entry of read.issues) {
   console.log(`  ${entry.code}: ${issueText(entry, 'ja')}`);
 }
-if (probe.facts !== null) {
-  console.log('\nadd these values to fixtures/manifest.json only after a human confirms them in the editor');
+if (project !== null) {
+  console.log('\nnote: objects, instances and events are behind CChunk, which the reference does not document yet');
 }

@@ -178,6 +178,8 @@ function renderSummary(
   lines.push(`- 変換元: ${demo ? '開発デモ（生成 IR、実 MFA ではありません）' : 'MFA'}`);
   lines.push(`- 作品名: ${escapeMarkdown(ir.title)}`);
   lines.push(`- 変換器: ${CONVERTER_VERSION} / 中間データ schemaVersion ${IR_SCHEMA_VERSION}`);
+  const partial = issues.some((entry) => entry.severity !== 'info');
+  lines.push(`- 変換の範囲: ${partial ? '部分変換（未対応または近似の要素があります。下の警告を確認してください）' : '標準'} `);
   lines.push(`- 場面: ${build.counts.frames} 件 / オブジェクト定義: ${build.counts.definitions} 件 / 配置: ${build.counts.instances} 件 / 素材: ${build.counts.assets} 件`);
   lines.push(`- 検証: ${VERIFICATION_LABELS.ja[verification.godot]}`);
   if (verification.godotVersion !== undefined) {
@@ -196,6 +198,21 @@ function renderSummary(
       `| ${escapeMarkdown(file.path)} | ${STATE_LABELS.ja[file.state]} | ${file.bytes.length} | ${sha256.slice(0, 16)}… | ${escapeMarkdown(file.sourceIds.join(', '))} |`,
     );
   }
+  if (ir.frames.length > 0) {
+    lines.push('');
+    lines.push('## 場面');
+    lines.push('');
+    lines.push('| 場面 | サイズ | レイヤー | 配置 |');
+    lines.push('|---|---|---:|---:|');
+    for (const frame of ir.frames) {
+      const size = frame.size ?? ir.frameSize;
+      const placements = ir.instances.filter((instance) => instance.frameId === frame.id).length;
+      lines.push(
+        `| ${escapeMarkdown(frame.name)} | ${size.width}x${size.height} | ${frame.layers.length} | ${placements} |`,
+      );
+    }
+  }
+
   lines.push('');
   lines.push(`## 警告・未対応 (${issues.length} 件)`);
   lines.push('');

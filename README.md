@@ -12,9 +12,10 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 
 | 段階 | 状態 |
 |---|---|
-| P0 形式判定 | 一部合格。実 MFA は形式判定のあと `E_PROFILE_UNVERIFIED` で意図的に停止する（検証済みビルドがまだ 0 件のため） |
+| P0 形式判定 | 合格。`MFU2` を実ファイル 2 件で確認 |
 | P1 合成 IR → ZIP | 合格。Godot 4.5.2 で読み込み、位置・原点・描画順・画素まで一致を確認 |
-| P2 以降 | 未着手 |
+| P2 実 MFA → IR | 部分合格。フレーム・レイヤー・オブジェクト・配置・画像を変換し、Godot で 528 ノードの一致を確認。イベントと一部のオブジェクト種別は未対応 |
+| P3 以降 | 未着手 |
 
 詳しい実行結果と未検証事項は [docs/status.md](docs/status.md) にある。数字はすべてそこで記録している。
 
@@ -29,7 +30,7 @@ npm run dev        # http://localhost:5173
 画面には 2 つの入口がある。
 
 - **開発デモを実行**: `fixtures/demo-project.json`（合成データ）から Godot プロジェクトを作る。実 MFA の変換結果ではない。
-- **ファイルを選ぶ**: `.mfa` を渡すと形式判定だけを行い、読めたヘッダー値と停止理由を表示する。
+- **ファイルを選ぶ**: `.mfa`（MFU2）を渡すと、フレーム・レイヤー・オブジェクト・配置・画像を読み、Godot プロジェクトを出力する。イベントは未対応なので「部分変換」と表示する。
 
 ## コマンド
 
@@ -39,7 +40,7 @@ npm run dev        # http://localhost:5173
 | `npm run test` | 単体・回帰テスト（vitest） |
 | `npm run build` | 型検査 + 本番ビルド（`dist/`） |
 | `npm run test:e2e` | 本番ビルドを配信して Playwright で操作（通信 0 件・自己修復も検査） |
-| `npm run test:fixtures` | ZIP を展開し、Godot で読み込み・起動して期待値と比較 |
+| `npm run test:fixtures` | ZIP を展開し、Godot で読み込み・起動して期待値と比較（`-- --real=<file.mfa>` で実ファイルも） |
 | `npm run demo:build` | デモの出力を `build/demo/` に書き出す |
 | `npm run probe:mfa -- <file>` | MFA のヘッダー値と SHA-256 を表示（サンプル採取用） |
 | `npm run check:dist` | 成果物の健全性（`/src/` 参照・CSP・25 MiB 上限）を検査 |
