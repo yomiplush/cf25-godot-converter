@@ -50,6 +50,8 @@ var _loaded: bool = false
 var _event_state: Dictionary = {}
 var _globals_values: Array = []
 var _globals_strings: Array = []
+var _player_controls: Array = []
+var _question_answer: int = 0
 var _frame_scenes: Dictionary = {}
 var _next_fixed_id: int = 1
 var _created_sequence: int = 0
@@ -76,6 +78,9 @@ func _ready() -> void:
 		var strings = globals.get("strings", [])
 		if typeof(strings) == TYPE_ARRAY:
 			_globals_strings = strings.duplicate()
+	var controls = parsed.get("playerControls", [])
+	if typeof(controls) == TYPE_ARRAY:
+		_player_controls = controls.duplicate(true)
 	for scene in parsed.get("frameScenes", []):
 		if typeof(scene) == TYPE_DICTIONARY:
 			_frame_scenes[int(scene.get("index", 0))] = str(scene.get("path", ""))
@@ -221,13 +226,27 @@ func _register_instance(
 		if typeof(values) == TYPE_ARRAY:
 			for index in range(values.size()):
 				state["vars"][index] = float(values[index])
-	if kind == "text" and str(definition.get("sourceType", "")) == "counter":
-		state["counter"] = float(definition.get("initialValue", 0.0))
-		state["counterMinimum"] = float(definition.get("counterMinimum", -1.0e30))
-		state["counterMaximum"] = float(definition.get("counterMaximum", 1.0e30))
-		var label = node.get_node_or_null("Label")
-		if label != null:
-			state["label"] = label
+	if kind == "text":
+		var source_type := str(definition.get("sourceType", ""))
+		if source_type == "counter" or source_type == "score" or source_type == "lives":
+			state["counter"] = float(definition.get("initialValue", 0.0))
+			if source_type == "counter":
+				state["counterMinimum"] = float(definition.get("counterMinimum", -1.0e30))
+				state["counterMaximum"] = float(definition.get("counterMaximum", 1.0e30))
+			else:
+				state["counterMinimum"] = -1.0e30
+				state["counterMaximum"] = 1.0e30
+			var label = node.get_node_or_null("Label")
+			if label != null:
+				state["label"] = label
+		var answers = definition.get("answers", [])
+		if source_type == "question-answer" and typeof(answers) == TYPE_ARRAY:
+			for answer_index in range((answers as Array).size()):
+				var button = node.get_node_or_null("QA/Answer%d" % (answer_index + 1))
+				if button is BaseButton:
+					(button as BaseButton).pressed.connect(
+						_on_answer_pressed.bind(instance_id, answer_index + 1)
+					)
 	_instances[instance_id] = state
 	if not _instances_by_definition.has(definition_id):
 		_instances_by_definition[definition_id] = []
@@ -358,9 +377,9 @@ func _current_trigger() -> Dictionary:
 
 
 func _trigger_key(kind: String, name: String) -> String:
-	if kind == "safety":
-		return "safety:" + name
-	return "loop:" + name.to_lower()
+	if kind == "loop":
+		return "loop:" + name.to_lower()
+	return kind + ":" + name
 
 
 func _node_can_trigger(node: Dictionary) -> bool:
@@ -388,6 +407,9 @@ func _node_owns_trigger(node: Dictionary) -> bool:
 				return true
 		if kind == "safety" and condition_kind == "onSafety":
 			if str(condition.get("target", "")) == name:
+				return true
+		if kind in ["qexact", "qfalse", "qequal"] and condition_kind in ["qExact", "qFalse", "qEqual"]:
+			if kind == condition_kind.to_lower() and str(condition.get("target", "")) == name:
 				return true
 	return false
 
@@ -531,6 +553,8 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 			if not trigger.is_empty() and str(trigger.get("kind", "")) == "safety":
 				matched = str(trigger.get("name", "")) == str(condition.get("target", ""))
 			return _negate(matched, negate)
+		"qExact", "qFalse", "qEqual":
+			return _negate(_question_condition_matches(kind, condition, selected), negate)
 		"start":
 			return _negate(_loop_count < 2, negate)
 		"every":
@@ -558,6 +582,46 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 		"backgroundCollision":
 			return _filter_background(condition, selected, negate)
 	return false
+
+
+func _question_condition_matches(kind: String, condition: Dictionary, selected: Dictionary) -> bool:
+	var trigger := _current_trigger()
+	if trigger.is_empty():
+		return false
+	if str(trigger.get("kind", "")) != kind.to_lower():
+		return false
+	var target := str(condition.get("target", ""))
+	if str(trigger.get("name", "")) != target:
+		return false
+	if kind == "qEqual":
+		var expected := _condition_number(condition, selected, {}, target)
+		return _question_answer == int(round(expected))
+	return true
+
+
+func _on_answer_pressed(instance_id: String, answer_index: int) -> void:
+	var state: Dictionary = _instances.get(instance_id, {})
+	if state.is_empty() or not bool(state.get("alive", false)):
+		return
+	var definition_id := str(state.get("definitionId", ""))
+	var definition: Dictionary = _definitions.get(definition_id, {})
+	var answers = definition.get("answers", [])
+	if typeof(answers) != TYPE_ARRAY:
+		return
+	if answer_index < 1 or answer_index > (answers as Array).size():
+		return
+	var answer = (answers as Array)[answer_index - 1]
+	var correct := false
+	if typeof(answer) == TYPE_DICTIONARY:
+		correct = bool(answer.get("correct", false))
+	_question_answer = answer_index
+	var selected := {definition_id: [instance_id]}
+	_run_trigger("qequal", definition_id, selected)
+	_run_trigger("qexact" if correct else "qfalse", definition_id, selected)
+	state["alive"] = false
+	var node = state.get("node")
+	if node is CanvasItem:
+		(node as CanvasItem).visible = false
 
 
 func _evaluate_every(condition: Dictionary, selected: Dictionary, node: Dictionary, negate: bool) -> bool:
@@ -1219,6 +1283,18 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 		if kind == "groupActivate" or kind == "groupDeactivate":
 			_group_active[int(action.get("groupId", 0))] = kind == "groupActivate"
 			continue
+		if kind == "hideCursor":
+			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+			continue
+		if kind == "showCursor":
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+			continue
+		if kind == "setScore" or kind == "addScore" or kind == "subScore" or kind == "setLives" or kind == "addLives" or kind == "subLives":
+			_execute_system_number_action(kind, action, selected)
+			continue
+		if kind == "askQuestion":
+			_ask_question_action(action, selected)
+			continue
 		if kind == "startLoop":
 			_start_loop_action(action, selected)
 			continue
@@ -1251,6 +1327,39 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 			if state.is_empty() or not bool(state.get("alive", false)):
 				continue
 			_apply_action(kind, action, instance_id, state, selected, target)
+
+
+func _execute_system_number_action(kind: String, action: Dictionary, selected: Dictionary) -> void:
+	var amount := _action_value(action, selected, {}, "")
+	var source_type := "score" if kind.ends_with("Score") else "lives"
+	for instance_id in _instances.keys():
+		var state: Dictionary = _instances.get(instance_id, {})
+		if state.is_empty() or not bool(state.get("alive", false)):
+			continue
+		var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
+		if str(definition.get("sourceType", "")) != source_type:
+			continue
+		var value := float(state.get("counter", 0.0))
+		if kind.begins_with("set"):
+			value = amount
+		elif kind.begins_with("add"):
+			value += amount
+		else:
+			value -= amount
+		state["counter"] = value
+		_refresh_counter(str(instance_id))
+
+
+func _ask_question_action(action: Dictionary, selected: Dictionary) -> void:
+	var target := str(action.get("createTarget", ""))
+	if target.is_empty():
+		return
+	var definition: Dictionary = _definitions.get(target, {})
+	if definition.is_empty():
+		return
+	var positions := _resolve_positions(action.get("createPosition", {}), selected)
+	for entry in positions:
+		_spawn_instance(target, entry["position"], entry.get("container"))
 
 
 func _action_value(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> float:
@@ -1461,8 +1570,22 @@ func _execute_move_safely_action(kind: String, action: Dictionary, selected: Dic
 				_ms_add_object(action, state, selected, target)
 			"msKeepIn":
 				_ms_keep_in(state)
+			"msSetDistance":
+				_ms_set_distance(action, selected, state, target)
 			"msRelease":
 				state["msEntries"] = []
+
+
+func _ms_set_distance(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> void:
+	var distance := int(round(_action_value(action, selected, state, target)))
+	if distance < 1:
+		distance = 1
+	state["msStep"] = distance
+	var entries = state.get("msEntries", [])
+	if typeof(entries) == TYPE_ARRAY:
+		for entry in entries:
+			if typeof(entry) == TYPE_DICTIONARY:
+				entry["step"] = distance
 
 
 func _ms_entry_alive(entry: Dictionary) -> bool:
@@ -1835,7 +1958,12 @@ func _request_frame_change(target_index: int) -> void:
 		if _pending_scene_path == path:
 			return
 		_pending_scene_path = path
-		tree.call_deferred("change_scene_to_file", path)
+		var root = get_parent()
+		var frame_fx = root.get_node_or_null("FrameFx") if root != null else null
+		if frame_fx != null and frame_fx.has_method("fade_out_and_change"):
+			frame_fx.call("fade_out_and_change", path)
+		else:
+			tree.call_deferred("change_scene_to_file", path)
 
 
 func _frame_scene_path(target_index: int) -> String:
@@ -2166,17 +2294,18 @@ func _fusion_key(code: int) -> int:
 	return 0
 
 
-func _joy_bits(player: int) -> int:
+func _joystick_bits(player: int) -> int:
 	var bits := 0
 	var axis_x := Input.get_joy_axis(player, JOY_AXIS_LEFT_X)
 	var axis_y := Input.get_joy_axis(player, JOY_AXIS_LEFT_Y)
-	if axis_x < -0.5 or Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_LEFT):
+	# Fusion's player bits: up 1, down 2, left 4, right 8, buttons 16/32/64/128.
+	if Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_UP) or axis_y < -0.5:
 		bits |= 1
-	if axis_x > 0.5 or Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_RIGHT):
+	if Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_DOWN) or axis_y > 0.5:
 		bits |= 2
-	if axis_y < -0.5 or Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_UP):
+	if Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_LEFT) or axis_x < -0.5:
 		bits |= 4
-	if axis_y > 0.5 or Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_DOWN):
+	if Input.is_joy_button_pressed(player, JOY_BUTTON_DPAD_RIGHT) or axis_x > 0.5:
 		bits |= 8
 	if Input.is_joy_button_pressed(player, JOY_BUTTON_A):
 		bits |= 16
@@ -2187,6 +2316,39 @@ func _joy_bits(player: int) -> int:
 	if Input.is_joy_button_pressed(player, JOY_BUTTON_Y):
 		bits |= 128
 	return bits
+
+
+func _keyboard_player_bits(control: Dictionary) -> int:
+	var keys = control.get("keys", [])
+	if typeof(keys) != TYPE_ARRAY:
+		return 0
+	var bits := 0
+	for bit in range(mini((keys as Array).size(), 8)):
+		var code := int((keys as Array)[bit])
+		if code == 0:
+			continue
+		var key := _fusion_key(code)
+		if key != 0 and Input.is_key_pressed(key):
+			bits |= 1 << bit
+	return bits
+
+
+func _joy_bits(player: int) -> int:
+	if player < 0 or player >= 4:
+		return 0
+	if player >= _player_controls.size():
+		# Hand-written IR has no player control records; keep the direct
+		# physical joystick mapping for backwards compatibility.
+		return _joystick_bits(player)
+	var control = _player_controls[player]
+	if typeof(control) != TYPE_DICTIONARY:
+		return _joystick_bits(player)
+	var control_type := int(control.get("controlType", 5))
+	if control_type == 5:
+		return _keyboard_player_bits(control)
+	if control_type >= 1 and control_type <= 4:
+		return _joystick_bits(control_type - 1)
+	return 0
 
 
 func _update_joy_states() -> void:
@@ -2253,5 +2415,8 @@ func get_runtime_info() -> Dictionary:
 		"requestedFrame": _requested_frame,
 		"displayCenter": [_display_center.x, _display_center.y],
 		"triggers": _trigger_stack.duplicate(true),
+		"mouseMode": int(Input.get_mouse_mode()),
+		"questionAnswer": _question_answer,
+		"playerControls": _player_controls.duplicate(true),
 	}
 `;

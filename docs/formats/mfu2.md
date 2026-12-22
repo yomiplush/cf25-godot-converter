@@ -23,11 +23,12 @@
 | preview | CPreviewImage（サイズ指定のビットマップ。寸法だけ取得） | 読む |
 | banks | フォント `ATNF` / サウンド `APMS` / 音楽 `ASUM` / アイコン・画像 `AGMI` | 読む（フォント・音声・音楽はレコードとペイロードまで読む） |
 | project | 著者・版・会社・著作権、画面サイズ、フラグ、初期スコア・ライフ、フレームレート、ビルド種別、各種パス | 読む |
+| playerControls | プレイヤー数、各プレイヤーの control type、キー配列 | 読む（IR と実行 JSON に載せる） |
 | installer | サイズ指定の不透明ブロック | スキップ |
 | globals | グローバル値・文字列（CValue） | 読む |
 | qualifiers | 修飾子名と handle | 読む |
 | extensions | 拡張の一覧（handle・fileName・name・subType、末尾の Unicode フラグは UInt32） | 読む |
-| frames | フレーム表（オフセット）→ 各フレームの名前・サイズ・背景・パレット・レイヤー・フェード・**オブジェクト定義・フォルダ・配置** | 読む |
+| frames | フレーム表（オフセット）→ 各フレームの名前・サイズ・背景・フラグ・パレット・レイヤー・フェード（CTransition の中身）・**オブジェクト定義・フォルダ・配置** | 読む |
 | events | イベントプログラム（`Evts` / `EvOb` / `Rems` / `EvEd`） | **一部実行**。`EvOb` で対象オブジェクトを解決し、対応した条件・アクションだけ `game/custom/events/events.json` と同梱 GDScript に出力する（`docs/formats/mfu2-events.md`） |
 
 ### ビルド差・旧形式（実測）
@@ -50,6 +51,40 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 - 最初のフレームは 1076427 から。password は 1076463 の `00 00 00 80`、その直後の語 1076467 が `00 00 00 80`（空の Unicode CString）。1076471 が editor X。
 - build 292 の `Template.mfa` では、同じ位置に 190853 の `0c 00 00 00 49 62 73 00 ...`（12 バイトの Ibs ペイロード）がある。
 
+### フレーム遷移・ウィンドウタイトル・プレイヤー操作
+
+フレームの `CLayers` の直後は `hasFadeIn`（u8）、真なら CTransition、`hasFadeOut`（u8）、
+真なら CTransition の順。CTransition は公開仕様どおり
+`DLL 名 CString / モジュール名 CString / DLL handle UInt32 / モジュール ID ASCII 4 /
+duration Int32 / flags UInt32 / 色 RGBA 4 バイト / data size UInt32 / data`。
+veterok のフレーム 4（雛形）は fade-in だけを持ち、DLL 名・モジュール名・モジュール ID は空、
+duration 1010 ms、flags 1、色 0,0,0,0、data size 0 だった。他の 3 フレームと他サンプルには
+フレーム遷移が無い。`Mfu2Project.frames[].fadeIn` / `fadeOut` に全フィールドを保持し、
+IR では `FrameIR.fadeIn` / `fadeOut`（`durationMs` など）になる。
+
+Godot では遷移の形状（フェード・ディゾルブ・ボックス等）を再現できないため、フレームの
+`FrameFx`（CanvasLayer）が全画面の `ColorRect` を確保し、`durationMs` の間だけアルファを
+1→0（fade-in）または 0→1（fade-out）にする。色は CTransition の RGB を使い、アルファは 1 に
+固定する。この近似は `W_APPROXIMATE`（`frame-transition-color-fade`）で必ず報告する。
+`GOLEVEL` / `RESTARTLEVEL` は現在フレームの fade-out を待ってシーンを切り替え、移動先フレームの
+fade-in はそのフレーム自身の `FrameFx` が再生する。
+
+フレームフラグ `0x0008`（ウィンドウキャプションにフレーム名を表示）は
+`FrameIR.showTitleInWindow` になる。`FrameFx` はフレーム名を `get_window().title` に設定する。
+プロジェクト名は従来どおり `project.godot` の `config/name` に、フレーム名は
+`showTitleInWindow` が真のときだけウィンドウタイトルに使う。Platformer Engine と Template の
+フレームはフラグ 0x68 で、このビットが立っている。
+
+プレイヤー操作はインストーラ・バイナリ一覧の後、メニュー・グローバル値の前に
+`プレイヤー数 Int32`、各プレイヤーの `control type UInt32` と `キー数 Int32`、キー配列
+（UInt32 × キー数）が並ぶ。実ファイルは 4 人分・各 16 キー、合成ビルダーは 8 キーで、
+リーダーは両方を受け付ける。`control type` は ECtrlType（0 mouse、1〜4 joystick 1〜4、
+5 keyboard）。`Mfu2Project.playerControls`、`ProjectIR.playerControls`、実行 JSON の
+`playerControls` に先頭 8 キーを載せる。`JOYPRESSED` / `JOYPUSHED` は keyboard のとき
+キー配列を Fusion のビット順（up=1, down=2, left=4, right=8, button1..4=16..128）に変換し、
+ジョイスティックのときは物理パッドの同じビットを使う。Fusion の内蔵移動エンジンは
+未実装なので、この割り当ては移動そのものにはまだ使われない。
+
 ### オブジェクト
 
 `CObjectInfo` の後にチャンク列（`id: u8`、`size: u32`、`id 0` で終端）があり、その後に型別ローダが続く。実装済みの型:
@@ -60,7 +95,7 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 | 1 | 背景 | 障害物種別・衝突種別・画像ハンドル |
 | 2 | アクティブ | COICommon + CAnimations（アニメーション→方向→速度・ループ・フレームの画像ハンドル）。全アニメーションを IR に保持し、最初にフレームを持つ (アニメーション, 方向) を初期表示に使う |
 | 3 | 文字列 | COICommon + ボックス・フォントハンドル・色・配置フラグ・段落（本文を Label にする） |
-| 4 | Q&A | COICommon + ボックス・質問のフォント/色/フラグ・質問段落・回答のフォント/色/フラグ・回答段落列（Label 1 つ + Button 列） |
+| 4 | Q&A | COICommon + ボックス・質問のフォント/色/フラグ・質問段落・回答のフォント/色/フラグ・回答段落列（Label 1 つ + Button 列）。回答段落ごとの flags を読み、0x0100 を「正解」として IR の `correct` に入れる |
 | 5 | スコア | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期スコアを Label にする） |
 | 6 | ライフ | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期ライフを Label にする） |
 | 7 | カウンター | COICommon + 範囲・表示設定・色 1/2・画像・フォントハンドル・幅・高さ（初期値を Label にする） |
@@ -110,7 +145,7 @@ none / ladder / transparent は障害物として数えない。box は矩形、
 
 - Active 9 件（型 2）は、アニメーション 0 の方向 0 にフレームがなく、後ろのアニメーション（例: `PL_muzf` の 12 番目）に画像があった。以前の `readAnimations` はアニメーション 0・方向 0 のハンドルだけを拾っていたため、見た目があるのに画像なしと判定していた。**最初にフレームを持つ方向**を拾うよう修正し、9 件すべてをスプライトとして出力する。P3 で全アニメーションを IR に載せるようになったため、この「最初にフレームを持つ方向」は初期表示の選択にだけ使う（先頭フレームを `assetId` にする）。
 - 拡張 12 件（型 32×1、33×4、34×4、35×1、37×1、38×1）は `hasAnimations` が 0 で、どのアニメーションにも画像がない。本当に見た目を持たないので、空の `Node2D` プレースホルダーとして定義と配置だけを残す（`DefinitionIR.kind = "empty"`）。画像のない背景（型 1）と、フレームが 1 枚もない Active（型 2）も同じ扱い。
-- スコア・ライフ・カウンター・文字列・フォーマット済みテキスト・Q&A・サブアプリは Label / Control として出力する。画像のないクイック背景は塗りが solid / gradient なら `ColorRect`、それ以外は空の `Node2D` にする。追加の近似は `W_APPROXIMATE`（`rtf-formatting`、`qna-buttons-noninteractive`、`sub-application-placeholder`、`quick-backdrop-gradient` / `quick-backdrop-shape` / `quick-backdrop-border` など）で報告する。画像も塗りもない定義（Active・背景・拡張・画像のないクイック背景）は空の `Node2D` プレースホルダーとし、`I_PLACEHOLDER_OBJECTS` で件数と配置数を 1 回だけ集計する。イベント領域があるファイルは内容を解析し、実行できる行が 1 つも無いフレームだけ `W_EVENTS_NOT_EXECUTED`、未対応の条件・アクションはフレームごとの `W_EVENT_*` で報告する。
+- スコア・ライフ・カウンター・文字列・フォーマット済みテキスト・Q&A・サブアプリは Label / Control として出力する。画像のないクイック背景は塗りが solid / gradient なら `ColorRect`、それ以外は空の `Node2D` にする。追加の近似は `W_APPROXIMATE`（`rtf-formatting`、`sub-application-placeholder`、`quick-backdrop-gradient` / `quick-backdrop-shape` / `quick-backdrop-border` など）で報告する。画像も塗りもない定義（Active・背景・拡張・画像のないクイック背景）は空の `Node2D` プレースホルダーとし、`I_PLACEHOLDER_OBJECTS` で件数と配置数を 1 回だけ集計する。イベント領域があるファイルは内容を解析し、実行できる行が 1 つも無いフレームだけ `W_EVENTS_NOT_EXECUTED`、未対応の条件・アクションはフレームごとの `W_EVENT_*` で報告する。
 
 ### アニメーション（P3）
 
@@ -247,21 +282,21 @@ Label 1 つに近似している。
 | `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像 / フォント 1 / 音声 0、`complete` |
 | `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張 / 効果音 19（すべて WAV PCM）/ フォント 0、`complete` |
 
-`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・536 ノード**の位置と描画順が期待値と一致した（ZIP 240,602 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 6,541 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1112 ノード**が一致し、ZIP は 920,741 バイト（効果音 19 件の `.wav` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
+`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・536 ノード**の位置と描画順が期待値と一致した（ZIP 242,256 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 6,740 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1113 ノード**が一致し、ZIP は 923,878 バイト（効果音 19 件の `.wav` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
 
 旧 `MMF2`（`mfaBuild` 4 / editor build 257）の手元サンプル 8 件も `complete` まで読めた。`mfaBuild >= 5` は実ファイル未確認。
 
 ## 未実装と次の一手
 
 - **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけを評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
-- **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォント、フレーム遷移は未対応。
+- **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォントは未対応。フレーム遷移は `FrameFx` の ColorRect フェードで近似する（上記）。
 - **音声の未対応形式**: 非 PCM WAV（ADPCM など）、MIDI、Ogg Opus、FLAC、MP3、トラッカー形式、Amiga IFF、未判別のバイト列は原物保存。Ogg Vorbis は実装したが実ファイル未確認。音楽バンクは 3 サンプルとも 0 件で、実データでの再生は未確認。
 - **フォントの近似**: `ATNF` は LOGFONTW 参照のみで、埋め込みフォントとビットマップフォントは未対応。Label では下線・打ち消し線・文字集合・行間・複数段落を扱わず、`SystemFont` が実行環境に無い場合はフォールバックする。
 - **インスタンスごとの原点・透明度・サイズ変更**: インスタンスチャンクに格納されている可能性が高い。
-- **テキストの見た目**: Label で近似する（フォントは `SystemFont`、行間・折返しは未対応で Fusion と一致しない）。フォーマット済みテキストは RTF のプレーンテキストと最初のフォント/サイズだけを使い、色・太字/斜体の途中変更・表・画像・リンクは捨てる。Q&A の質問と回答は Label / Button にしたが、ボタンのクリックを Fusion のイベントへ接続していない。
+- **テキストの見た目**: Label で近似する（フォントは `SystemFont`、行間・折返しは未対応で Fusion と一致しない）。フォーマット済みテキストは RTF のプレーンテキストと最初のフォント/サイズだけを使い、色・太字/斜体の途中変更・表・画像・リンクは捨てる。Q&A の質問と回答は Label / Button にし、回答クリックを QEXACT / QFALSE / QEQUAL のイベントへ接続した。質問中の一時停止とボタンのレリーフ・配置フラグは再現しない。
 - **空プレースホルダーの中身**: 拡張オブジェクトの内部処理と、画像のない Active の動作は持たない。配置と描画順だけを保持する。
 - **画像の未確認部分**: RLEW / RLET は RLE と同じストリームと仮定している（`W_APPROXIMATE` を出す）。JPEG はパススルーで、透過は適用せず静止プレビューにも描かない。RLE・パレット・JPEG の実ファイルは手元に 0 件で、合成フィクスチャのみで検証した。同じパレット画像が複数フレームで別パレットを使う場合は最初のフレームのパレットで固定し、`palette-image-shared-across-palettes` を報告する。
-- **オブジェクトの未確認部分**: クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形に近似する。サブアプリは埋め込まず `[Sub-Application]` Label にする。Q&A の回答ボタンは操作できない。スコアとライフは初期値の Label で、Fusion のシステムアクション `SETSCORE` / `ADDSCORE` / `SETLIVES` などによる更新は未実装。Q&A・スコア・フォーマット済みテキスト・サブアプリ・塗りだけのクイック背景は実ファイルに 0 件で、合成フィクスチャのみで検証した。
+- **オブジェクトの未確認部分**: クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形に近似する。サブアプリは埋め込まず `[Sub-Application]` Label にする。Q&A の回答ボタンは操作でき、Q&A の条件・アクションは実行できる（質問中の一時停止は未再現）。スコアとライフは初期値の Label で、`SETSCORE` / `ADDSCORE` / `SUBSCORE` / `SETLIVES` / `ADDLIVES` / `SUBLIVES` によるフレーム内の Label 更新に対応したが、フレームをまたぐ値とプレイヤー別の値は未対応。Q&A・スコア・フォーマット済みテキスト・サブアプリ・塗りだけのクイック背景・カーソルアクション・スコア/ライフのシステムアクションは実ファイルに 0 件で、合成フィクスチャのみで検証した。
 - 公開資料が定義しないオブジェクト型 10〜31 は推測せず `E_PROFILE_UNKNOWN` で停止する。
 - 大きなフレーム: リーダーは受け付けるが、変換 IR の検査は frameSize が 8192 まで。対応方針を決める必要がある。
 - 旧 `MMF2` の `mfaBuild >= 5` と LCID、build 282 / 285 / 287 / 289 / 290、v7 固有の差分は未確認。

@@ -31,7 +31,12 @@ import {
 } from './expressions.ts';
 import { qualifierTargetKey } from './targets.ts';
 
-export type SupportReason = 'not-implemented' | 'parameters' | 'target' | 'mask';
+export type SupportReason =
+  | 'not-implemented'
+  | 'parameters'
+  | 'target'
+  | 'mask'
+  | 'extension-expression';
 
 export interface RuntimeCondition {
   readonly kind:
@@ -61,7 +66,10 @@ export interface RuntimeCondition {
     | 'repeat'
     | 'noMore'
     | 'onLoop'
-    | 'onSafety';
+    | 'onSafety'
+    | 'qExact'
+    | 'qFalse'
+    | 'qEqual';
   readonly negate: boolean;
   readonly target?: string;
   readonly target2?: string;
@@ -130,6 +138,16 @@ export interface RuntimeAction {
     | 'goToFrame'
     | 'restartFrame'
     | 'centerDisplay'
+    | 'setScore'
+    | 'addScore'
+    | 'subScore'
+    | 'setLives'
+    | 'addLives'
+    | 'subLives'
+    | 'hideCursor'
+    | 'showCursor'
+    | 'askQuestion'
+    | 'msSetDistance'
     | 'msPrepare'
     | 'msCommence'
     | 'msPushOut'
@@ -269,6 +287,9 @@ const CONDITION_HANDLERS = new Set([
   '2:-1', // Current animation frame comparison
   '2:-17', // Compare X
   '2:-16', // Compare Y
+  '4:-81', // Q&A: correct answer (QEXACT)
+  '4:-82', // Q&A: wrong answer (QFALSE)
+  '4:-83', // Q&A: answer number (QEQUAL)
   '37:-27', // Extension: compare alterable value
   '37:-25', // Extension: alterable flag is set
   '37:-24', // Extension: alterable flag is reset
@@ -291,6 +312,15 @@ const ACTION_HANDLERS = new Set([
   '-3:6', // RESTARTLEVEL
   '-3:7', // CENTER DISPLAY
   '-5:0', // CREATE
+  '-6:0', // HIDE CURSOR
+  '-6:1', // SHOW CURSOR
+  '-7:0', // SET SCORE
+  '-7:1', // SET LIVES
+  '-7:4', // ADD TO SCORE
+  '-7:5', // ADD TO LIVES
+  '-7:6', // SUBTRACT FROM SCORE
+  '-7:7', // SUBTRACT FROM LIVES
+  '4:80', // Q&A: ASK QUESTION
   '7:80', // Set counter
   '7:81', // Add counter
   '7:82', // Subtract counter
@@ -335,6 +365,7 @@ const ACTION_HANDLERS = new Set([
   '37:82', // Move Safely 2: Stop Safety Procedure and push out
   '37:83', // Move Safely 2: Add object to protection
   '37:84', // Move Safely 2: Stop and keep in obstacle
+  '37:85', // Move Safely 2: Set Distance
   '37:86', // Move Safely 2: Release protected objects
 ]);
 
@@ -379,6 +410,32 @@ export function evaluateNumericExpression(
   expressions: readonly EventExpressionIR[] | undefined,
 ): number | undefined {
   return evaluateNumericExpressionTokens(expressions);
+}
+
+/**
+ * Distinguishes an unknown extension-object expression (for example the
+ * Clickteam Movement Controller token 38:135) from a malformed or unavailable
+ * parameter. The converter reports the former with its own reason so the
+ * unsupported row is not mistaken for a parameter-decoding failure.
+ */
+function expressionFailureReason(
+  expressions: readonly EventExpressionIR[] | undefined,
+): SupportReason {
+  if (expressions === undefined) return 'parameters';
+  for (const expression of expressions) {
+    if (expression.objectType < 32) continue;
+    // Move Safely 2 expressions 37:80..37:85 are understood; any other
+    // extension-object expression has no implemented meaning.
+    if (
+      expression.objectType === 37 &&
+      expression.id >= 80 &&
+      expression.id <= 85
+    ) {
+      continue;
+    }
+    return 'extension-expression';
+  }
+  return 'parameters';
 }
 
 type NumericValue = { readonly value?: number; readonly expression?: RuntimeExpression };
@@ -991,9 +1048,56 @@ function conditionSupport(
       if (target === undefined) return unsupported('target');
       return { supported: true, compiled: { kind: 'onSafety', negate, target: target.key } };
     }
+    case '4:-81':
+    case '4:-82': {
+      const target = targetQuestionAndAnswer(condition, ir);
+      if (target === undefined) return unsupported('target');
+      return {
+        supported: true,
+        compiled: {
+          kind: key === '4:-81' ? 'qExact' : 'qFalse',
+          negate,
+          target: target.key,
+        },
+      };
+    }
+    case '4:-83': {
+      const target = targetQuestionAndAnswer(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const value = compileValue(findParameter(condition, 22), ir);
+      if (value === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'qEqual',
+          negate,
+          target: target.key,
+          ...(value.value === undefined ? {} : { value: Math.trunc(value.value) }),
+          ...(value.expression === undefined ? {} : { expression: value.expression }),
+        },
+      };
+    }
     default:
       return { supported: false, reason: 'not-implemented' };
   }
+}
+
+function targetQuestionAndAnswer(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || definitions.length === 0) return undefined;
+  return definitions.every(
+    (definition) =>
+      definition.kind === 'text' &&
+      definition.answers !== undefined &&
+      definition.answers.length > 0,
+  )
+    ? target
+    : undefined;
 }
 
 function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
@@ -1007,6 +1111,90 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   const unsupported = (reason: SupportReason): OccurrenceAnalysis => ({ supported: false, reason });
 
   if (key === '-1:0') return { supported: true };
+
+  if (key === '-6:0' || key === '-6:1') {
+    return {
+      supported: true,
+      compiled: { kind: key === '-6:0' ? 'hideCursor' : 'showCursor' },
+    };
+  }
+
+  if (
+    key === '-7:0' ||
+    key === '-7:1' ||
+    key === '-7:4' ||
+    key === '-7:5' ||
+    key === '-7:6' ||
+    key === '-7:7'
+  ) {
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    const kind =
+      key === '-7:0'
+        ? 'setScore'
+        : key === '-7:1'
+          ? 'setLives'
+          : key === '-7:4'
+            ? 'addScore'
+            : key === '-7:5'
+              ? 'addLives'
+              : key === '-7:6'
+                ? 'subScore'
+                : 'subLives';
+    return {
+      supported: true,
+      compiled: {
+        kind,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (key === '4:80') {
+    const create = findParameter(action, 9)?.create;
+    if (create?.targetDefinitionId === undefined) {
+      return unsupported(create === undefined ? 'parameters' : 'target');
+    }
+    const definition = ir.definitions.find(
+      (entry) => entry.id === create.targetDefinitionId,
+    );
+    if (
+      definition === undefined ||
+      definition.kind !== 'text' ||
+      definition.answers === undefined ||
+      definition.answers.length === 0
+    ) {
+      return unsupported('target');
+    }
+    const parent = positionParentTarget(create.position, ir);
+    if (!parent.supported) return unsupported('target');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'askQuestion',
+        createTarget: definition.id,
+        createPosition: runtimePosition(create.position, parent.target),
+        objectInstances: create.objectInstances,
+      },
+    };
+  }
+
+  if (key === '37:85') {
+    const target = targetMoveSafely2(action, ir);
+    if (target === undefined) return unsupported('target');
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'msSetDistance',
+        target: target.key,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
 
   if (key === '-2:0' || key === '-2:4') {
     const audio = resolveAudioAction(action, ir, 'sound', key === '-2:4');
@@ -1171,8 +1359,12 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     const target = key.startsWith('2:') ? targetActive(action, ir) : targetAny(action, ir);
     if (target === undefined) return unsupported('target');
     const index = alterableIndexSupport(action, ir);
-    const value = compileValue(findParameter(action, 22), ir);
-    if (index === undefined || value === undefined) return unsupported('parameters');
+    const valueParameter = findParameter(action, 22);
+    const value = compileValue(valueParameter, ir);
+    if (index === undefined) return unsupported('parameters');
+    if (value === undefined) {
+      return unsupported(expressionFailureReason(valueParameter?.expressions));
+    }
     if (index.valueIndex !== undefined && index.valueIndex < 0) return unsupported('parameters');
     const kind =
       key === '2:34'

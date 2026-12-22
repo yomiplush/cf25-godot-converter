@@ -9,6 +9,7 @@
  */
 
 export const CONDITION_NAMES: Readonly<Record<string, string>> = {
+  '37:-81': 'ONSAFETY',
   '-7:-6': 'JOYPUSHED',
   '-7:-5': 'NOMORELIVE',
   '-7:-4': 'JOYPRESSED',
@@ -27,6 +28,9 @@ export const CONDITION_NAMES: Readonly<Record<string, string>> = {
   '-6:-3': 'MINZONE',
   '-6:-2': 'KBKEYDEPRESSED',
   '-6:-1': 'KBPRESSKEY',
+  '4:-81': 'QEXACT',
+  '4:-82': 'QFALSE',
+  '4:-83': 'QEQUAL',
   '-5:-23': 'CHOOSEALLINLINE',
   '-5:-22': 'CHOOSEFLAGRESET',
   '-5:-21': 'CHOOSEFLAGSET',
@@ -136,6 +140,7 @@ export const ACTION_NAMES: Readonly<Record<string, string>> = {
   '-6:0': 'HIDECURSOR',
   '-6:1': 'SHOWCURSOR',
   '-6:2': 'RESETINPUTBF',
+  '4:80': 'ASKQUESTION',
   '-5:0': 'CREATE',
   '-5:1': 'CREATEBYNAME',
   '-5:2': 'CREATEEXP',
@@ -297,6 +302,13 @@ const ACTIVE_ACTION_NAMES: Readonly<Record<string, string>> = {
   '2:41': 'EXTRESTFRAME',
   '2:58': 'EXTSPRBACK',
   '2:59': 'EXTMOVEBEFORE',
+  '37:80': 'PREPARESAFETY',
+  '37:81': 'COMMENCESAFETY',
+  '37:82': 'STOPSAFETY',
+  '37:83': 'ADDOBJECT',
+  '37:84': 'KEEPINOBSTACLE',
+  '37:85': 'SETDISTANCE',
+  '37:86': 'RELEASEPROTECTED',
 };
 
 export function conditionName(objectType: number, id: number): string | null {

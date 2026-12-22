@@ -246,6 +246,22 @@ export interface InstanceRecord {
   readonly flags: number;
 }
 
+export interface TransitionRecord {
+  readonly dllName: string;
+  readonly moduleName: string;
+  readonly dllHandle: number;
+  readonly moduleId: string;
+  readonly duration: number;
+  readonly flags: number;
+  readonly color: readonly [number, number, number, number];
+  readonly dataSize: number;
+}
+
+export interface PlayerControlRecord {
+  readonly controlType: number;
+  readonly keys: readonly number[];
+}
+
 export interface FrameRecord {
   readonly handle: number;
   readonly name: string;
@@ -262,6 +278,9 @@ export interface FrameRecord {
   readonly layers: readonly LayerRecord[];
   readonly hasFadeIn: boolean;
   readonly hasFadeOut: boolean;
+  /** Parsed CTransition records for the frame, when the source has them. */
+  readonly fadeIn?: TransitionRecord;
+  readonly fadeOut?: TransitionRecord;
   readonly objects: readonly ObjectRecord[];
   readonly instances: readonly InstanceRecord[];
   /** Events read from the Evts block. Parameters are not decoded yet. */
@@ -315,6 +334,8 @@ export interface Mfu2Project {
   readonly qualifiers: readonly string[];
   /** Handles paired with `qualifiers`, in file order. */
   readonly qualifierHandles: readonly number[];
+  /** Application-level player control bindings (keyboard/joystick). */
+  readonly playerControls: readonly PlayerControlRecord[];
   readonly frames: readonly FrameRecord[];
   /** Offset of the CFrames section, for diagnostics and continuation. */
   readonly framesSectionOffset: number;
@@ -656,14 +677,19 @@ function readValueList(cursor: Cursor): ValueRecord[] {
   return values;
 }
 
-function readTransition(cursor: Cursor): void {
-  cursor.cstring(); // DLL name
-  cursor.cstring(); // module name
-  cursor.u32(); // DLL handle
-  cursor.ascii(4); // module id
-  cursor.i32(); // duration
-  cursor.u32(); // flags
-  cursor.u32(); // colour
+function readTransition(cursor: Cursor): TransitionRecord {
+  const dllName = cursor.cstring().text;
+  const moduleName = cursor.cstring().text;
+  const dllHandle = cursor.u32();
+  const moduleId = cursor.ascii(4);
+  const duration = cursor.i32();
+  const flags = cursor.u32();
+  const color: [number, number, number, number] = [
+    cursor.u8(),
+    cursor.u8(),
+    cursor.u8(),
+    cursor.u8(),
+  ];
   const dataSize = cursor.u32();
   if (dataSize > cursor.remaining) {
     throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
@@ -673,6 +699,16 @@ function readTransition(cursor: Cursor): void {
     });
   }
   cursor.skip(dataSize);
+  return {
+    dllName,
+    moduleName,
+    dllHandle,
+    moduleId,
+    duration,
+    flags,
+    color,
+    dataSize,
+  };
 }
 
 function readLayerList(cursor: Cursor): LayerRecord[] {
@@ -1048,14 +1084,15 @@ function readObject(cursor: Cursor): ObjectRecord {
     const collectedAnswers: ObjectAnswerRecord[] = [];
     for (let index = 0; index < answerCount; index += 1) {
       const answer = cursor.cstring().text;
-      cursor.u32(); // answer paragraph flags
+      const answerParagraphFlags = cursor.u32();
       collectedAnswers.push({
         text: answer,
         color: [answerRgba & 0xff, (answerRgba >> 8) & 0xff, (answerRgba >> 16) & 0xff],
-        flags: answerFlags,
+        flags: answerParagraphFlags,
         fontHandle: answerFontHandle,
       });
     }
+    void answerFlags; // paragraph defaults: each answer carries its own flags
     text = question;
     textColor = [questionRgba & 0xff, (questionRgba >> 8) & 0xff, (questionRgba >> 16) & 0xff];
     textSize = [boxWidth, boxHeight];
@@ -1259,9 +1296,9 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
   const layers = readLayerList(cursor);
 
   const hasFadeIn = cursor.u8() !== 0;
-  if (hasFadeIn) readTransition(cursor);
+  const fadeIn = hasFadeIn ? readTransition(cursor) : undefined;
   const hasFadeOut = cursor.u8() !== 0;
-  if (hasFadeOut) readTransition(cursor);
+  const fadeOut = hasFadeOut ? readTransition(cursor) : undefined;
 
   const objectCount = cursor.u32();
   if (objectCount > limitValue('maxCollectionCount')) {
@@ -1326,6 +1363,8 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     layers,
     hasFadeIn,
     hasFadeOut,
+    ...(fadeIn === undefined ? {} : { fadeIn }),
+    ...(fadeOut === undefined ? {} : { fadeOut }),
     objects,
     instances,
     events: [],
@@ -1523,14 +1562,18 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     if (playerCount < 0 || playerCount > 64) {
       throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'player count' });
     }
+    const playerControls: PlayerControlRecord[] = [];
     for (let index = 0; index < playerCount; index += 1) {
-      cursor.u32(); // control type
+      const controlType = cursor.u32();
       const keyCount = cursor.i32();
       if (keyCount < 0 || keyCount > 256) {
         throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'player key count' });
       }
-      cursor.skip(keyCount * 4);
+      const keys: number[] = [];
+      for (let keyIndex = 0; keyIndex < keyCount; keyIndex += 1) keys.push(cursor.u32());
+      playerControls.push({ controlType, keys });
     }
+    (partial as { playerControls: readonly PlayerControlRecord[] }).playerControls = playerControls;
 
     const menuBarSize = cursor.u32();
     if (menuBarSize > cursor.remaining) {
@@ -1683,6 +1726,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
       qualifierHandles: partial.qualifierHandles ?? [],
+      playerControls: partial.playerControls ?? [],
       frames,
       stage,
       framesSectionOffset: partial.framesSectionOffset ?? 0,
@@ -1731,6 +1775,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
       qualifierHandles: partial.qualifierHandles ?? [],
+      playerControls: partial.playerControls ?? [],
       frames: partial.frames ?? [],
       stage,
       framesSectionOffset: partial.framesSectionOffset ?? 0,

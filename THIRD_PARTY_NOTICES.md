@@ -15,7 +15,7 @@
 
 ## 2. 生成した Godot プロジェクト（`game/`）
 
-- 第三者コードを同梱しない。Godot の標準ノード（`Node2D`、`Sprite2D`、`AnimatedSprite2D`、`Marker2D`、`ColorRect`）、標準リソース（`SpriteFrames`）、このアプリが生成した PNG とイベント実行用 GDScript だけで構成する。
+- 第三者コードを同梱しない。Godot の標準ノード（`Node2D`、`Sprite2D`、`AnimatedSprite2D`、`Marker2D`、`ColorRect`、`CanvasLayer`、`Control`、`Button`、`VBoxContainer`、`Label`、`Tween`）、標準リソース（`SpriteFrames`）、このアプリが生成した PNG と実行用 GDScript だけで構成する。
 - Godot Engine 自体は同梱しない。利用者が自分の端末で用意する。
 - 生成物の権利は変換元の作品に従う。
 
@@ -41,6 +41,7 @@ Godot 4.5.2 は CI と開発機の検査にだけ使い、成果物には含め�
 |---|---|---|
 | [mfa.ilikefemboys.com](https://mfa.ilikefemboys.com/)（Yunivers） | 文書（著作権は著者） | MFU2 の各構造のフィールド順と意味。事実の記録は `docs/formats/mfu2.md` |
 | [CTFAK](https://github.com/CTFAK/CTFAK) | AGPL-3.0 | チャンク形式・オブジェクト/インスタンス/アニメーション・画像圧縮の確認。**コードは参照のみで複製していない**（AGPL のコードを混入させない） |
+| [Darkwire Software - Fusion 2 Extension List](https://dark-wire.com/storage/extlist.php) | データベース | Clickteam Movement Controller が Andrew Mather 作の built-in 拡張（`clickteam-movement-controller.mfx`、説明「Controller for the Clickteam movements」）であることの確認。コードは使っていない |
 | [Anaconda](https://github.com/fnmwolf/Anaconda) | GPL | チャンク形式の裏取り。**コードは参照のみで複製していない** |
 | [spindlymist/knytt_map_exporter](https://github.com/spindlymist/knytt_map_exporter)（`mmfparser/data/mfa.py`） | GPL-3.0 | 初期調査。ヘッダーの前提（`MMF2`）は実ファイルと一致せず、現在は使っていない |
 | Halo Zero R36S port（Chowdren 由来の Move Safely 2 解析メモと参照実装、および GPL 版 mmfparser の画像デコーダ） | GPL-3.0 | Move Safely 2 の On Safety / Prepare / Commence / Push out / Add / Release と GetFixed の意味、ステップ計算の確認。あわせて RLE 画像のコマンド配置（0 で終端、128 超はリテラル点、1〜128 は次の点の繰り返し、2 バイト行パディング）の確認。**コードは参照のみで複製していない** |

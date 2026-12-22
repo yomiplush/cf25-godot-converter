@@ -3,7 +3,7 @@ import type { EventExpressionIR, EventIR, EventItemIR, ProjectIR } from '../src/
 import { analyzeProjectEvents, evaluateNumericExpression } from '../src/events/semantics.ts';
 import { compileNumericExpression } from '../src/events/expressions.ts';
 import { buildEventRuntimeData } from '../src/events/runtime-data.ts';
-import { eventIr } from './helpers.ts';
+import { eventFeaturesIr, eventIr } from './helpers.ts';
 
 function number(value: number): EventExpressionIR {
   return { objectType: -1, id: 0, value };
@@ -1033,6 +1033,186 @@ describe('qualifiers, backdrop collisions and Move Safely 2', () => {
     const analysis = analyzeProjectEvents(patched);
     const extra = analysis.frames[0]?.lines.find((entry) => entry.event.index === 99);
     expect(extra?.actions[0]).toMatchObject({ supported: false, reason: 'target' });
+  });
+});
+
+describe('score, lives, cursor, Q&A and Move Safely Set Distance', () => {
+  it('compiles score/lives system actions and cursor toggles', () => {
+    const frame = analyzeProjectEvents(eventFeaturesIr()).frames[0];
+    const line = frame?.lines.find((entry) => entry.event.index === 17);
+    expect(line?.actions.map((action) => action.compiled?.kind)).toEqual([
+      'setScore',
+      'addScore',
+      'subScore',
+      'setLives',
+      'addLives',
+      'subLives',
+      'hideCursor',
+      'showCursor',
+    ]);
+    expect(line?.actions[0]?.compiled).toEqual({ kind: 'setScore', value: 120 });
+    expect(line?.actions[2]?.compiled).toEqual({ kind: 'subScore', value: 10 });
+    expect(line?.actions[5]?.compiled).toEqual({ kind: 'subLives', value: 1 });
+    expect(line?.actions[6]?.compiled).toEqual({ kind: 'hideCursor' });
+  });
+
+  it('compiles ASK QUESTION (4:80) at a resolved position', () => {
+    const base = eventFeaturesIr();
+    const line: EventIR = {
+      id: 'frame:2/event:extra',
+      index: 99,
+      flags: 0,
+      conditions: [
+        { objectType: -1, id: -1, flags: 0, parameterCount: 0, parameters: [] },
+      ],
+      actions: [
+        {
+          objectType: 4,
+          id: 80,
+          flags: 0,
+          parameterCount: 1,
+          parameters: [
+            {
+              code: 9,
+              create: {
+                position: {
+                  objectInfoParent: 0xffff,
+                  flags: 0,
+                  x: 30,
+                  y: 40,
+                  slope: 0,
+                  angle: 0,
+                  direction: 0,
+                  typeParent: 0,
+                  objectInfoList: 0,
+                  layer: 0,
+                },
+                objectInstances: 0,
+                objectInfo: 0,
+                targetDefinitionId: 'object:15',
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const patched = {
+      ...base,
+      frames: base.frames.map((frame) =>
+        frame.id === 'frame:2'
+          ? { ...frame, events: [...(frame.events ?? []), line] }
+          : frame,
+      ),
+    };
+    const analysis = analyzeProjectEvents(patched);
+    const extra = analysis.frames[0]?.lines.find((entry) => entry.event.id === 'frame:2/event:extra');
+    expect(extra?.actions[0]?.compiled).toMatchObject({
+      kind: 'askQuestion',
+      createTarget: 'object:15',
+      createPosition: { objectInfoParent: 0xffff, x: 30, y: 40 },
+    });
+  });
+
+  it('compiles Q&A answer conditions with the question object as target', () => {
+    const frame = analyzeProjectEvents(eventFeaturesIr()).frames[0];
+    const line = (index: number) => frame?.lines.find((entry) => entry.event.index === index);
+    expect(line(18)?.conditions[0]?.compiled).toEqual({
+      kind: 'qExact',
+      negate: false,
+      target: 'object:15',
+    });
+    expect(line(19)?.conditions[0]?.compiled).toEqual({
+      kind: 'qFalse',
+      negate: false,
+      target: 'object:15',
+    });
+    expect(line(20)?.conditions[0]?.compiled).toEqual({
+      kind: 'qEqual',
+      negate: false,
+      target: 'object:15',
+      value: 1,
+    });
+    expect(line(18)?.actions[0]?.compiled).toEqual({
+      kind: 'setVar',
+      target: 'object:8',
+      valueIndex: 10,
+      value: 321,
+    });
+  });
+
+  it('serializes Q&A triggers, answer flags and system actions into runtime data', () => {
+    const ir = eventFeaturesIr();
+    const analysis = analyzeProjectEvents(ir);
+    const data = buildEventRuntimeData(ir, analysis, [
+      { frameId: 'frame:2', instanceNodePaths: new Map() },
+    ]);
+    const frame = data.frames[0];
+    const question = frame?.definitions.find((definition) => definition['id'] === 'object:15');
+    expect(question?.['answers']).toEqual([
+      { text: 'Left', flags: 256, correct: true },
+      { text: 'Right', flags: 0, correct: false },
+    ]);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:18')?.triggers,
+    ).toEqual(['qexact:object:15']);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:19')?.triggers,
+    ).toEqual(['qfalse:object:15']);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:20')?.triggers,
+    ).toEqual(['qequal:object:15']);
+    expect(
+      frame?.program.find((node) => node.id === 'frame:2/event:17')?.actions?.map((action) => action.kind),
+    ).toEqual([
+      'setScore',
+      'addScore',
+      'subScore',
+      'setLives',
+      'addLives',
+      'subLives',
+      'hideCursor',
+      'showCursor',
+    ]);
+  });
+
+  it('compiles Move Safely 2 Set Distance action 37:85', () => {
+    const line = analyzeExtraAction({
+      objectType: 37,
+      id: 85,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [{ code: 22, comparison: 0, expressions: [constantExpression(4)] }],
+      targetDefinitionId: 'object:14',
+    });
+    expect(line?.actions[0]?.compiled).toEqual({
+      kind: 'msSetDistance',
+      target: 'object:14',
+      value: 4,
+    });
+    const wrongTarget = analyzeExtraAction({
+      objectType: 37,
+      id: 85,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [{ code: 22, comparison: 0, expressions: [constantExpression(4)] }],
+      targetDefinitionId: 'object:8',
+    });
+    expect(wrongTarget?.actions[0]).toMatchObject({ supported: false, reason: 'target' });
+  });
+
+  it('carries player control bindings into runtime data', () => {
+    const base = eventIr();
+    const ir: ProjectIR = {
+      ...base,
+      playerControls: [{ controlType: 5, keys: [38, 40, 37, 39, 32, 17, 16, 13] }],
+    };
+    const analysis = analyzeProjectEvents(ir);
+    const data = buildEventRuntimeData(ir, analysis, [
+      { frameId: 'frame:2', instanceNodePaths: new Map() },
+    ]);
+    expect(data.playerControls).toEqual([
+      { controlType: 5, keys: [38, 40, 37, 39, 32, 17, 16, 13] },
+    ]);
   });
 });
 

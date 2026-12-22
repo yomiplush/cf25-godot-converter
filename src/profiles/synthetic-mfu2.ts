@@ -9,6 +9,17 @@
  * the document as we read it", never as "real MFAs convert".
  */
 
+export interface SyntheticTransition {
+  readonly dllName?: string;
+  readonly moduleName?: string;
+  readonly dllHandle?: number;
+  readonly moduleId?: string;
+  readonly duration?: number;
+  readonly flags?: number;
+  readonly color?: readonly [number, number, number, number];
+  readonly data?: Uint8Array;
+}
+
 export interface SyntheticFrame {
   readonly name: string;
   readonly width: number;
@@ -19,6 +30,9 @@ export interface SyntheticFrame {
   readonly layers: readonly { readonly name: string; readonly flags: number; readonly scroll: readonly [number, number] }[];
   readonly objects?: readonly SyntheticObject[];
   readonly instances?: readonly SyntheticInstance[];
+  readonly flags?: number;
+  readonly fadeIn?: SyntheticTransition;
+  readonly fadeOut?: SyntheticTransition;
   /** Raw bytes of the frame's event area (version word plus tagged blocks). */
   readonly eventsBytes?: Uint8Array;
 }
@@ -148,6 +162,8 @@ export type SyntheticObject =
       readonly name?: string;
       readonly question?: string;
       readonly answers?: readonly string[];
+      /** Per-answer CParagraph flags (0x0100 = correct answer). */
+      readonly answerFlags?: readonly number[];
       readonly width?: number;
       readonly height?: number;
       readonly fontHandle?: number;
@@ -837,9 +853,9 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
     writer.u32(0); // answer relief
     const answers = object.answers ?? ['Yes', 'No'];
     writer.u32(answers.length);
-    for (const answer of answers) {
+    for (const [answerIndex, answer] of answers.entries()) {
       writer.cstring(answer, unicode);
-      writer.u32(0); // answer paragraph flags
+      writer.u32(object.answerFlags?.[answerIndex] ?? 0); // answer paragraph flags
     }
   } else if (object.kind === 'string') {
     writeObjectHeader(writer, 3, handle, object.name ?? 'String', unicode);
@@ -878,13 +894,28 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
   }
 }
 
+function writeTransition(writer: Writer, transition: SyntheticTransition, unicode: boolean): void {
+  writer.cstring(transition.dllName ?? '', unicode);
+  writer.cstring(transition.moduleName ?? '', unicode);
+  writer.u32(transition.dllHandle ?? 0);
+  const moduleId = transition.moduleId ?? '';
+  writer.ascii(moduleId.padEnd(4, '\0').slice(0, 4));
+  writer.i32(transition.duration ?? 0);
+  writer.u32(transition.flags ?? 0);
+  const [r = 0, g = 0, b = 0, a = 0] = transition.color ?? [];
+  writer.u8(r).u8(g).u8(b).u8(a);
+  const data = transition.data ?? new Uint8Array();
+  writer.u32(data.length);
+  writer.push(data);
+}
+
 function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, unicode: boolean): void {
   writer.u32(1); // handle
   writer.cstring(frame.name, unicode);
   writer.i32(frame.width);
   writer.i32(frame.height);
   writer.u8(frame.background[0]).u8(frame.background[1]).u8(frame.background[2]).u8(frame.background[3]);
-  writer.u32(0); // flags
+  writer.u32(frame.flags ?? 0); // flags
   writer.u32(1000); // maximum object count
   writer.cstring('', unicode); // password
   if (editorBuild < 292) {
@@ -908,8 +939,18 @@ function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, 
     writer.f32(layer.scroll[0]);
     writer.f32(layer.scroll[1]);
   }
-  writer.u8(0); // has fade in
-  writer.u8(0); // has fade out
+  if (frame.fadeIn === undefined) {
+    writer.u8(0);
+  } else {
+    writer.u8(1);
+    writeTransition(writer, frame.fadeIn, unicode);
+  }
+  if (frame.fadeOut === undefined) {
+    writer.u8(0);
+  } else {
+    writer.u8(1);
+    writeTransition(writer, frame.fadeOut, unicode);
+  }
   const objects = frame.objects ?? [];
   writer.u32(objects.length);
   for (const [index, object] of objects.entries()) {

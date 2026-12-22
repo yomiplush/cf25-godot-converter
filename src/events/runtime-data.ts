@@ -72,6 +72,11 @@ export interface EventRuntimeData {
     readonly values: readonly number[];
     readonly strings: readonly string[];
   };
+  /** Application player control bindings (keyboard keys by Fusion bit). */
+  readonly playerControls?: readonly {
+    readonly controlType: number;
+    readonly keys: readonly number[];
+  }[];
 }
 
 export interface RuntimeLayout {
@@ -159,6 +164,12 @@ function compileTree(nodes: readonly LineTree[], analysis: FrameEventAnalysis): 
       }
       if (condition.kind === 'onSafety' && condition.target !== undefined) {
         triggers.add(`safety:${condition.target}`);
+      }
+      if (
+        (condition.kind === 'qExact' || condition.kind === 'qFalse' || condition.kind === 'qEqual') &&
+        condition.target !== undefined
+      ) {
+        triggers.add(`${condition.kind.toLowerCase()}:${condition.target}`);
       }
     }
     for (const child of children) {
@@ -271,6 +282,15 @@ function runtimeDefinition(
       ...(definition.counterMinimum === undefined || definition.counterMaximum === undefined
         ? {}
         : { counterMinimum: definition.counterMinimum, counterMaximum: definition.counterMaximum }),
+      ...(definition.answers === undefined
+        ? {}
+        : {
+            answers: definition.answers.map((answer) => ({
+              text: answer.text,
+              ...(answer.flags === undefined ? {} : { flags: answer.flags }),
+              ...(answer.correct === undefined ? {} : { correct: answer.correct }),
+            })),
+          }),
     };
   }
   return {
@@ -425,5 +445,13 @@ export function buildEventRuntimeData(
         typeof value.value === 'string' ? value.value : String(value.value),
       ),
     },
+    ...(ir.playerControls === undefined
+      ? {}
+      : {
+          playerControls: ir.playerControls.map((control) => ({
+            controlType: control.controlType,
+            keys: control.keys.slice(0, 8),
+          })),
+        }),
   };
 }

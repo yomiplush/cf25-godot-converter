@@ -132,6 +132,13 @@ EvOb handle（`id`）、qualifier id、名前、itemType、メンバー定義 ID
 - Move Safely 2 の式 `37:80` GetX / `37:81` GetY / `37:82` GetFixed / `37:83` Numberofobjects /
   `37:84` Getloopindex / `37:85` GetDistance は、対象が Move Safely 2 のときだけ解釈する。
   GetFixed (37:82) は「現在処理中の保護オブジェクトの固定値」を返す。
+- 拡張 38 の式 `38:135` は、veterok では拡張レコード handle 6（型 38、ファイル
+  `clickteam-movement-controller.mfx`、名前「Clickteam 動作コントローラー」）の
+  **Clickteam Movement Controller** を対象にしている。式は 2 つの引数（fixed value）を取るが、
+  CTFAK の XNA ランタイムは `CRunclickteam_movement_controller` を登録するだけで実装クラスが
+  同梱されておらず、公開表にも意味が無い。そのため解釈せず、式を含む行を
+  `reason: "extension-expression"` で報告する。veterok ではアクション 2:33（PL_Core の
+  アルテラブル値 2 から、点噴気の高さと fixed value を含む式を引く）の 1 件だけが該当する。
 - 単項マイナス/プラス（Fusion では二項の減算/加算と同じ token id）と、`RANDOMRANGE` の引数区切り
   (`-1:-3`)・閉じ括弧 (`-1:-2`) の並びも解釈する。
 
@@ -169,7 +176,7 @@ code 26（PARAM_FRAME）の `short` は SETFRAME のフォールバックとし�
 ビットマスクは 1 bit ならその方向、0 または -1 なら 32 方向、複数 bit なら該当方向からの
 乱択になる（Fusion の `get_Direction` と同じ）。
 
-## 実行する条件・アクション（veterok で発生したもの）
+## 実行する条件・アクション
 
 オブジェクト指向の条件は、そのオブジェクトのインスタンスを選択して絞り込む。
 条件の NOT は選択結果を反転する。`EvOb` でフレームオブジェクトに解決できない参照は実行しない。
@@ -202,6 +209,8 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 2:-1 | 現在のアニメーションフレームの比較 | 動的式を含む |
 | 2:-4 / 2:-14 | Active 同士の重なり | 対象・相手とも単一オブジェクトかグループ。矩形で判定 |
 | 2:-23 / 2:-13 | 背景との重なり | 背景の solid / platform 障害物と、同じレイヤーの対象画像マスク（box は矩形）で判定。2:-13 の 1 回限り（no-repeat）は未再現 |
+| 4:-81 / 4:-82 | Q&A の正解 / 不正解 | 回答クリックで発火するトリガー。QEXACT / QFALSE。対象は回答を持つ Q&A 定義 |
+| 4:-83 | Q&A の回答番号 | 回答クリックで発火するトリガー。1 始まりの回答番号と式を比較（QEQUAL） |
 | 37:-27 | 拡張オブジェクトのアルテラブル値比較 | 汎用 id。Move Safely 2 など |
 | 37:-25 / 37:-24 | 拡張オブジェクトのフラグ | 汎用 id |
 | 37:-81 | Move Safely 2 の On Safety | 保護オブジェクトを 1 ステップ動かすたびに発火するトリガー |
@@ -217,6 +226,9 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | -3:6 | RESTARTLEVEL |
 | -3:7 | CDISPLAY（ディスプレイを指定位置へ中央合わせ。文字列ダイアログではない） |
 | -5:0 | CREATE。生成先定義、位置、親オブジェクト、レイヤーを実行時に解決する |
+| -6:0 / -6:1 | HIDECURSOR / SHOWCURSOR。Godot の `Input.set_mouse_mode` を HIDDEN / VISIBLE にする |
+| -7:0 / -7:4 / -7:6 | SETSCORE / ADDSCORE / SUBSCORE。フレーム内のスコア Label を更新する（プレイヤー別の値は未対応） |
+| -7:1 / -7:5 / -7:7 | SETLIVES / ADDLIVES / SUBLIVES。フレーム内のライフ Label を更新する |
 | -2:0 | PLAYSAMPLE。code 6 などのサンプルハンドルを音声バンクの sound に解決し、`AudioStreamPlayer` プールで再生する。解決できない・原物保存の形式なら未対応 |
 | -2:1 | STOPSAMPLE。同じサンプルの再生を止める |
 | -2:2 | PLAYMUSIC。音楽バンクの music に解決して専用プレイヤーで再生する |
@@ -243,9 +255,27 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 2:57 / 2:58 | 手前へ / 奥へ |
 | 2:59 / 2:60 | MOVE BEFORE / MOVE AFTER（対象オブジェクトを指定） |
 | 7:80 / 7:81 / 7:82 | Counter の設定・加算・減算（動的式） |
+| 4:80 | ASK QUESTION。code 9 の CREATE パラメータから Q&A の定義と位置を解決し、実行時に Q&A インスタンスを作る |
 | 37:31 / 37:32 / 37:33 | 拡張オブジェクトのアルテラブル値（汎用 id） |
 | 37:35 / 37:36 | 拡張オブジェクトのフラグ（汎用 id） |
-| 37:80〜37:84 / 37:86 | Move Safely 2 固有。Prepare / Commence / Stop and push out / Add object（対象とステップ）/ Stop and keep in obstacle / Release。37:85 Set Distance は未対応 |
+| 37:80〜37:86 | Move Safely 2 固有。Prepare / Commence / Stop and push out / Add object（対象とステップ）/ Stop and keep in obstacle / Set Distance / Release。Set Distance は保護中の全オブジェクトの 1 ステップ距離を設定する（拡張の文字列表 25050「01Set Distance %s」、パラメータ説明「Pixel Distance of each 'step'」） |
+
+Q&A の実行:
+
+- 回答 Button のクリックは、その Q&A 定義の `answers` から正解フラグ（COIQnA の回答段落フラグ
+  0x0100）を読み、`qequal:<定義 id>` を 1 回、続けて正解なら `qexact:<定義 id>`、不正解なら
+  `qfalse:<定義 id>` のトリガーを実行する。`QEQUAL` 条件は 1 始まりの回答番号を式と比較する。
+- 回答後は Fusion と同じく Q&A オブジェクトを非表示にして選択から外す。質問中に他のイベントを
+  一時停止する挙動（Fusion の pause/resume）は再現していない。
+- フレームに配置された Q&A はそのまま表示・操作できる。`ASK QUESTION` は位置を指定して
+  新しい Q&A インスタンスを作る（配置済みの Q&A も残る）。
+
+スコア・ライフの実行:
+
+- `SETSCORE` などは、そのフレームの `sourceType` が `score` / `lives` の Label をすべて更新する。
+  Fusion のアプリ全体のスコア値はフレームをまたいで保持しない。`-7` アクションの ObjectInfo
+  （Player ID）と、スコア/ライフオブジェクトの Player フィールドは読むだけで使っていないため、
+  マルチプレイヤーのスコア/ライフは未対応。
 
 Active のアニメーション状態:
 
@@ -274,8 +304,14 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
 - `game/custom/events/events.json`: 実行する行だけをコンパイルしたデータ。
   条件・アクションは `{ kind: "varCompare", target, valueIndex, comparison, value, negate }` のような
   正規化済みの形。グループは `{ kind: "group", groupId, initialActive, children }` の木。
-  親イベントは `children` と `triggers`（`loop:<名前>`、`safety:<Move Safely 2 の定義 id>`）を持つ。
+  親イベントは `children` と `triggers`（`loop:<名前>`、`safety:<Move Safely 2 の定義 id>`、
+  `qexact:<Q&A 定義 id>` / `qfalse:<Q&A 定義 id>` / `qequal:<Q&A 定義 id>`）を持つ。
 - `game/runtime/event_runtime.gd`: 上記 JSON を読んで毎フレーム実行する同梱スクリプト。
+  `playerControls`（プレイヤーごとのキーボード/ジョイスティック割り当て）も読み、
+  `JOYPRESSED` / `JOYPUSHED` のビットを Godot のキー・ジョイスティックから作る。
+- フレームにフェードまたはウィンドウタイトルフラグがある場合は、シーン直下に `FrameFx`
+  （CanvasLayer）を追加し、`res://runtime/frame_runtime.gd` で遷移の ColorRect フェードと
+  ウィンドウタイトルを扱う（`docs/formats/mfu2.md` の「フレーム遷移」）。
 - `game/custom/events/events.json` には、対象定義ごとの `scenePath` / 幅 / 高さ / 原点 /
   アクションポイント / 初期値 / Counter 範囲 / アニメーション / `obstacle` / `collision` /
   `extensionFile`、`frameScenes`（フレーム番号 → シーンパス）、`globals`（値・文字列の初期値）、
@@ -292,9 +328,10 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
 ## 未対応の報告
 
 - `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` を、フレーム × id × 理由
-  （`not-implemented` / `parameters` / `target` / `mask`）ごとに 1 件出す。params は
-  `{ objectType, id, count, reason }`。
+  （`not-implemented` / `parameters` / `target` / `mask` / `extension-expression`）ごとに 1 件出す。
+  params は `{ objectType, id, count, reason }`。
 - 条件もアクションも対応済みだが式が解釈できない場合は `reason: "parameters"`。
+  未実装の拡張オブジェクト式（38:135 など）を含む場合は `reason: "extension-expression"`。
 - グループ参照など対象を解決できない場合は `reason: "target"`。
 - フレームにクイック背景や画像のない障害物があり、背景の衝突形状を実行時に作れない場合は、
   そのフレームの背景衝突条件を `reason: "mask"` にする。
@@ -306,7 +343,7 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
 
 ## 実測（veterok.mfa, 342 イベント行 / 884 条件 / 691 アクション）
 
-今回のラウンドの前後:
+P4 初期実装の前後:
 
 | 項目 | 変更前 | 変更後 |
 |---|---:|---:|
@@ -341,19 +378,63 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
 Add object / Keep in obstacle / Set Distance / Release）である。拡張の同一性は拡張レコードの
 handle で決まる。veterok の Move Safely 2 は handle 5（オブジェクト型 37 = 32 + 5）で、
 プロジェクトの拡張一覧の並び順（先頭から 5 番目、handle 4 は欠番）ではない点に注意する。
-固有側は 37:85 を除いて実行系に実装した。
+固有側はすべて実行系に実装した（37:85 Set Distance は追加ラウンド、下記）。
 
 `Platformer Engine.mfa` は 7 行中 3 行（ALWAYS → CDISPLAY、X 座標比較 → SETX の 2 行）が実行可能で、
 条件 7/7・アクション 7/7 に意味を実装した。式に現れる `-3:11`（フレームの仮想幅）と `-3:12`
 （仮想高さ）はシステム式として実行時に評価する。残りの行は REMARK。`Template.mfa` にはイベントが無い。
 
+## 追加ラウンド（スコア/ライフ・Q&A・フレーム遷移・入力）
+
+veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 / 884、アクション 690 / 691** で、
+2:33 の 38:135 が唯一の未対応として残る。以下の機能は 3 サンプルには出現せず（スコア/ライフの
+システムアクション、Q&A のイベント、カーソルアクション、プレイヤー操作条件）、
+合成フィクスチャと追加したテストで検証した。
+
+対応したもの:
+
+- スコア/ライフ: `-7:0` SETSCORE / `-7:4` ADDSCORE / `-7:6` SUBSCORE / `-7:1` SETLIVES /
+  `-7:5` ADDLIVES / `-7:7` SUBLIVES。値は式（code 22）で、フレーム内の `score` / `lives` Label の
+  カウンター状態と文字列を更新する。
+- Q&A: 回答クリックで `qequal` → `qexact` / `qfalse` の順にトリガーし、`4:-81` QEXACT /
+  `4:-82` QFALSE / `4:-83` QEQUAL を実行する。回答段落の正解フラグ（0x0100）と回答ごとの
+  フラグを読む。`4:80` ASK QUESTION は code 9 の CREATE から Q&A を位置付きで生成する。
+- カーソル: `-6:0` HIDECURSOR / `-6:1` SHOWCURSOR を Godot のマウスモードへ。
+- フレーム遷移: フレームの `hasFadeIn` / `hasFadeOut` の CTransition を読み、`duration`（ms）・
+  `flags`・色・モジュール名/ID を IR に載せる。Godot では `FrameFx` の全画面 ColorRect を
+  指定時間でフェードする近似にし、`W_APPROXIMATE`（`frame-transition-color-fade`）を出す。
+  形状は再現しない。`GOLEVEL` / `RESTARTLEVEL` は現在フレームのフェードアウトを待って
+  シーンを切り替え、移動先フレームのフェードインはそのフレームの `FrameFx` が再生する。
+- ウィンドウタイトル: フレームフラグ 0x0008 のとき `FrameFx` がフレーム名をウィンドウタイトルに
+  設定する。プロジェクト名は従来どおり `project.godot` の `config/name`。
+- プレイヤー操作: `CPlayerCtrl`（control type とキー配列）を読み、IR と実行 JSON に
+  `playerControls` として載せる。`JOYPRESSED` / `JOYPUSHED` は keyboard（type 5）なら
+  8 キーを up/down/left/right/button1..4 のビットに、ジョイスティックなら物理パッドの
+  同じビットに割り当てる。Fusion のビット順（up=1, down=2, left=4, right=8）に合わせた。
+- 読み取り: `Q&A` の回答段落ごとのフラグ、`CPlayerCtrl`、フレームの `CTransition` を追加。
+  `veterok.mfa` のフレーム 4 は fade-in（module 名/ID は空、1010 ms、flags 1、色 0,0,0,0）を
+  持つ。Platformer Engine と Template のフレームはフラグ 0x68 で、そのうち 0x0008 が
+  ウィンドウタイトル表示。プレイヤー操作は 4 人分、キーは 16 個（実行時は先頭 8 個）読める。
+
+未対応・近似:
+
+- `38:135` Clickteam Movement Controller の式は意味が不明なため未対応（`reason:
+  "extension-expression"`）。CTFAK のクラス実装が無く、公開表にも無い。推測で 0 にしない。
+- Q&A の質問中の一時停止（Fusion の pause/resume）は行わず、他のイベントも動き続ける。
+  Q&A のボタンの見た目（レリーフ・回答側の配置フラグ）は再現しない。
+- フレーム遷移は形状（ディゾルブ・ボックスなど）を ColorRect のフェードで近似する。
+- スコア/ライフはフレーム内の Label を更新するだけで、フレームをまたいだ値の保持と
+  プレイヤー別スコアは未対応。
+- プレイヤー操作は `JOYPUSHED` / `JOYPRESSED` にだけ反映する。Fusion の内蔵移動エンジン
+  （プラットフォーム等）は未実装なので、オブジェクトの移動には使われない。
+
 ## 残っている作業
 
 1. 背景衝突の一般化: クイック背景・画像のない障害物の形状化、Fusion のレイヤー 0 固定マスクと
    背景スプライトの区別、回転/拡大/透明色キー、`2:-13` の no-repeat、Active 同士の画像マスク。
-2. 未実装の拡張式（2:33 の 38:135 など）。
+2. 未実装の拡張式（2:33 の 38:135 など）。Clickteam Movement Controller の式表は CTFAK にも公開資料にも無い。
 3. グループ選択と個別定義選択の混在時の厳密な選択規則、スロットに現れない組み込み qualifier。
-4. Move Safely 2 の `37:85` Set Distance。
+4. Move Safely 2 の `37:85` Set Distance は追加ラウンドで実装済み。フレームをまたぐスコア/ライフの保持とプレイヤー別の値。
 5. SETPOS/CREATE の親選択が複数の場合のペアリング、フレーム・レイヤー境界のスクロール制約。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。

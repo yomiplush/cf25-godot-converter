@@ -26,6 +26,14 @@ func _initialize() -> void:
 func _run(instance: Node) -> void:
 	for _index in range(FRAMES):
 		await process_frame
+	# Exercise a Question & Answer object: press its first answer button. The
+	# runtime is expected to translate that into QEQUAL/QEXACT/QFALSE triggers.
+	var buttons: Array = []
+	_find_buttons(instance, buttons)
+	if buttons.size() > 0 and buttons[0] is BaseButton:
+		(buttons[0] as BaseButton).pressed.emit()
+		for _index in range(2):
+			await process_frame
 	var result := {"errors": [], "runtimes": []}
 	var runtimes: Array = []
 	_find_runtimes(instance, runtimes)
@@ -57,6 +65,13 @@ func _find_runtimes(node: Node, out: Array) -> void:
 		out.append(node)
 	for child in node.get_children():
 		_find_runtimes(child, out)
+
+
+func _find_buttons(node: Node, out: Array) -> void:
+	if node is BaseButton:
+		out.append(node)
+	for child in node.get_children():
+		_find_buttons(child, out)
 
 
 func _finish(result: Dictionary) -> void:

@@ -35,6 +35,7 @@ const FIXTURE_JSON = join(ROOT, 'fixtures', 'demo-project.json');
 const VERIFY_SCRIPT_SOURCE = join(ROOT, 'tools', 'godot', 'verify_scene.gd');
 const VERIFY_EVENTS_SOURCE = join(ROOT, 'tools', 'godot', 'verify_events.gd');
 const EVENT_FIXTURE_JSON = join(ROOT, 'fixtures', 'event-project.json');
+const EVENT_FEATURES_JSON = join(ROOT, 'fixtures', 'event-features.json');
 const SAMPLE_POINTS: readonly (readonly [number, number])[] = [
   [0, 0],
   [1, 0],
@@ -332,6 +333,9 @@ interface RuntimeInfoExpectation {
   readonly displayCenter?: readonly [number, number];
   readonly globalsValues?: readonly number[];
   readonly globalsStrings?: readonly string[];
+  readonly mouseMode?: number;
+  readonly questionAnswer?: number;
+  readonly playerControls?: readonly { readonly controlType: number; readonly keys: readonly number[] }[];
 }
 
 interface AcceptanceCase {
@@ -509,6 +513,8 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           requestedFrame?: number;
           displayCenter?: unknown;
           globals?: { values?: unknown; strings?: unknown };
+          mouseMode?: number;
+          playerControls?: unknown;
         };
       }[];
     };
@@ -643,6 +649,18 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           );
         }
       }
+      if (infoExpectation.mouseMode !== undefined && Number(info.mouseMode) !== infoExpectation.mouseMode) {
+        problems.push(
+          `runtime mouse mode: expected ${infoExpectation.mouseMode}, got ${String(info.mouseMode)}`,
+        );
+      }
+      if (infoExpectation.playerControls !== undefined) {
+        if (JSON.stringify(info.playerControls) !== JSON.stringify(infoExpectation.playerControls)) {
+          problems.push(
+            `runtime player controls: expected ${JSON.stringify(infoExpectation.playerControls)}, got ${JSON.stringify(info.playerControls)}`,
+          );
+        }
+      }
     }
     runtimeSummary = `events=${frames.length} runtimes=${eventDump.runtimes.length}`;
     runtimeChecked = true;
@@ -729,6 +747,43 @@ async function main(): Promise<void> {
       displayCenter: [100, 200],
       globalsValues: [10],
       globalsStrings: ['TEST'],
+    },
+  });
+
+  const featureText = readFileSync(EVENT_FEATURES_JSON, 'utf8');
+  const featureValidation = validateIr(JSON.parse(featureText) as unknown);
+  if (!featureValidation.ok || featureValidation.ir === null) {
+    fail(`event feature fixture is not valid IR: ${JSON.stringify(featureValidation.issues)}`);
+  }
+  const featureDemo = await convertIrDocument(featureText, { demo: true });
+  if (!featureDemo.ok) fail(`event feature fixture pipeline failed: ${JSON.stringify(featureDemo.issues)}`);
+  cases.push({
+    label: 'event-features',
+    outcome: featureDemo,
+    runtimeExpectation: [
+      {
+        instanceId: 'frame:2/instance:17',
+        vars: {
+          '10': 321,
+          '11': 111,
+          '12': 0,
+        },
+      },
+      { instanceId: 'frame:2/instance:24', counter: 140 },
+      { instanceId: 'frame:2/instance:25', counter: 6 },
+    ],
+    runtimeInfoExpectation: {
+      requestedFrame: 3,
+      displayCenter: [100, 200],
+      globalsValues: [10],
+      globalsStrings: ['TEST'],
+      mouseMode: 0,
+      playerControls: [
+        { controlType: 5, keys: [38, 40, 37, 39, 32, 17, 16, 13] },
+        { controlType: 5, keys: [38, 40, 37, 39, 16, 17, 32, 13] },
+        { controlType: 5, keys: [38, 40, 37, 39, 16, 17, 32, 13] },
+        { controlType: 5, keys: [38, 40, 37, 39, 16, 17, 32, 13] },
+      ],
     },
   });
 

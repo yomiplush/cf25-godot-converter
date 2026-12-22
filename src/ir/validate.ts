@@ -20,7 +20,10 @@ import {
   type EventParameterIR,
   type EventPositionIR,
   type EventQualifierIR,
+  type PlayerControlIR,
   type ProjectIR,
+  type TextAnswerIR,
+  type TransitionIR,
   type Vec2,
 } from './types.ts';
 
@@ -131,6 +134,62 @@ function readRgb(value: unknown, collector: Collector, path: string): [number, n
     channels.push(channel);
   }
   return [channels[0] ?? 0, channels[1] ?? 0, channels[2] ?? 0];
+}
+
+function readTransitionIR(
+  value: unknown,
+  collector: Collector,
+  path: string,
+): TransitionIR | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    collector.fail('E_IR_INVALID', { path, expected: 'object' }, `ir:${path}`);
+    return undefined;
+  }
+  const readOptionalText = (field: string, maxBytes: number): string | undefined => {
+    const raw = value[field];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'string') {
+      collector.fail('E_IR_INVALID', { path: `${path}.${field}`, expected: 'string' }, `ir:${path}`);
+      return undefined;
+    }
+    if (new TextEncoder().encode(raw).length > maxBytes) {
+      collector.fail('E_LIMIT_EXCEEDED', { path: `${path}.${field}`, limit: 'maxPathBytes' }, `ir:${path}`);
+      return undefined;
+    }
+    return raw;
+  };
+  const dllName = readOptionalText('dllName', 1024);
+  const moduleName = readOptionalText('moduleName', 1024);
+  const moduleId = readOptionalText('moduleId', 8);
+  const durationMs = readInt(value['durationMs'], collector, `${path}.durationMs`, 0, 7_200_000);
+  const flags = readInt(value['flags'], collector, `${path}.flags`, 0, 0xffff_ffff);
+  const dataSize = readInt(value['dataSize'] ?? 0, collector, `${path}.dataSize`, 0, 0x7fff_ffff);
+  const rawColor = value['color'];
+  let color: readonly [number, number, number, number] | undefined;
+  if (!Array.isArray(rawColor) || rawColor.length !== 4) {
+    collector.fail('E_IR_INVALID', { path: `${path}.color`, expected: '[r, g, b, a]' }, `ir:${path}`);
+  } else {
+    const channels: number[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const channel = readInt(rawColor[index], collector, `${path}.color[${index}]`, 0, 255);
+      if (channel === null) break;
+      channels.push(channel);
+    }
+    if (channels.length === 4) color = [channels[0]!, channels[1]!, channels[2]!, channels[3]!];
+  }
+  if (
+    dllName === undefined ||
+    moduleName === undefined ||
+    moduleId === undefined ||
+    durationMs === null ||
+    flags === null ||
+    dataSize === null ||
+    color === undefined
+  ) {
+    return undefined;
+  }
+  return { dllName, moduleName, moduleId, durationMs, flags, color, dataSize };
 }
 
 function readArray(value: unknown, collector: Collector, path: string): unknown[] | null {
@@ -950,6 +1009,7 @@ export function validateIr(document: unknown): IrValidation {
 
   const definitionIds: string[] = [];
   const animationsByDefinition = new Map<number, ActiveAnimationIR[]>();
+  const answersByDefinition = new Map<number, readonly TextAnswerIR[]>();
   const definitionExtras = new Map<
     number,
     {
@@ -1028,6 +1088,41 @@ export function validateIr(document: unknown): IrValidation {
           `ir:${path}`,
         );
       }
+      let answers: TextAnswerIR[] | undefined;
+      if (entry['answers'] !== undefined) {
+        const rawAnswers = readArray(entry['answers'], collector, `${path}.answers`);
+        if (rawAnswers !== null) {
+          answers = [];
+          for (const [answerIndex, rawAnswer] of rawAnswers.entries()) {
+            const answerPath = `${path}.answers[${answerIndex}]`;
+            if (!isRecord(rawAnswer)) {
+              collector.fail('E_IR_INVALID', { path: answerPath, expected: 'object' }, `ir:${answerPath}`);
+              continue;
+            }
+            const answerText = readString(rawAnswer['text'], collector, `${answerPath}.text`, limitValue('maxStringBytes'));
+            const answerColor = readRgb(rawAnswer['color'], collector, `${answerPath}.color`);
+            if (answerText === null || answerColor === null) continue;
+            const flags =
+              rawAnswer['flags'] === undefined
+                ? undefined
+                : readInt(rawAnswer['flags'], collector, `${answerPath}.flags`, 0, 0xffff);
+            const fontSize =
+              rawAnswer['fontSize'] === undefined
+                ? undefined
+                : readInt(rawAnswer['fontSize'], collector, `${answerPath}.fontSize`, 1, 512);
+            answers.push({
+              text: answerText,
+              color: answerColor,
+              ...(fontSize === null || fontSize === undefined ? {} : { fontSize }),
+              ...(flags === null || flags === undefined ? {} : { flags }),
+              ...(typeof rawAnswer['correct'] === 'boolean' ? { correct: rawAnswer['correct'] } : {}),
+            });
+          }
+          if (definitionId !== null && answers.length > 0) {
+            answersByDefinition.set(index, answers);
+          }
+        }
+      }
       if (definitionId !== null) definitionIds.push(definitionId);
       continue;
     }
@@ -1073,6 +1168,9 @@ export function validateIr(document: unknown): IrValidation {
   const eventsByFrame = new Map<string, EventIR[]>();
   const qualifiersByFrame = new Map<string, EventQualifierIR[]>();
   const collisionMasksIncompleteByFrame = new Map<string, boolean>();
+  const fadeInByFrame = new Map<string, TransitionIR>();
+  const fadeOutByFrame = new Map<string, TransitionIR>();
+  const titleInWindowByFrame = new Map<string, boolean>();
   for (const [index, entry] of frames.entries()) {
     const path = `frames[${index}]`;
     if (!isRecord(entry)) {
@@ -1125,6 +1223,25 @@ export function validateIr(document: unknown): IrValidation {
         );
       } else if (frameId !== null && entry['collisionMasksIncomplete']) {
         collisionMasksIncompleteByFrame.set(frameId, true);
+      }
+    }
+    if (entry['fadeIn'] !== undefined) {
+      const transition = readTransitionIR(entry['fadeIn'], collector, `${path}.fadeIn`);
+      if (transition !== undefined && frameId !== null) fadeInByFrame.set(frameId, transition);
+    }
+    if (entry['fadeOut'] !== undefined) {
+      const transition = readTransitionIR(entry['fadeOut'], collector, `${path}.fadeOut`);
+      if (transition !== undefined && frameId !== null) fadeOutByFrame.set(frameId, transition);
+    }
+    if (entry['showTitleInWindow'] !== undefined) {
+      if (typeof entry['showTitleInWindow'] !== 'boolean') {
+        collector.fail(
+          'E_IR_INVALID',
+          { path: `${path}.showTitleInWindow`, expected: 'boolean' },
+          `ir:${path}`,
+        );
+      } else if (frameId !== null && entry['showTitleInWindow']) {
+        titleInWindowByFrame.set(frameId, true);
       }
     }
     if (entry['eventQualifiers'] !== undefined) {
@@ -1214,6 +1331,31 @@ export function validateIr(document: unknown): IrValidation {
     }
   }
 
+  let playerControls: PlayerControlIR[] | undefined;
+  if (document['playerControls'] !== undefined) {
+    const rawControls = readArray(document['playerControls'], collector, 'playerControls');
+    if (rawControls !== null) {
+      playerControls = [];
+      for (const [controlIndex, rawControl] of rawControls.entries()) {
+        const controlPath = `playerControls[${controlIndex}]`;
+        if (!isRecord(rawControl)) {
+          collector.fail('E_IR_INVALID', { path: controlPath, expected: 'object' }, `ir:${controlPath}`);
+          continue;
+        }
+        const controlType = readInt(rawControl['controlType'], collector, `${controlPath}.controlType`, 0, 5);
+        const rawKeys = readArray(rawControl['keys'], collector, `${controlPath}.keys`);
+        if (controlType === null || rawKeys === null) continue;
+        const keys: number[] = [];
+        for (const [keyIndex, rawKey] of rawKeys.entries()) {
+          const key = readInt(rawKey, collector, `${controlPath}.keys[${keyIndex}]`, 0, 255);
+          if (key === null) continue;
+          keys.push(key);
+        }
+        playerControls.push({ controlType, keys });
+      }
+    }
+  }
+
   checkUnique(assetIds, collector, 'assets');
   checkUnique(definitionIds, collector, 'definitions');
   checkUnique(frameIds, collector, 'frames');
@@ -1235,6 +1377,7 @@ export function validateIr(document: unknown): IrValidation {
     frameRate: frameRate ?? 60,
     startFrame: startFrame ?? '',
     ...(globals === undefined ? {} : { globals }),
+    ...(playerControls === undefined ? {} : { playerControls }),
     assets: assets.map((entry) => {
       const record = entry as Record<string, unknown>;
       if (record['kind'] === 'audio') {
@@ -1327,6 +1470,9 @@ export function validateIr(document: unknown): IrValidation {
           ...(typeof record['counterMaximum'] === 'number'
             ? { counterMaximum: record['counterMaximum'] }
             : {}),
+          ...(answersByDefinition.has(definitionIndex)
+            ? { answers: answersByDefinition.get(definitionIndex)! }
+            : {}),
         };
       }
       const extras = definitionExtras.get(definitionIndex) ?? {};
@@ -1386,6 +1532,15 @@ export function validateIr(document: unknown): IrValidation {
           : {}),
         ...(collisionMasksIncompleteByFrame.get(String(record['id'])) === true
           ? { collisionMasksIncomplete: true }
+          : {}),
+        ...(fadeInByFrame.has(String(record['id']))
+          ? { fadeIn: fadeInByFrame.get(String(record['id']))! }
+          : {}),
+        ...(fadeOutByFrame.has(String(record['id']))
+          ? { fadeOut: fadeOutByFrame.get(String(record['id']))! }
+          : {}),
+        ...(titleInWindowByFrame.get(String(record['id'])) === true
+          ? { showTitleInWindow: true }
           : {}),
       };
     }),

@@ -30,6 +30,15 @@ export interface ProjectIR {
   readonly instances: readonly InstanceIR[];
   /** Project-level global values/strings, when the reader decoded them. */
   readonly globals?: ProjectGlobalsIR;
+  /** Application-level player control bindings, when the reader decoded them. */
+  readonly playerControls?: readonly PlayerControlIR[];
+}
+
+export interface PlayerControlIR {
+  /** ECtrlType: 0 mouse, 1-4 joystick 1-4, 5 keyboard. */
+  readonly controlType: number;
+  /** Virtual-key codes in Fusion's up/down/left/right/button order. */
+  readonly keys: readonly number[];
 }
 
 export interface ProjectGlobalsIR {
@@ -212,7 +221,8 @@ export interface TextDefinitionIR {
   readonly counterMaximum?: number;
   /**
    * Question & Answer objects: the answer buttons. The question itself is the
-   * Label text above. Button clicks are not wired to Fusion events.
+   * Label text above. A click runs the QEXACT / QFALSE / QEQUAL events for
+   * this definition.
    */
   readonly answers?: readonly TextAnswerIR[];
 }
@@ -222,6 +232,10 @@ export interface TextAnswerIR {
   readonly color: readonly [number, number, number];
   readonly fontSize?: number;
   readonly font?: LabelFontIR;
+  /** COIQnA paragraph flags. 0x0100 marks the correct answer. */
+  readonly flags?: number;
+  /** True for the answer Fusion treats as correct (flags & 0x0100). */
+  readonly correct?: boolean;
 }
 
 export interface LabelFontIR {
@@ -285,6 +299,21 @@ export interface EventQualifierIR {
   readonly definitionIds: readonly string[];
 }
 
+/** A parsed CTransition (frame fade-in/out or object fade). */
+export interface TransitionIR {
+  /** Transition provider file (usually cctrans.dll); may be empty. */
+  readonly dllName: string;
+  readonly moduleName: string;
+  readonly moduleId: string;
+  /** Duration in milliseconds as stored by Fusion. */
+  readonly durationMs: number;
+  /** Bit 0 says the transition uses `color`. Bit 1 is the Unicode flag. */
+  readonly flags: number;
+  /** RGBA; the alpha channel is not used by Fusion's transition colours. */
+  readonly color: readonly [number, number, number, number];
+  readonly dataSize: number;
+}
+
 export interface FrameIR {
   readonly id: string;
   /** 1-based order shown in Fusion. */
@@ -309,6 +338,12 @@ export interface FrameIR {
    * silently testing an incomplete mask.
    */
   readonly collisionMasksIncomplete?: boolean;
+  /** Fade-in transition played when the frame starts. */
+  readonly fadeIn?: TransitionIR;
+  /** Fade-out transition played when the frame is left. */
+  readonly fadeOut?: TransitionIR;
+  /** Frame flag 0x0008: show the frame name in the window caption. */
+  readonly showTitleInWindow?: boolean;
   readonly sourceRange?: ByteRange;
 }
 

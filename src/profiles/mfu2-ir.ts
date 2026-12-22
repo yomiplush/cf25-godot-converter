@@ -34,8 +34,10 @@ import type {
   InstanceIR,
   LabelFontIR,
   LayerIR,
+  PlayerControlIR,
   ProjectIR,
   TextDefinitionIR,
+  TransitionIR,
 } from '../ir/types.ts';
 import {
   analyzeProjectEvents,
@@ -57,7 +59,14 @@ import type {
   EventPositionRecord,
   EventRecord,
 } from './mfu2-events.ts';
-import type { AudioRecord, FontRecord, ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
+import type {
+  AudioRecord,
+  FontRecord,
+  ImageRecord,
+  Mfu2Project,
+  ObjectRecord,
+  TransitionRecord,
+} from './mfu2.ts';
 
 export interface PreservedBlock {
   readonly path: string;
@@ -474,6 +483,20 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       convertEvent(event, eventIndex, frameId, resolveEventTarget),
     );
 
+    const fadeIn = frame.fadeIn === undefined ? undefined : transitionIR(frame.fadeIn);
+    const fadeOut = frame.fadeOut === undefined ? undefined : transitionIR(frame.fadeOut);
+    if (fadeIn !== undefined || fadeOut !== undefined) {
+      // Fusion's transition modules draw arbitrary shapes (dissolve, box,
+      // ...). The generated project uses a full-screen colour overlay tween
+      // for every transition, so say so instead of pretending it is exact.
+      issues.push(
+        issue(
+          'W_APPROXIMATE',
+          { effect: 'frame-transition-color-fade' },
+          { sourceId: frameId },
+        ),
+      );
+    }
     frames.push({
       id: frameId,
       index: frameIndex + 1,
@@ -488,6 +511,9 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ...(events.length === 0 ? {} : { events }),
       ...(eventQualifiers.length === 0 ? {} : { eventQualifiers }),
       ...(collisionMasksIncomplete ? { collisionMasksIncomplete: true } : {}),
+      ...(fadeIn === undefined ? {} : { fadeIn }),
+      ...(fadeOut === undefined ? {} : { fadeOut }),
+      ...((frame.flags & 0x0008) === 0 ? {} : { showTitleInWindow: true }),
     });
   }
 
@@ -567,6 +593,16 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         value: value.value,
       })),
     },
+    ...(project.playerControls.length === 0
+      ? {}
+      : {
+          playerControls: project.playerControls.map(
+            (control): PlayerControlIR => ({
+              controlType: control.controlType,
+              keys: control.keys,
+            }),
+          ),
+        }),
   };
   const analysis = analyzeProjectEvents(ir);
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
@@ -909,6 +945,23 @@ function paletteSignature(palette: readonly (readonly [number, number, number])[
   return palette.map(([red, green, blue]) => `${red},${green},${blue}`).join(';');
 }
 
+function transitionIR(record: TransitionRecord): TransitionIR {
+  return {
+    dllName: record.dllName,
+    moduleName: record.moduleName,
+    moduleId: record.moduleId,
+    durationMs: Math.max(0, Math.trunc(record.duration)),
+    flags: record.flags,
+    color: [
+      Math.min(255, Math.max(0, record.color[0])),
+      Math.min(255, Math.max(0, record.color[1])),
+      Math.min(255, Math.max(0, record.color[2])),
+      Math.min(255, Math.max(0, record.color[3])),
+    ],
+    dataSize: record.dataSize,
+  };
+}
+
 function obstacleRoleForObject(object: ObjectRecord): 'solid' | 'platform' | undefined {
   if (object.type === 0 || object.type === 1) {
     if (object.obstacleType === 1) return 'solid';
@@ -1218,6 +1271,8 @@ function buildDefinition(
         text: answer.text,
         color,
         ...(answerFont === undefined ? {} : { font: answerFont, fontSize: answerFont.size }),
+        ...(answer.flags === undefined ? {} : { flags: answer.flags }),
+        ...(answer.flags === undefined ? {} : { correct: (answer.flags & 0x0100) !== 0 }),
       };
     });
     const stringAlignment =
@@ -1226,15 +1281,6 @@ function buildDefinition(
         : object.type === 7 || object.type === 5 || object.type === 6
           ? ({ alignment: 'right', verticalAlignment: 'center' } as const)
           : {};
-    if (object.type === 4 && (answers?.length ?? 0) > 0) {
-      issues.push(
-        issue(
-          'W_APPROXIMATE',
-          { effect: 'qna-buttons-noninteractive' },
-          { sourceId: definitionId },
-        ),
-      );
-    }
     if (object.type === 8) {
       issues.push(
         issue('W_APPROXIMATE', { effect: 'rtf-formatting' }, { sourceId: definitionId }),

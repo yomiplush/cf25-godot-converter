@@ -188,9 +188,9 @@ Fusion のイベントを IR に載せ、対応した条件・アクションだ
 - Active: `SETPOS`（絶対・親相対）、`SETX`/`SETY`、`SETDIRECTION`、`FORCEDIRECTION`、`SETANIMATION`、`FORCEANIMATION`、`STOPANIMATION`、`STARTANIMATION`、`FORCEANIMATIONSPEED`、`RESTOREANIMATION`、`RESTOREDIRECTION`、`RESTOREANIMATIONSPEED`、`SETFRAME`、`RESTOREFRAME`、`DESTROY`、`HIDE`/`SHOW`、`SET`/`ADD`/`SUB` アルテラブル値、`SET`/`CLEAR` フラグ、`MOVE TO BACK`/`FRONT`、`MOVE BEFORE`/`AFTER`、`SETSPEED`、`SETDECELERATION`、`LOOKAT`、`CREATE`。対象がグループの場合は全メンバーのインスタンスへ適用する。
 - Counter: 設定・加算・減算。
 - 音声: `PLAYSAMPLE`/`STOPSAMPLE`/`PLAYMUSIC`/`STOPMUSIC`/`PLAYLOOPSAMPLE`/`PLAYLOOPMUSIC`（音声・フォント節）。
-- 拡張オブジェクト: `37:31`/`37:32`/`37:33`（アルテラブル値）、`37:35`/`37:36`（フラグ）。Move Safely 2 固有は `37:80` Prepare / `37:81` Commence / `37:82` Stop and push out / `37:83` Add object / `37:84` Stop and keep in obstacle / `37:86` Release。`37:85` Set Distance は未対応（veterok では未使用）。
+- 拡張オブジェクト: `37:31`/`37:32`/`37:33`（アルテラブル値）、`37:35`/`37:36`（フラグ）。Move Safely 2 固有は `37:80` Prepare / `37:81` Commence / `37:82` Stop and push out / `37:83` Add object / `37:84` Stop and keep in obstacle / `37:86` Release。`37:85` Set Distance は追加ラウンドで対応（下記）。
 
-### 今回のラウンドの前後（veterok.mfa）
+### P4 初期実装の前後（veterok.mfa）
 
 | 項目 | 変更前 | 変更後 |
 |---|---:|---:|
@@ -236,7 +236,7 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 - クイック背景、画像のない障害物、障害物指定のある文字列/カウンター等は実行時の衝突形状を持たない。そのフレームの背景衝突条件は `reason: "mask"` として実行しない。
 - Active 同士の衝突は従来どおり AABB 矩形で、画像マスクは使わない。
 - グループ（qualifier）のメンバーは、オブジェクトの qualifier スロットに id が入っているものだけを解決する。スロットに現れない組み込み qualifier は対象未解決のまま。グループの選択は `qualifier:<EvOb handle>` の合成 target で別に保持し、同じインスタンスに対する個別定義の選択とは自動的には混ざらない。
-- Move Safely 2 の `37:85` Set Distance は未対応。保護オブジェクトの移動は整数座標で行い、ステップが 1 未満なら 1 に丸める。`37:-81` は Move Safely 2 の定義を対象にした場合だけ対応する。
+- Move Safely 2 の `37:85` Set Distance は追加ラウンドで対応した。保護オブジェクトの移動は整数座標で行い、ステップが 1 未満なら 1 に丸める。`37:-81` は Move Safely 2 の定義を対象にした場合だけ対応する。
 - アニメーション復元（2:20 など）は既定アニメーション（初期 index、通常 0）へ戻す近似。アニメーション速度の強制は SpriteFrames の `speed_scale` 近似。
 - 高速ループは上限 100000 回。無限ループ（負の回数）は未対応として報告する。
 - フレーム切替は生成プロジェクトで `change_scene_to_file` を要求する。Godot の検証ハーネスでは現在シーンが無いため要求の記録だけになる。
@@ -389,7 +389,7 @@ MIDI の原物保存と警告を確認している。
   プロジェクトの初期値を表示する Label、フォーマット済みテキストを抽出テキストの Label、
   サブアプリを `[Sub-Application]` Label、固形/グラデーションのクイック背景を色 1 の
   `ColorRect` にする。JPEG は `ImageAssetIR.source = encoded` として原本を保持する。
-  近似は `W_APPROXIMATE`（`qna-buttons-noninteractive`、`rtf-formatting`、
+  近似は `W_APPROXIMATE`（`rtf-formatting`、
   `sub-application-placeholder`、`quick-backdrop-gradient` / `-shape` / `-border`、
   `jpeg-preview-omitted`、`jpeg-transparency`、`rle-variant-0x...`、
   `palette-image-shared-across-palettes`）で報告する。
@@ -451,17 +451,141 @@ node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
   変換後の Godot シーンでは `.jpg` を Godot のインポーターが読み込む。
 - 同じパレット画像が複数フレームで別パレットを使う場合は最初のフレームのパレットで固定し、
   `palette-image-shared-across-palettes` を出す。パレットのインデックスが範囲外の画素は黒にする。
-- Q&A の回答 Button は Fusion のイベントへ接続していない。質問・回答のレリーフや回答側の
-  配置フラグは Label / Button の配置に反映しない。
+- Q&A の回答 Button は追加ラウンドで Fusion のイベント（QEXACT / QFALSE / QEQUAL）へ接続した。
+  質問・回答のレリーフや回答側の配置フラグは Label / Button の配置に反映しない。
 - RTF はプレーンテキストと最初のフォント/サイズだけを使い、色・太字/斜体の途中変更・表・
   画像・リンク・段落の書式は捨てる。
 - サブアプリは埋め込まず `[Sub-Application]` Label にする。内部フレームハンドルは読むが使わない。
 - クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形で近似する。
   motif で画像が無い場合は空プレースホルダーにする。
-- スコア・ライフは初期値の Label で、Fusion の `SETSCORE` / `ADDSCORE` / `SUBSCORE` /
-  `SETLIVES` / `ADDLIVES` / `SUBLIVES` アクションやラベルの実行時更新は未実装。
+- スコア・ライフは初期値の Label で、追加ラウンドでフレーム内の `SETSCORE` / `ADDSCORE` /
+  `SUBSCORE` / `SETLIVES` / `ADDLIVES` / `SUBLIVES` によるラベル更新に対応した（下記）。
   Counter の 7:80〜7:82 は従来どおり実行できる。
 - 公開資料が定義しないオブジェクト型 10〜31 は推測せず停止する。
+
+## P4 追加: スコア/ライフ・Q&A・フレーム遷移・入力（追加ラウンド） — 部分合格
+
+スコア/ライフのシステムアクション、Q&A の回答イベント、フレーム遷移、カーソル、ウィンドウ
+タイトル、プレイヤー操作の読み取りを追加した。**3 サンプルのイベント対応数は前回と同じ**
+（veterok: 実行可能 251 / 342 行、条件 884 / 884、アクション 690 / 691）。追加した機能は
+いずれも 3 サンプルのイベントには出現せず、合成フィクスチャと Godot 受入で検証した。
+
+### 実装したもの
+
+- `src/profiles/mfu2.ts`: フレームの CTransition を `dllName` / `moduleName` / `moduleId` /
+  `duration` / `flags` / 色 / data size として保持し、`FrameRecord.fadeIn` / `fadeOut` に載せる。
+  フレームのフラグ 0x0008 を IR の `showTitleInWindow` にする。インストーラ後の
+  `CPlayerCtrl`（control type とキー配列）を `Mfu2Project.playerControls` に読む。
+  Q&A の回答段落ごとの flags を読み、0x0100 を正解として IR に渡す（以前は回答列全体の
+  共通フラグを全回答に付けていた）。
+- `src/profiles/mfu2-ir.ts`: `FrameIR.fadeIn` / `fadeOut` / `showTitleInWindow`、
+  `ProjectIR.playerControls`、`TextAnswerIR.flags` / `correct` を追加。フレーム遷移には
+  `W_APPROXIMATE`（`frame-transition-color-fade`）を出す。Q&A の
+  `qna-buttons-noninteractive` 警告はボタンをイベントへ接続したため削除した。
+- `src/ir/types.ts` / `src/ir/validate.ts`: `TransitionIR`、`PlayerControlIR`、
+  `FrameIR` の遷移・タイトル、`TextAnswerIR` の flags/correct を追加。旧 IR は有効。
+- `src/events/semantics.ts`: スコア/ライフの `-7:0` SETSCORE / `-7:4` ADDSCORE /
+  `-7:6` SUBSCORE / `-7:1` SETLIVES / `-7:5` ADDLIVES / `-7:7` SUBLIVES、カーソルの
+  `-6:0` HIDECURSOR / `-6:1` SHOWCURSOR、Move Safely 2 の `37:85` Set Distance、
+  Q&A の `4:80` ASK QUESTION と `4:-81` QEXACT / `4:-82` QFALSE / `4:-83` QEQUAL を追加。
+  未実装の拡張式は `reason: "extension-expression"` で区別する（veterok の 2:33 はこの理由）。
+- `src/events/runtime-data.ts`: Q&A の回答（正解フラグ付き）を定義データへ、Q&A トリガー
+  `qexact` / `qfalse` / `qequal` を `triggers` へ、`playerControls` を実行 JSON へ追加。
+- `src/godot/event-runtime.ts`: スコア/ライフの Label 更新、カーソル操作、Q&A の回答
+  Button 接続（`QEXACT` / `QFALSE` / `QEQUAL` を発火）、`ASK QUESTION` の Q&A 生成、
+  `Set Distance` の保護オブジェクトのステップ更新、プレイヤー操作による
+  `JOYPRESSED` / `JOYPUSHED` のビット生成（Fusion の up=1, down=2, left=4, right=8 順に修正）。
+  `GOLEVEL` / `RESTARTLEVEL` は `FrameFx` にフェードアウトを依頼する。
+- `src/godot/frame-runtime.ts`（新規） / `src/godot/build.ts`: フレームに `FrameFx`
+  （CanvasLayer + `res://runtime/frame_runtime.gd`）を追加。CTransition の duration と色で
+  全画面 ColorRect をフェードし、フレーム名をウィンドウタイトルに設定する。遷移の形状は
+  再現しないため必ず `frame-transition-color-fade` の近似警告を出す。
+- テスト: `tests/events.test.ts` にスコア/ライフ・カーソル・Q&A 条件と ASK QUESTION・
+  Set Distance・playerControls の 6 件、`tests/mfu2.test.ts` に遷移・タイトルフラグ・
+  プレイヤー操作・Q&A 回答フラグの 1 件を追加。`fixtures/event-features.json` を新設し、
+  `tools/test-fixtures.ts` に `event-features` 受入を追加。`verify_events.gd` は Q&A の
+  回答 Button を押してトリガーを発生させ、`get_runtime_info()` はマウスモードと
+  playerControls を返す。
+- ドキュメント: `docs/formats/mfu2-events.md`、`docs/formats/mfu2.md`、`README.md` を更新。
+
+### 今回の前後（veterok.mfa）
+
+| 項目 | 前 | 後 |
+|---|---:|---:|
+| 実行可能なイベント行 | 251 / 342 | **251 / 342** |
+| 条件の意味実装 | 884 / 884 | **884 / 884** |
+| アクションの意味実装 | 690 / 691 | **690 / 691** |
+| 実行された条件出現 | 793 / 884 | **793 / 884** |
+| 実行されたアクション出現 | 600 / 691 | **600 / 691** |
+
+イベント対応数が変わらないのは、追加した機能が veterok のイベントに無いため。唯一の
+未対応行はアクション 2:33（式に 38:135 を含む）で、理由が `parameters` から
+`extension-expression` に具体的になった。veterok のフレーム 4 は fade-in を持つが、
+イベント数とは別のプレゼンテーション。
+
+### 実サンプルでの確認
+
+- `veterok.mfa`: フレーム 4 に fade-in（DLL/モジュール名・ID は空、1010 ms、flags 1、
+  色 0,0,0,0、data size 0）。フレーム 2・3 と Platformer/Template のフレームはフラグ 0x68
+  （0x0008 のウィンドウタイトル表示を含む）。プレイヤー操作は 4 人分、各 16 キー
+  （`controlType` はすべて 5 = keyboard）。
+- `veterok.mfa` に Q&A オブジェクト、スコア/ライフのシステムアクション、カーソルアクション、
+  `JOYPRESSED` 以外の追加機能は出てこなかった。3 サンプルのイベント対応は従来のまま。
+- ローカルに以前の 163 ファイルの corpus は見つからなかった。`find` で見つかった `.mfa` は
+  重複を除くと 4 本（veterok、Platformer Engine、Template、CTFAK 同梱 template）。4 本の
+  `W_EVENT_*_UNSUPPORTED` 集計は `action 2:33 / reason: extension-expression / count 1` だけで、
+  実装可能な上位 ID は無い。追加分はサンプルに出現しない。
+
+### 残っていること・制限
+
+- 38:135 は Clickteam Movement Controller（型 38、veterok では拡張 handle 6、
+  `clickteam-movement-controller.mfx`、名前「Clickteam 動作コントローラー」）の式で、2 つの
+  fixed value を引数に取る。CTFAK の XNA ランタイムは `CRunclickteam_movement_controller` を
+  登録するが実装クラスが同梱されず、公開表にも式の意味が無い。追加の調査用の資料でも
+  確認できなかったため実装しない。推測で 0 や固定値には置き換えない。
+- Q&A は回答クリックで QEXACT / QFALSE / QEQUAL を発火し、ASK QUESTION は指定位置に Q&A を
+  生成する。Fusion の質問中の pause / resume は再現しない。Q&A のボタンのレリーフ・回答側の
+  配置フラグは再現しない。
+- フレーム遷移は ColorRect のフェードで、ディゾルブ・ボックス等の形状は再現しない。
+  `GOLEVEL` による fade-out は実装したが、Godot の受入ハーネスは `current_scene` を持たない
+  ため、シーン切替そのものは自動で実行されていない。移動先の fade-in はそのフレームの
+  `FrameFx` が行う。
+- スコア/ライフはフレーム内の全 `score` / `lives` Label を更新する。アプリ全体の値の
+  フレーム間保持、Player ID ごとの値、スコア/ライフの条件（`-7:-2` / `-7:-3` / `-7:-5`）は
+  未対応。
+- プレイヤー操作は `JOYPRESSED` / `JOYPUSHED` にだけ使い、Fusion の内蔵移動エンジンには
+  使っていない。`control type` が 1〜4 のときは物理パッドの device 0〜3 をそのまま使う。
+- 実ファイルに無い経路（Q&A のイベント、スコア/ライフのアクション、カーソル、フレーム遷移
+  以外の遷移、複数プレイヤーのスコア）は合成データだけで検証している。
+
+### 実行した検証
+
+```sh
+npm run typecheck
+npm run test        # 206 tests passed（前回 199 + 今回 7）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed（Chromium 7 + Firefox 7）
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/veterok.mfa"
+# demo-ir:                   PASS scenes=3  textures=1  nodes=22   zipBytes=5302   events=0
+# event-ir:                  PASS scenes=10 textures=1  nodes=60   zipBytes=27833  events=1 runtimes=1
+# event-features:            PASS scenes=13 textures=1  nodes=79   zipBytes=30779  events=1 runtimes=1
+# synthetic-mfu2:            PASS scenes=4  textures=2  nodes=24   zipBytes=29004  events=1 runtimes=1
+# synthetic-objects-images:  PASS scenes=10 textures=3  nodes=73   zipBytes=12967  events=0
+# real-mfa:                  PASS scenes=94 textures=564 nodes=1113 zipBytes=923878 events=4 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/Platformer Engine.mfa"
+# real-mfa: PASS scenes=14 textures=18 nodes=536 zipBytes=242256 events=1 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
+# real-mfa: PASS scenes=2 textures=0 nodes=7 zipBytes=6740 events=0
+```
+
+`event-features` は通常の `event-ir` に、スコア 140 / ライフ 6 を更新する `-7` アクション、
+カーソルの HIDE/SHOW、フェード付きフレーム、`FrameFx`、QEXACT/QFALSE/QEQUAL のトリガー、
+`ASK QUESTION` で生成した Q&A の回答 Button 押下を含む。プレイヤーのアルテラブル値 10 が
+321、11 が 111、12 が 0 のままになることを確認する。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 

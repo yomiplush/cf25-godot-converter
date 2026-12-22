@@ -20,6 +20,11 @@ import {
   EVENT_RUNTIME_SCRIPT_PATH,
 } from './event-runtime.ts';
 import {
+  FRAME_RUNTIME_GD,
+  FRAME_RUNTIME_RESOURCE_PATH,
+  FRAME_RUNTIME_SCRIPT_PATH,
+} from './frame-runtime.ts';
+import {
   bool,
   color,
   str,
@@ -241,6 +246,16 @@ export function buildGodotProject(
     analysis.frames
       .filter((frame) => frame.stats.executableLines > 0)
       .map((frame) => frame.frameId),
+  );
+  const framesWithFx = new Set(
+    ir.frames
+      .filter(
+        (frame) =>
+          frame.fadeIn !== undefined ||
+          frame.fadeOut !== undefined ||
+          frame.showTitleInWindow === true,
+      )
+      .map((frame) => frame.id),
   );
   const layouts: RuntimeLayout[] = [];
   let transparentPixels = 0;
@@ -728,6 +743,7 @@ export function buildGodotProject(
       assetPathById,
       issues,
       attachRuntime: framesWithProgram.has(frame.id),
+      attachFrameFx: framesWithFx.has(frame.id),
     });
     layouts.push({ frameId: frame.id, instanceNodePaths: built.instanceNodePaths });
     files.push({
@@ -754,6 +770,16 @@ export function buildGodotProject(
       bytes: encodeText(`${JSON.stringify(runtimeData, null, 2)}\n`),
       mediaType: 'application/json',
       sourceIds: runtimeData.frames.map((frame) => frame.frameId),
+      state: 'runtime',
+    });
+  }
+
+  if (framesWithFx.size > 0) {
+    files.push({
+      path: FRAME_RUNTIME_SCRIPT_PATH,
+      bytes: encodeText(FRAME_RUNTIME_GD),
+      mediaType: 'text/plain',
+      sourceIds: [...framesWithFx],
       state: 'runtime',
     });
   }
@@ -818,6 +844,7 @@ interface FrameBuildContext {
   readonly assetPathById: ReadonlyMap<string, string>;
   readonly issues: Issue[];
   readonly attachRuntime: boolean;
+  readonly attachFrameFx: boolean;
 }
 
 function buildFrameScene(
@@ -990,6 +1017,59 @@ function buildFrameScene(
         siblingIndex: 0,
       });
     }
+  }
+
+  if (context.attachFrameFx) {
+    const scriptId = resourceId('Script', FRAME_RUNTIME_RESOURCE_PATH, used);
+    extResources.push({
+      type: 'Script',
+      path: FRAME_RUNTIME_RESOURCE_PATH,
+      id: scriptId,
+    });
+    const fadeIn = frame.fadeIn;
+    const fadeOut = frame.fadeOut;
+    const frameFxProps: (readonly [string, PropValue])[] = [
+      ['script', extResource(scriptId)],
+    ];
+    if (fadeIn !== undefined) {
+      frameFxProps.push(['fade_in_duration_ms', num(fadeIn.durationMs)]);
+      frameFxProps.push([
+        'fade_in_color',
+        color(
+          toColorChannel(fadeIn.color[0]),
+          toColorChannel(fadeIn.color[1]),
+          toColorChannel(fadeIn.color[2]),
+          1,
+        ),
+      ]);
+    }
+    if (fadeOut !== undefined) {
+      frameFxProps.push(['fade_out_duration_ms', num(fadeOut.durationMs)]);
+      frameFxProps.push([
+        'fade_out_color',
+        color(
+          toColorChannel(fadeOut.color[0]),
+          toColorChannel(fadeOut.color[1]),
+          toColorChannel(fadeOut.color[2]),
+          1,
+        ),
+      ]);
+    }
+    frameFxProps.push(['window_title', str(frame.name)]);
+    frameFxProps.push(['title_in_window', bool(frame.showTitleInWindow === true)]);
+    nodes.push({
+      name: 'FrameFx',
+      type: 'CanvasLayer',
+      parent: '.',
+      props: frameFxProps,
+    });
+    expectedNodes.push({
+      path: `${rootName}/FrameFx`,
+      type: 'CanvasLayer',
+      siblingIndex: layerSibling,
+    });
+    layerSibling += 1;
+    if (state === 'native') state = 'runtime';
   }
 
   if (context.attachRuntime) {

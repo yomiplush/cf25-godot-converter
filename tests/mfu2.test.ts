@@ -978,7 +978,6 @@ describe('mfu2ToConversion', () => {
       .map((entry) => entry.params?.['effect']);
     expect(effects).toEqual(
       expect.arrayContaining([
-        'qna-buttons-noninteractive',
         'rtf-formatting',
         'sub-application-placeholder',
         'quick-backdrop-gradient',
@@ -986,6 +985,85 @@ describe('mfu2ToConversion', () => {
     );
     expect(conversion?.issues.map((entry) => entry.code)).not.toContain('W_UNSUPPORTED_ELEMENT');
     expect(conversion?.issues.map((entry) => entry.code)).not.toContain('I_PLACEHOLDER_OBJECTS');
+  });
+
+  it('reads frame transitions, title flags, player controls and Q&A answer flags', () => {
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'Fade',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255],
+          layers: [{ name: 'L', flags: 0x01, scroll: [1, 1] }],
+          flags: 0x0008,
+          fadeIn: {
+            dllName: 'cctrans.dll',
+            moduleName: 'Fade',
+            moduleId: 'FADE',
+            duration: 500,
+            flags: 1,
+            color: [10, 20, 30, 0],
+          },
+          fadeOut: { duration: 250, flags: 1, color: [1, 2, 3, 255] },
+          objects: [
+            {
+              kind: 'question-answer',
+              handle: 1,
+              name: 'Quiz',
+              question: 'Pick one',
+              answers: ['Right', 'Wrong'],
+              answerFlags: [0x0100, 0],
+            },
+          ],
+          instances: [{ objectHandle: 1, x: 10, y: 10 }],
+        },
+      ],
+    });
+    const read = readMfu2(bytes);
+    const project = read.project;
+    expect(project).not.toBeNull();
+    const frame = project?.frames[0];
+    expect(frame?.fadeIn).toMatchObject({
+      dllName: 'cctrans.dll',
+      moduleName: 'Fade',
+      moduleId: 'FADE',
+      duration: 500,
+      flags: 1,
+      color: [10, 20, 30, 0],
+    });
+    expect(frame?.fadeOut).toMatchObject({ duration: 250, color: [1, 2, 3, 255] });
+    expect(frame?.flags).toBe(0x0008);
+    expect(project?.playerControls).toHaveLength(4);
+    expect(project?.playerControls[0]?.keys).toHaveLength(8);
+    const qna = frame?.objects.find((object) => object.type === 4);
+    expect(qna?.answers?.map((answer) => answer.flags)).toEqual([0x0100, 0]);
+
+    const conversion = project === null || project === undefined ? null : mfu2ToConversion(bytes, project);
+    const irFrame = conversion?.ir.frames[0];
+    expect(irFrame?.fadeIn).toEqual({
+      dllName: 'cctrans.dll',
+      moduleName: 'Fade',
+      moduleId: 'FADE',
+      durationMs: 500,
+      flags: 1,
+      color: [10, 20, 30, 0],
+      dataSize: 0,
+    });
+    expect(irFrame?.showTitleInWindow).toBe(true);
+    const qnaDefinition = conversion?.ir.definitions.find((definition) => definition.name === 'Quiz');
+    expect(qnaDefinition).toMatchObject({ kind: 'text', sourceType: 'question-answer' });
+    if (qnaDefinition?.kind === 'text') {
+      expect(qnaDefinition.answers?.map((answer) => answer.correct)).toEqual([true, false]);
+    }
+    expect(conversion?.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'W_APPROXIMATE',
+          params: expect.objectContaining({ effect: 'frame-transition-color-fade' }),
+        }),
+      ]),
+    );
   });
 
   it('passes JPEG image records through for Godot to import', () => {

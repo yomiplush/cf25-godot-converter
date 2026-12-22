@@ -5,6 +5,7 @@ import type { ProjectIR } from '../src/ir/types.ts';
 
 const DEMO_URL = new URL('../fixtures/demo-project.json', import.meta.url);
 const EVENT_URL = new URL('../fixtures/event-project.json', import.meta.url);
+const EVENT_FEATURES_URL = new URL('../fixtures/event-features.json', import.meta.url);
 
 export function demoDocumentText(): string {
   return readFileSync(fileURLToPath(DEMO_URL), 'utf8');
@@ -35,6 +36,15 @@ export function eventIr(): ProjectIR {
   const result = validateIr(eventDocument());
   if (!result.ok || result.ir === null) {
     throw new Error(`event fixture is invalid: ${JSON.stringify(result.issues)}`);
+  }
+  return result.ir;
+}
+
+/** The extended event fixture: score/lives, cursor, Q&A and a fade. */
+export function eventFeaturesIr(): ProjectIR {
+  const result = validateIr(JSON.parse(readFileSync(fileURLToPath(EVENT_FEATURES_URL), 'utf8')) as unknown);
+  if (!result.ok || result.ir === null) {
+    throw new Error(`event feature fixture is invalid: ${JSON.stringify(result.issues)}`);
   }
   return result.ir;
 }
