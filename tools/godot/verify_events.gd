@@ -1,0 +1,52 @@
+extends SceneTree
+
+## Runs the generated project for a few frames and dumps the state of every
+## bundled event runtime. Deterministic: no input is synthesized, so only
+## ALWAYS/START/timer-style events change state during this run.
+##
+## Usage:
+##   godot --headless --path <project> --script res://verify_events.gd
+
+const FRAMES := 6
+
+
+func _initialize() -> void:
+	var packed: Variant = load("res://main.tscn")
+	if packed == null or not (packed is PackedScene):
+		_finish({"errors": ["main.tscn did not load"], "runtimes": []})
+		return
+	var instance := (packed as PackedScene).instantiate()
+	if instance == null:
+		_finish({"errors": ["main.tscn did not instantiate"], "runtimes": []})
+		return
+	get_root().add_child(instance)
+	_run.call_deferred(instance)
+
+
+func _run(instance: Node) -> void:
+	for _index in range(FRAMES):
+		await process_frame
+	var result := {"errors": [], "runtimes": []}
+	var runtimes: Array = []
+	_find_runtimes(instance, runtimes)
+	for runtime in runtimes:
+		if not runtime.has_method("get_debug_state"):
+			result["errors"].append("EventRuntime has no get_debug_state: " + str(runtime.get_path()))
+			continue
+		result["runtimes"].append({
+			"frame": str(runtime.get_parent().name),
+			"state": runtime.get_debug_state(),
+		})
+	_finish(result)
+
+
+func _find_runtimes(node: Node, out: Array) -> void:
+	if str(node.name) == "EventRuntime":
+		out.append(node)
+	for child in node.get_children():
+		_find_runtimes(child, out)
+
+
+func _finish(result: Dictionary) -> void:
+	print("EVENT_VERIFY_JSON:" + JSON.stringify(result))
+	quit(0)

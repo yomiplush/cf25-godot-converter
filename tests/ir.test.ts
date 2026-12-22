@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseIrDocument, validateIr } from '../src/ir/validate.ts';
-import { demoDocument, demoDocumentText, demoIr } from './helpers.ts';
+import { demoDocument, demoDocumentText, demoIr, eventDocument } from './helpers.ts';
 
 function withPatch(mutate: (document: Record<string, unknown>) => void): Record<string, unknown> {
   const document = demoDocument();
@@ -36,6 +36,15 @@ describe('demo fixture', () => {
   it('parses from text', () => {
     const result = parseIrDocument(demoDocumentText());
     expect(result.ok).toBe(true);
+  });
+
+  it('accepts frame events and their resolved target definitions', () => {
+    const result = validateIr(eventDocument());
+    expect(result.issues).toEqual([]);
+    const frame = result.ir?.frames[0];
+    expect(frame?.events).toHaveLength(1);
+    expect(frame?.events?.[0]?.actions[0]?.targetDefinitionId).toBe('object:8');
+    expect(frame?.events?.[0]?.conditions[0]?.parameters).toEqual([]);
   });
 
   it('accepts an empty placeholder definition', () => {
@@ -90,6 +99,27 @@ describe('validation failures', () => {
       if (instances[0] !== undefined) instances[0]['definitionId'] = 'object:99';
     });
     expect(codesOf(document)).toContain('E_UNRESOLVED_REFERENCE');
+  });
+
+  it('reports an event target definition that does not exist', () => {
+    const document = eventDocument();
+    const frames = document['frames'] as Record<string, unknown>[];
+    const events = frames[0]?.['events'] as Record<string, unknown>[] | undefined;
+    const actions = events?.[0]?.['actions'] as Record<string, unknown>[] | undefined;
+    if (actions?.[0] !== undefined) actions[0]['targetDefinitionId'] = 'object:missing';
+    expect(codesOf(document)).toContain('E_UNRESOLVED_REFERENCE');
+  });
+
+  it('rejects malformed event expression objects', () => {
+    const document = eventDocument();
+    const frames = document['frames'] as Record<string, unknown>[];
+    const events = frames[0]?.['events'] as Record<string, unknown>[] | undefined;
+    const actions = events?.[0]?.['actions'] as Record<string, unknown>[] | undefined;
+    const parameters = actions?.[0]?.['parameters'] as Record<string, unknown>[] | undefined;
+    const expressionParameter = parameters?.[1];
+    const expressions = expressionParameter?.['expressions'] as Record<string, unknown>[] | undefined;
+    if (expressions?.[0] !== undefined) expressions[0]['objectType'] = 'system';
+    expect(codesOf(document)).toContain('E_IR_INVALID');
   });
 
   it('reports an instance on a layer of another frame', () => {

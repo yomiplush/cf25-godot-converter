@@ -28,6 +28,8 @@ import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
 const ROOT = resolve(import.meta.dirname, '..');
 const FIXTURE_JSON = join(ROOT, 'fixtures', 'demo-project.json');
 const VERIFY_SCRIPT_SOURCE = join(ROOT, 'tools', 'godot', 'verify_scene.gd');
+const VERIFY_EVENTS_SOURCE = join(ROOT, 'tools', 'godot', 'verify_events.gd');
+const EVENT_FIXTURE_JSON = join(ROOT, 'fixtures', 'event-project.json');
 const SAMPLE_POINTS: readonly (readonly [number, number])[] = [
   [0, 0],
   [8, 0],
@@ -142,10 +144,19 @@ function compareScene(
   }
 }
 
+interface RuntimeStateExpectation {
+  readonly instanceId: string;
+  readonly vars?: Readonly<Record<string, number>>;
+  readonly flags?: number;
+  readonly direction?: number;
+  readonly counter?: number;
+}
+
 interface AcceptanceCase {
   readonly label: string;
   readonly outcome: Extract<ConversionOutcome, { ok: true }>;
   readonly pixelReference?: { readonly ir: ProjectIR; readonly assetIndex: number };
+  readonly runtimeExpectation?: readonly RuntimeStateExpectation[];
 }
 
 async function accept(testCase: AcceptanceCase): Promise<string> {
@@ -230,6 +241,72 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     }
   }
 
+  const eventData = outcome.files.find((file) => file.path === 'game/custom/events/events.json');
+  const runtimeScript = outcome.files.find((file) => file.path === 'game/runtime/event_runtime.gd');
+  let runtimeSummary = 'events=0';
+  if (eventData !== undefined) {
+    if (runtimeScript === undefined) {
+      problems.push('events.json was emitted without runtime/event_runtime.gd');
+    }
+    const parsedEvents = JSON.parse(new TextDecoder().decode(eventData.bytes)) as {
+      frames?: unknown[];
+    };
+    const frames = Array.isArray(parsedEvents.frames) ? parsedEvents.frames : [];
+    if (frames.length === 0) problems.push('events.json contains no runtime frames');
+    writeFileSync(join(projectDir, 'verify_events.gd'), readFileSync(VERIFY_EVENTS_SOURCE, 'utf8'));
+    const eventRun = runGodot(
+      ['--headless', '--path', projectDir, '--script', 'res://verify_events.gd'],
+      `${label}: godot event runtime`,
+    );
+    const runtimeProblems = `${eventRun.stdout}${eventRun.stderr}`
+      .split('\n')
+      .filter((line) => /ERROR|SCRIPT ERROR|Failed to load|Parse Error/.test(line));
+    if (runtimeProblems.length > 0) {
+      fail(`${label}: event runtime reported problems:\n${runtimeProblems.slice(0, 10).join('\n')}`);
+    }
+    const eventMarker = eventRun.stdout.split('\n').find((line) => line.startsWith('EVENT_VERIFY_JSON:'));
+    if (eventMarker === undefined) {
+      fail(`${label}: event verify script printed no result\n${eventRun.stdout}\n${eventRun.stderr}`);
+    }
+    const eventDump = JSON.parse(eventMarker.slice('EVENT_VERIFY_JSON:'.length)) as {
+      errors: string[];
+      runtimes: { frame: string; state: Record<string, Record<string, unknown>> }[];
+    };
+    if (eventDump.errors.length > 0) {
+      fail(`${label}: event runtime reported: ${eventDump.errors.join('; ')}`);
+    }
+    const states = new Map<string, Record<string, unknown>>();
+    for (const runtime of eventDump.runtimes) {
+      for (const [instanceId, state] of Object.entries(runtime.state)) {
+        states.set(instanceId, state);
+      }
+    }
+    for (const expected of testCase.runtimeExpectation ?? []) {
+      const actual = states.get(expected.instanceId);
+      if (actual === undefined) {
+        problems.push(`runtime state missing instance ${expected.instanceId}`);
+        continue;
+      }
+      for (const [index, value] of Object.entries(expected.vars ?? {})) {
+        const actualVars = actual['vars'] as Record<string, unknown> | undefined;
+        if (Number(actualVars?.[index]) !== value) {
+          problems.push(`${expected.instanceId} variable ${index}: expected ${value}, got ${String(actualVars?.[index])}`);
+        }
+      }
+      if (expected.flags !== undefined && Number(actual['flags']) !== expected.flags) {
+        problems.push(`${expected.instanceId} flags: expected ${expected.flags}, got ${String(actual['flags'])}`);
+      }
+      if (expected.direction !== undefined && Number(actual['direction']) !== expected.direction) {
+        problems.push(`${expected.instanceId} direction: expected ${expected.direction}, got ${String(actual['direction'])}`);
+      }
+      if (expected.counter !== undefined && Number(actual['counter']) !== expected.counter) {
+        problems.push(`${expected.instanceId} counter: expected ${expected.counter}, got ${String(actual['counter'])}`);
+      }
+    }
+    runtimeSummary = `events=${frames.length} runtimes=${eventDump.runtimes.length}`;
+    rmSync(join(projectDir, 'verify_events.gd'), { force: true });
+  }
+
   const started = runGodot(['--headless', '--path', projectDir, '--quit-after', '5'], `${label}: godot run`);
   const runtimeProblems = `${started.stdout}${started.stderr}`
     .split('\n')
@@ -246,7 +323,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
   }
 
   const nodeCount = Object.values(dump.scenes).reduce((sum, nodes) => sum + nodes.length, 0);
-  return `${label}: PASS scenes=${outcome.expectations.length + 1} textures=${textures.length} nodes=${nodeCount} zipBytes=${outcome.zip.length}`;
+  return `${label}: PASS scenes=${outcome.expectations.length + 1} textures=${textures.length} nodes=${nodeCount} zipBytes=${outcome.zip.length} ${runtimeSummary}`;
 }
 
 async function main(): Promise<void> {
@@ -258,6 +335,22 @@ async function main(): Promise<void> {
   const demo = await convertIrDocument(demoText, { demo: true });
   if (!demo.ok) fail(`demo pipeline failed: ${JSON.stringify(demo.issues)}`);
   cases.push({ label: 'demo-ir', outcome: demo, pixelReference: { ir: validation.ir, assetIndex: 0 } });
+
+  const eventText = readFileSync(EVENT_FIXTURE_JSON, 'utf8');
+  const eventValidation = validateIr(JSON.parse(eventText) as unknown);
+  if (!eventValidation.ok || eventValidation.ir === null) {
+    fail(`event fixture is not valid IR: ${JSON.stringify(eventValidation.issues)}`);
+  }
+  const eventDemo = await convertIrDocument(eventText, { demo: true });
+  if (!eventDemo.ok) fail(`event fixture pipeline failed: ${JSON.stringify(eventDemo.issues)}`);
+  cases.push({
+    label: 'event-ir',
+    outcome: eventDemo,
+    runtimeExpectation: [
+      { instanceId: 'frame:2/instance:17', vars: { '0': 42 }, flags: 2, direction: 5 },
+      { instanceId: 'frame:2/instance:18', counter: 7 },
+    ],
+  });
 
   const synthetic = await convertMfu2Document(buildSyntheticMfu2(), { demo: false });
   if (!synthetic.ok) fail(`synthetic MFU2 failed: ${JSON.stringify(synthetic.issues)}`);

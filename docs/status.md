@@ -1,6 +1,6 @@
 # 作業状況
 
-最終更新: 2026-12-22 / 対象段階: P0・P1・P2
+最終更新: 2026-12-23 / 対象段階: P0・P1・P2・P4
 
 設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。実 MFA の本文解析は P2 節に記録している。
 
@@ -61,7 +61,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 
 ## P2: 実 MFA（MFU2）→ IR → Godot — 部分合格
 
-`MFU2` の実ファイルを読み、フレーム・レイヤー・オブジェクト定義・配置・画像を変換できるようにした。イベントは読むが実行はしない。
+`MFU2` の実ファイルを読み、フレーム・レイヤー・オブジェクト定義・配置・画像を変換できるようにした。イベントは読む（実行は P4 節）。
 
 - 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
 - 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/クイック背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。
@@ -69,8 +69,8 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 - 追加した読み取り: editor build 284 の `veterok.mfa` で、CExtension の Unicode フラグが **4 バイト**（1 バイトではない）こと、frame の password 直後が build 291 以下では空の Unicode CString `0x80000000`、build 292 以上では 12 バイトの `Ibs\0` ペイロードであることを確認した。COIExtension の `hasAnimations` + CAnimations、スコア（型 5）・フォーマット済みテキスト（型 8）・サブアプリ（型 9）のローダも追加し、旧 `MMF2` ヘッダー（LCID は `mfaBuild >= 5` のみ、CExtension にフラグなし）も読む。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似。位置と大きさは合わせるが、フォントは Godot 既定）。
 - イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件、ALWAYS→CDISPLAY が 1 件、アクティブのオブジェクト固有条件 2:−17 → アクション 2:2 が 2 件。オブジェクト固有の ID は公開仕様に表がなく、実行系には対応表の追加が必要。`.001` も同じ 7 件だった）。パラメータは `code` ごとの包みから CExpression を復号し、LONG リテラル値を取り出す。
-未復号は文字列・倍精度・`REMARK`(code 37)・`CDISPLAY`(code 16)。**イベントの実行は未実装**。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。イベントの警告は専用の `W_EVENTS_NOT_EXECUTED` に分け、`W_UNSUPPORTED_ELEMENT` は実際に変換できなかった要素（スコア・フォーマット済みテキスト・サブアプリなど）にだけ使う。
-- 変換しないもの: イベントの実行、RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
+当時は未復号だった文字列・倍精度などと実行系は P4 節で追加した（`REMARK` の本文は現在も未復号）。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。イベントの警告は専用の `W_EVENTS_NOT_EXECUTED` に分け、`W_UNSUPPORTED_ELEMENT` は実際に変換できなかった要素（スコア・フォーマット済みテキスト・サブアプリなど）にだけ使う。
+- 変換しないもの: RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
 
 実行した検証:
 
@@ -86,25 +86,85 @@ node tools/test-fixtures.ts --real="/path/to/Template.mfa"
 node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
 # demo-ir:        PASS scenes=3  textures=1  nodes=22
 # synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
-# real-mfa:       PASS scenes=94 textures=64 nodes=1107 zipBytes=167769
+# real-mfa:       PASS scenes=94 textures=64 nodes=1112 zipBytes=192718
 ```
 
-`npm run test` は 131 件成功（追加前は 124 件）。
+`npm run test` は 131 件成功（当時。P4 の追加後は 149 件）。
 
 | 実ファイル（非同梱） | 確認結果 |
 |---|---|
 | `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り。オブジェクトはなく、Godot で 2 シーン・7 ノードが一致 |
-| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致（ZIP 214,270 バイト） |
-| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。素材は実画像 64 件（アクティブ 9 件分の画像を追加）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。Godot 受入で 94 シーン・64 テクスチャ・1107 ノードが期待値と一致（ZIP 167,769 バイト） |
+| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致（ZIP の値は P4 節の再測を参照） |
+| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。素材は実画像 64 件（アクティブ 9 件分の画像を追加）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。Godot 受入で 94 シーン・64 テクスチャ・1107 ノードが当時一致（P4 追加後は 1112 ノード。P4 節を参照） |
 
 未検証・制約:
 
-- イベントの実行、インスタンス単位の原点・サイズ変更、フォント（現在は Godot 既定で近似）。
+- インスタンス単位の原点・サイズ変更、フォント（現在は Godot 既定で近似）。
 - 空の `Node2D` プレースホルダーは配置と描画順だけを保持し、見た目も拡張の内部処理も持たない（元から画像がないオブジェクト）。画像はあるが未対応の見た目（スコア・フォーマット済みテキスト・サブアプリ）は従来どおり警告付きで落とす。
 - 2.5+ のビルド差は一部のみ確認。build 281〜296 のうち 282 / 285 / 287 / 289 / 290 は実サンプルなし。Version 6 と 7 を分けるレイアウトは未発見。旧 `MMF2` の `mfaBuild >= 5` は未確認。
 - Q&A（型 4）は未対応。スコア（5）・フォーマット済みテキスト（8）・サブアプリ（9）は読むが Godot のシーンには出さない。
 - 読めるフレーム寸法は Int32 の範囲に広げたが、変換 IR の検査は frameSize 8192 までのまま。
 - 大きい作品（数百フレーム）の性能は未測定。
+
+## P4: イベント実行 — 部分合格
+
+Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行できるようにした。対象は `veterok.mfa` の一部で、全件実行ではない。
+
+実装したもの:
+
+- `src/ir/types.ts`: `FrameIR.events`（`EventIR`、条件下位の `EventItemIR`、復号済み `EventParameterIR`、`EventExpressionIR`、`targetDefinitionId`）。イベントの無い旧 IR も有効。
+- `src/ir/validate.ts`: イベント・パラメータ・式の検査（int16/int32 の範囲、参照解決、重複 ID）。イベントの無い旧 IR と開発デモは従来どおり有効。
+- `src/profiles/mfu2-events.ts`: タグごとの形式を読み分け（`Evts` / `Rems` / `EvOb` / `EvEd` / `EvTs` / `EvLs` / `EvCs` / `E2Ts` / `!DNE`）、`EvOb` でイベントのオブジェクト参照をフレームの実ハンドルへ解決。文字列・倍精度・式の追加オペランドと、位置・生成・キー・グループ・時間などのパラメータを復号。`veterok` の全 4 フレームは `!DNE` まで到達し `eventsRead=true` になった。
+- `src/events/semantics.ts`: 条件・アクションの id 対応表、パラメータと対象の検証、定数式の評価（+ - * / % ** & | ^、括弧、INT/ABS）、行ごとの「実行可能 / コメント / 構造 / 未対応」分類と統計。**未対応の条件・アクションは行ごと実行しない。**
+- `src/events/runtime-data.ts` + `src/godot/event-runtime.ts` + `src/godot/build.ts`: 実行可能な行だけを `game/custom/events/events.json` に正規化して出し、`game/runtime/event_runtime.gd` と各フレームの `EventRuntime` ノードを生成する。グループは木構造にして GRPACTIVATE/GRPDEACTIVATE と初期状態を扱う。条件は対象定義ごとの選択リストで絞り込み、NOT を反転する。
+- 警告: `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` をフレーム × id × 理由（`not-implemented` / `parameters` / `target`）ごとに、件数付きで出す。`W_EVENTS_NOT_EXECUTED` は「イベント領域はあるが、そのフレームで実行する行が 0」のときだけにした（読者の粗い警告は変換側で置き換える）。`report/events.json` に全行・対応 id・フレーム統計・未対応集計を出す。
+
+対応範囲（veterok で実際に意味を実装した id）:
+
+- 条件: `ALWAYS`(-1:-1)、`NEVER`(-1:-2)、`REMARK`(-1:-9)、`GROUP`(-1:-10)、`ENDGROUP`(-1:-11)、`START`(-3:-1)、`EVERY2`(-4:-8)、`KBPRESSKEY`(-6:-1)、`JOYPUSHED`(-7:-6)、`JOYPRESSED`(-7:-4)、Counter 比較(7:-81)、アルテラブル値比較(2:-27)、フラグセット/リセット(2:-25/2:-24)、向き(2:-8)、X/Y 比較(2:-17/2:-16)（式は定数のみ）。
+- アクション: `SKIP`(-1:0)、`GRPACTIVATE`/`GRPDEACTIVATE`(-1:6/-1:7)、`SETPOS`(2:1、親なしの絶対座標のみ)、`SETX`/`SETY`(2:2/2:3、定数式のみ)、向き設定(2:23)、`DESTROY`(2:24)、`HIDE`/`SHOW`(2:26/2:27)、アルテラブル値の設定/加算/減算(2:31/2:32/2:33、定数式のみ)、フラグのセット/クリア(2:35/2:36)、奥/手前(2:58/2:59)、Counter の設定/加算/減算(7:80/7:81/7:82、定数式のみ)。
+- 詳細な表・制限は `docs/formats/mfu2-events.md`。
+
+実測（`veterok.mfa`）:
+
+| 項目 | 値 |
+|---|---:|
+| イベント行 | 342（うち SKIP だけのコメント・グループ行 90、実行可能 36） |
+| 条件の意味実装 | 409 / 884（46.3%）。うち構造・コメント用（REMARK 58、GROUP/ENDGROUP 32）を除く挙動条件は 319 / 884（36.1%）。実行された行の条件出現 51 / 884（5.8%） |
+| アクションの意味実装 | 332 / 691（48.0%）。うち SKIP 90 を除く挙動アクションは 242 / 691（35.0%）。実行された行のアクション出現 51 / 691（7.4%） |
+| 実行可能な行の割合 | 全 342 行の 10.5%、アクションのある 252 行の 14.3% |
+
+未対応の多いもの: アニメーション条件 `ANIMPLAYING` 104、式が定数でないアルテラブル値比較 61、`ISCOLLIDING` 55、背景重なり 42、`NOTALWAYS` 36、`ONLOOP` 31、`ORLOGICAL` 29、コリジョン 26、`CMPFRAME` 16、固定値比較 13、拡張 37 の条件 26。アクションは `FORCEANIM` 77、`CREATE` 58、`PLAYSAMPLE` 34、`SPEED` 20、`STARTLOOP` 16、`RESTANIM` 13、親付き `SETPOS` 12、`FORCESPEED` 10、`RESTFRAME` 10、拡張 37 のアクション 23。`Platformer Engine.mfa` は 7 行すべて未実行で `W_EVENTS_NOT_EXECUTED`、`Template.mfa` はイベント無し。
+
+実行した検証:
+
+```sh
+npm run typecheck   # 成功
+npm run test        # 149 tests passed（131 件 + 追加 18 件）
+node tools/test-fixtures.ts --real=/tmp/veterok.mfa
+# demo-ir:        PASS scenes=3  textures=1  nodes=22    zipBytes=5302  events=0
+# event-ir:       PASS scenes=4  textures=1  nodes=24    zipBytes=10538 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9     zipBytes=5354  events=0
+# real-mfa:       PASS scenes=94 textures=64 nodes=1112  zipBytes=192718 events=4 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
+# real-mfa:       PASS scenes=14 textures=11 nodes=534 zipBytes=215156 events=0
+```
+
+`tools/test-fixtures.ts` はイベント IR のケースで、シーンに `EventRuntime` があること、`events.json` と
+`event_runtime.gd` が生成されること、Godot を 6 フレーム動かした後の状態（アルテラブル値 42、
+フラグ 2、向き 5、Counter 7）が期待どおりであることを確認する。GDScript の構文・読み込みエラーは
+Godot の出力から検査する。
+
+未実装・制限:
+
+- アニメーション状態（`ANIMPLAYING` / `CMPFRAME` / `FORCEANIM` など）は P3 のアニメーション IR が必要。
+- 衝突・背景判定（2:-4 / 2:-14 / 2:-23 / 2:-13）、CREATE の親・生成インスタンス、グループ参照（`EvOb` の ObjectType 3）、
+  高速ループ（`STARTLOOP` / `ONLOOP`）、OR / ORLOGICAL、`NOTALWAYS`、固定値比較、拡張 37 の条件/アクション、サウンド、フレーム遷移。
+- 式は変換時に定数へ落とせるものだけ。オブジェクト式・グローバル値・文字列式は未実行として報告する。
+- アルテラブルフラグの初期値とインスタンスごとの初期値は未読（0 と定義の値で開始）。カウンターの表示書式は近似。
+- グループは宣言時の初期状態と GRPACTIVATE/GRPDEACTIVATE だけを扱う。イベント行のフラグ（ONCE/REPEAT など）は評価しない。
+- 実行時状態は `EventRuntime.get_debug_state()` で取得できる。ランタイムは全フレームで開始し、フレーム切替は未実装。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 
@@ -144,7 +204,7 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 - 実 MFA からの入力（P2）。開発デモは画面にも「開発デモ」と表示する。
 - アニメーション（P3）、音声、テキスト・カウンター等の UI オブジェクト、原点以外の個体差、フォント。
 - レイヤーのスクロール係数が (1,1) 以外のときは `W_APPROXIMATE` を出して Node2D のまま出す（CanvasLayer 化は未実装）。
-- フレームごとの背景は ColorRect 1 枚で表現している。Camera2D、視差、フレーム切替、イベントは未実装。
+- フレームごとの背景は ColorRect 1 枚で表現している。Camera2D、視差、フレーム切替は未実装（イベントは P4 で部分対応）。
 - 実行ロジックの一致は一切判定していない。プレビューは静止画である。
 - 出力はメモリ上で組み立てる（上限 128 MiB）。`showSaveFilePicker` があれば完成済みバッファを書き込むが、**ストリーミング ZIP は未実装**（P6 の課題）。OPFS、Service Worker、ZIP 分割も未実装。
 - 大量の場面・巨大画像・ZIP64 の読み戻しは未試験。
@@ -196,7 +256,7 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 |---|---|---|
 | 保存は出力ストリームを確保 | 完成バッファを書き込む | Worker から UI へストリームを渡す経路が未実装。上限判定は実装済み |
 | Camera2D を含む場面階層 | 今回は Camera2D なし | 画面サイズ＝フレームサイズの基準テストに不要。P3 で追加 |
-| `templates/godot` に固定 GDScript | 未作成 | P1 に実行時スクリプトが無いため。イベント層（P4）で追加 |
+| `templates/godot` に固定 GDScript | 未作成 | P1 に実行時スクリプトが無いため。イベント層（P4）は生成プロジェクトに `game/runtime/event_runtime.gd` を同梱する |
 | `src/core/reader` を先に用意 | 形式判定のみ | 実サンプルが無い状態で本文パーサーを書くと推測実装になるため |
 
 ## 再現手順

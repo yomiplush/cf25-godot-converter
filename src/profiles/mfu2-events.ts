@@ -24,6 +24,11 @@ export interface EventConditionRecord {
   readonly parameters?: readonly EventParameterRecord[];
   /** True when a malformed parameter stopped decoding; nothing past it is guessed. */
   readonly parametersTruncated?: boolean;
+  /** Object reference for conditions that target a concrete object (handle). */
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
+  readonly definitionType?: number;
+  readonly identifier?: number;
 }
 
 export interface EventActionRecord {
@@ -35,6 +40,10 @@ export interface EventActionRecord {
   readonly parameters?: readonly EventParameterRecord[];
   /** True when a malformed parameter stopped decoding; nothing past it is guessed. */
   readonly parametersTruncated?: boolean;
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
+  readonly definitionType?: number;
+  readonly identifier?: number;
 }
 
 export interface EventExpressionRecord {
@@ -44,11 +53,32 @@ export interface EventExpressionRecord {
   readonly dataSize: number;
   readonly objectInfo?: number;
   readonly objectInfoList?: number;
+  /** Extra 16-bit operand for object/system expressions that carry one. */
+  readonly index?: number;
   /**
    * Literal value for built-in expressions whose payload is unambiguous.
    * Currently only the system LONG expression (objectType -1, id 0).
    */
   readonly value?: number | string;
+}
+
+export interface EventPositionRecord {
+  readonly objectInfoParent: number;
+  readonly flags: number;
+  readonly x: number;
+  readonly y: number;
+  readonly slope: number;
+  readonly angle: number;
+  readonly direction: number;
+  readonly typeParent: number;
+  readonly objectInfoList: number;
+  readonly layer: number;
+}
+
+export interface EventCreateRecord {
+  readonly position: EventPositionRecord;
+  readonly objectInstances: number;
+  readonly objectInfo: number;
 }
 
 export interface EventParameterRecord {
@@ -62,6 +92,22 @@ export interface EventParameterRecord {
   readonly comparison?: number;
   /** CExpression tokens, in file order, without the terminating (0, 0). */
   readonly expressions?: readonly EventExpressionRecord[];
+  /** Decoded scalar payload for parameter codes that carry one. */
+  readonly short?: number;
+  readonly int?: number;
+  readonly key?: number;
+  readonly object?: {
+    readonly objectInfo: number;
+    readonly objectInfoList: number;
+    readonly objectType: number;
+  };
+  readonly group?: { readonly flags: number; readonly id: number };
+  readonly groupPointer?: number;
+  readonly time?: { readonly delay: number; readonly loops: number; readonly comparison?: number };
+  readonly every?: { readonly delay: number; readonly counter: number };
+  readonly position?: EventPositionRecord;
+  readonly create?: EventCreateRecord;
+  readonly string?: string;
 }
 
 export interface EventRecord {
@@ -77,6 +123,23 @@ export interface EventBlockResult {
   readonly truncated: boolean;
   /** Tag names seen, in order, for diagnostics. */
   readonly tags: readonly string[];
+  /**
+   * Event-editor object table (`EvOb`). Event conditions and actions address
+   * objects by the `handle` stored here; `frameHandle` points at the real frame
+   * object. The numbering is not the frame's file order or object handle.
+   */
+  readonly eventObjects: readonly EventObjectRecord[];
+}
+
+export interface EventObjectRecord {
+  readonly handle: number;
+  readonly objectType: number;
+  readonly itemType: number;
+  readonly name: string;
+  readonly typeName: string;
+  /** Real frame object handle, for editor entries that describe one. */
+  readonly frameHandle?: number;
+  readonly instanceHandle?: number;
 }
 
 function ascii(bytes: Uint8Array, offset: number, length: number): string | null {
@@ -103,6 +166,11 @@ interface ParameterWalk {
   readonly truncated: boolean;
 }
 
+export interface EventReadOptions {
+  /** Event strings in Unicode MFU2 projects are UTF-16LE. Legacy MMF2 uses ANSI. */
+  readonly unicode?: boolean;
+}
+
 /**
  * Walks the parameter area inside one condition/action record. Each parameter
  * starts with a UInt16 size (including itself) and a UInt16 type code.
@@ -111,10 +179,12 @@ interface ParameterWalk {
  * surprise stops the walk instead of extending past the declared sizes.
  */
 function readParameters(
+  bytes: Uint8Array,
   view: DataView,
   start: number,
   end: number,
   count: number,
+  unicode: boolean,
 ): ParameterWalk {
   const parameters: EventParameterRecord[] = [];
   let cursor = start;
@@ -133,7 +203,7 @@ function readParameters(
     }
     const parameterEnd = cursor + size;
     if (!EXPRESSION_PARAMETER_CODES.has(code)) {
-      parameters.push({ code });
+      parameters.push({ code, ...decodePayload(bytes, view, code, cursor + 4, parameterEnd, unicode) });
       cursor = parameterEnd;
       continue;
     }
@@ -172,6 +242,27 @@ function readParameters(
       if (objectType === -1 && id === 0) {
         if (dataSize < 10) break;
         expression = { ...expression, value: view.getInt32(expressionCursor + 6, true) };
+      } else if (objectType === -1 && id === 3) {
+        const text = readNullTerminatedString(
+          bytes,
+          expressionCursor + 6,
+          expressionCursor + dataSize,
+          unicode,
+        );
+        if (text !== null) expression = { ...expression, value: text };
+      } else if (objectType === -1 && id === 23) {
+        if (dataSize < 14) break;
+        expression = { ...expression, value: view.getFloat64(expressionCursor + 6, true) };
+      } else if (objectType === -1 && (id === 24 || id === 50)) {
+        if (dataSize >= 12) {
+          expression = { ...expression, index: view.getUint16(expressionCursor + 10, true) };
+        }
+      } else if (
+        (objectType >= 2 || objectType === -7) &&
+        (id === 13 || id === 16 || id === 19) &&
+        dataSize >= 12
+      ) {
+        expression = { ...expression, index: view.getUint16(expressionCursor + 10, true) };
       }
       expressions.push(expression);
       expressionCursor += dataSize;
@@ -187,29 +278,168 @@ function readParameters(
   return { parameters, truncated };
 }
 
+function decodePayload(
+  bytes: Uint8Array,
+  view: DataView,
+  code: number,
+  start: number,
+  end: number,
+  unicode: boolean,
+): Partial<EventParameterRecord> {
+  const available = end - start;
+  const short = (offset: number): number => view.getInt16(start + offset, true);
+  const uint16 = (offset: number): number => view.getUint16(start + offset, true);
+  const int32 = (offset: number): number => view.getInt32(start + offset, true);
+  const position = (): EventPositionRecord | undefined => {
+    if (available < 22) return undefined;
+    return {
+      objectInfoParent: uint16(0),
+      flags: short(2),
+      x: short(4),
+      y: short(6),
+      slope: short(8),
+      angle: short(10),
+      direction: int32(12),
+      typeParent: short(16),
+      objectInfoList: short(18),
+      layer: short(20),
+    };
+  };
+
+  switch (code) {
+    case 1:
+      return available >= 6
+        ? { object: { objectInfoList: short(0), objectInfo: uint16(2), objectType: short(4) } }
+        : {};
+    case 2:
+      return available >= 8
+        ? {
+            time: {
+              delay: int32(0),
+              loops: int32(4),
+              ...(available >= 10 ? { comparison: short(8) } : {}),
+            },
+          }
+        : {};
+    case 3:
+    case 4:
+    case 10:
+    case 11:
+    case 12:
+    case 17:
+    case 26:
+    case 31:
+    case 43:
+    case 50:
+    case 57:
+    case 58:
+    case 60:
+    case 61:
+      return available >= 2 ? { short: short(0) } : {};
+    case 5:
+    case 25:
+    case 29:
+    case 34:
+    case 48:
+    case 56:
+    case 67:
+    case 70:
+      return available >= 4 ? { int: int32(0) } : {};
+    case 9:
+    case 21: {
+      const decodedPosition = position();
+      if (decodedPosition === undefined || available < 26) return {};
+      return {
+        position: decodedPosition,
+        create: {
+          position: decodedPosition,
+          objectInstances: uint16(22),
+          objectInfo: uint16(24),
+        },
+      };
+    }
+    case 13:
+      return available >= 8 ? { every: { delay: int32(0), counter: int32(4) } } : {};
+    case 14:
+    case 44:
+      return available >= 2 ? { key: uint16(0) } : {};
+    case 16: {
+      const decodedPosition = position();
+      return decodedPosition === undefined ? {} : { position: decodedPosition };
+    }
+    case 38:
+      return available >= 4 ? { group: { flags: uint16(0), id: uint16(2) } } : {};
+    case 39:
+      return available >= 6 ? { groupPointer: uint16(4) } : {};
+    case 40:
+    case 41:
+    case 63: {
+      const text = readNullTerminatedString(bytes, start, end, unicode);
+      return text === null ? {} : { string: text };
+    }
+    default:
+      return {};
+  }
+}
+
+function readNullTerminatedString(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  unicode: boolean,
+): string | null {
+  if (unicode) {
+    let text = '';
+    let cursor = start;
+    while (cursor + 1 < end) {
+      const unit = (bytes[cursor] ?? 0) | ((bytes[cursor + 1] ?? 0) << 8);
+      if (unit === 0) return text;
+      text += String.fromCharCode(unit);
+      cursor += 2;
+    }
+    return text.length > 0 ? text : null;
+  }
+  let text = '';
+  for (let cursor = start; cursor < end; cursor += 1) {
+    const byte = bytes[cursor] ?? 0;
+    if (byte === 0) return text;
+    text += String.fromCharCode(byte);
+  }
+  return text.length > 0 ? text : null;
+}
+
 /**
  * Condition/action records in existing files sometimes declare parameters but
  * end immediately after the header. Treat that as "no payload" rather than
  * malformed so older samples keep their previous shape.
  */
 function parameterFields(
+  bytes: Uint8Array,
   view: DataView,
   start: number,
   end: number,
   count: number,
+  unicode: boolean,
 ): Pick<EventConditionRecord, 'parameters' | 'parametersTruncated'> {
   if (start >= end) return {};
-  const walk = readParameters(view, start, end, count);
+  const walk = readParameters(bytes, view, start, end, count, unicode);
   return {
     ...(walk.parameters.length > 0 ? { parameters: walk.parameters } : {}),
     parametersTruncated: walk.truncated,
   };
 }
 
-export function readEventBlock(bytes: Uint8Array, offset: number, length: number): EventBlockResult {
+export function readEventBlock(
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+  options: EventReadOptions = {},
+): EventBlockResult {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const unicode = options.unicode ?? true;
   const end = offset + length;
   const events: EventRecord[] = [];
+  const eventObjects: EventObjectRecord[] = [];
   const tags: string[] = [];
   let truncated = false;
 
@@ -228,22 +458,206 @@ export function readEventBlock(bytes: Uint8Array, offset: number, length: number
       break;
     }
     tags.push(tag);
+    if (tag === 'Evts') {
+      const size = view.getUint32(cursor + 4, true);
+      if (size > end - (cursor + 8)) break;
+      const parsed = readEvents(bytes, view, cursor + 8, size, unicode);
+      events.push(...parsed);
+      cursor += 8 + size;
+      continue;
+    }
+    if (tag === 'EvOb') {
+      const parsed = readEventObjects(bytes, view, cursor + 4, end);
+      if (parsed === null) {
+        truncated = true;
+        break;
+      }
+      eventObjects.push(...parsed.objects);
+      cursor = parsed.next;
+      continue;
+    }
+    if (tag === 'Rems') {
+      const next = skipComments(bytes, view, cursor + 4, end);
+      if (next === null) {
+        truncated = true;
+        break;
+      }
+      cursor = next;
+      continue;
+    }
+    if (tag === 'EvEd') {
+      const next = skipEventObjectList(bytes, view, cursor + 4, end);
+      if (next === null) {
+        truncated = true;
+        break;
+      }
+      cursor = next;
+      continue;
+    }
+    if (tag === 'EvTs') {
+      cursor += 4 + 2 + 20;
+      continue;
+    }
+    if (tag === 'EvLs') {
+      cursor += 4 + 2 + 16;
+      continue;
+    }
+    if (tag === 'EvCs') {
+      cursor += 4 + 20;
+      continue;
+    }
+    if (tag === 'E2Ts') {
+      cursor += 4 + 12;
+      continue;
+    }
+    if (tag === '!DNE') {
+      break;
+    }
     const size = view.getUint32(cursor + 4, true);
     if (size > end - (cursor + 8)) {
       // Editor-only tags sometimes carry sizes this reader does not understand;
       // that is not a reason to distrust events that were already read.
       break;
     }
-    if (tag === 'Evts') {
-      const parsed = readEvents(bytes, view, cursor + 8, size);
-      events.push(...parsed);
-    } else if (tag === '!DNE') {
-      break;
-    }
     cursor += 8 + size;
   }
 
-  return { events, truncated, tags };
+  return { events, truncated, tags, eventObjects };
+}
+
+function readMfaString(
+  bytes: Uint8Array,
+  view: DataView,
+  position: number,
+  end: number,
+): { text: string; next: number } | null {
+  if (position + 4 > end) return null;
+  const raw = view.getUint32(position, true);
+  const unicode = (raw & 0x80000000) !== 0;
+  const characters = raw & 0x7fffffff;
+  if (characters > limitValue('maxStringBytes')) return null;
+  const byteLength = characters * (unicode ? 2 : 1);
+  if (position + 4 + byteLength > end) return null;
+  let text = '';
+  if (unicode) {
+    for (let index = 0; index < characters; index += 1) {
+      text += String.fromCharCode(view.getUint16(position + 4 + index * 2, true));
+    }
+  } else {
+    text = new TextDecoder('windows-1252', { fatal: false }).decode(
+      bytes.subarray(position + 4, position + 4 + byteLength),
+    );
+  }
+  return { text, next: position + 4 + byteLength };
+}
+
+/** `Rems`: UInt32 comment count, then (UInt32 handle, MFA string) records. */
+function skipComments(
+  bytes: Uint8Array,
+  view: DataView,
+  position: number,
+  end: number,
+): number | null {
+  if (position + 4 > end) return null;
+  const count = view.getUint32(position, true);
+  let cursor = position + 4;
+  for (let index = 0; index < count; index += 1) {
+    if (cursor + 4 > end) return null;
+    const string = readMfaString(bytes, view, cursor + 4, end);
+    if (string === null) return null;
+    cursor = string.next;
+  }
+  return cursor;
+}
+
+/** `EvOb`: UInt32 count, then EventObject records. */
+function readEventObjects(
+  bytes: Uint8Array,
+  view: DataView,
+  position: number,
+  end: number,
+): { objects: EventObjectRecord[]; next: number } | null {
+  if (position + 4 > end) return null;
+  const count = view.getUint32(position, true);
+  let cursor = position + 4;
+  const objects: EventObjectRecord[] = [];
+  for (let index = 0; index < count; index += 1) {
+    if (cursor + 8 > end) return null;
+    const handle = view.getUint32(cursor, true);
+    const objectType = view.getUint16(cursor + 4, true);
+    const itemType = view.getUint16(cursor + 6, true);
+    cursor += 8;
+    const name = readMfaString(bytes, view, cursor, end);
+    if (name === null) return null;
+    cursor = name.next;
+    const typeName = readMfaString(bytes, view, cursor, end);
+    if (typeName === null) return null;
+    cursor = typeName.next;
+    if (cursor + 2 > end) return null;
+    cursor += 2; // flags
+    let frameHandle: number | undefined;
+    let instanceHandle: number | undefined;
+    if (objectType === 1) {
+      if (cursor + 8 > end) return null;
+      frameHandle = view.getUint32(cursor, true);
+      instanceHandle = view.getUint32(cursor + 4, true);
+      cursor += 8;
+    } else if (objectType === 2) {
+      if (cursor + 4 > end) return null;
+      const code = ascii(bytes, cursor, 4);
+      cursor += 4;
+      if (code === 'OIC2') {
+        const icon = readMfaString(bytes, view, cursor, end);
+        if (icon === null) return null;
+        cursor = icon.next;
+      }
+    } else if (objectType === 3) {
+      if (cursor + 2 > end) return null;
+      cursor += 2;
+    }
+    objects.push({
+      handle,
+      objectType,
+      itemType,
+      name: name.text,
+      typeName: typeName.text,
+      ...(frameHandle === undefined ? {} : { frameHandle }),
+      ...(instanceHandle === undefined ? {} : { instanceHandle }),
+    });
+  }
+  return { objects, next: cursor };
+}
+
+/** `EvEd`: Int16 count (-1 means another UInt16 count follows), three UInt16 arrays, folders. */
+function skipEventObjectList(
+  bytes: Uint8Array,
+  view: DataView,
+  position: number,
+  end: number,
+): number | null {
+  if (position + 2 > end) return null;
+  const first = view.getInt16(position, true);
+  let cursor = position + 2;
+  let count = first;
+  if (first === -1) {
+    if (cursor + 2 > end) return null;
+    count = view.getUint16(cursor, true);
+    cursor += 2;
+  }
+  if (count < 0) return null;
+  cursor += count * 6;
+  if (cursor > end) return null;
+  if (first === -1) {
+    if (cursor + 2 > end) return null;
+    const folders = view.getUint16(cursor, true);
+    cursor += 2;
+    for (let index = 0; index < folders; index += 1) {
+      const folder = readMfaString(bytes, view, cursor, end);
+      if (folder === null) return null;
+      cursor = folder.next;
+    }
+  }
+  return cursor;
 }
 
 function readEvents(
@@ -251,6 +665,7 @@ function readEvents(
   view: DataView,
   start: number,
   size: number,
+  unicode: boolean,
 ): EventRecord[] {
   const end = start + size;
   const events: EventRecord[] = [];
@@ -275,16 +690,28 @@ function readEvents(
       if (position + 16 > cursor + eventSize) break;
       const dataSize = view.getUint16(position, true);
       if (dataSize < 16 || position + dataSize > cursor + eventSize) break;
+      const objectType = view.getInt16(position + 2, true);
+      const objectInfo = view.getUint16(position + 6, true);
+      const objectInfoList = view.getInt16(position + 8, true);
       conditions.push({
-        objectType: view.getInt16(position + 2, true),
+        objectType,
         id: view.getInt16(position + 4, true),
         flags: view.getUint16(position + 10, true),
         parameterCount: bytes[position + 12] ?? 0,
+        ...targetFields(
+          objectType,
+          objectInfo,
+          objectInfoList,
+          bytes[position + 13] ?? 0,
+          dataSize >= 16 ? view.getUint16(position + 14, true) : 0,
+        ),
         ...parameterFields(
+          bytes,
           view,
           position + 16,
           position + dataSize,
           bytes[position + 12] ?? 0,
+          unicode,
         ),
       });
       position += dataSize;
@@ -294,16 +721,22 @@ function readEvents(
       if (position + 14 > cursor + eventSize) break;
       const dataSize = view.getUint16(position, true);
       if (dataSize < 14 || position + dataSize > cursor + eventSize) break;
+      const objectType = view.getInt16(position + 2, true);
+      const objectInfo = view.getUint16(position + 6, true);
+      const objectInfoList = view.getInt16(position + 8, true);
       actions.push({
-        objectType: view.getInt16(position + 2, true),
+        objectType,
         id: view.getInt16(position + 4, true),
         flags: view.getUint16(position + 10, true),
         parameterCount: bytes[position + 12] ?? 0,
+        ...targetFields(objectType, objectInfo, objectInfoList, bytes[position + 13] ?? 0, 0),
         ...parameterFields(
+          bytes,
           view,
           position + 14,
           position + dataSize,
           bytes[position + 12] ?? 0,
+          unicode,
         ),
       });
       position += dataSize;
@@ -314,4 +747,20 @@ function readEvents(
   }
 
   return events;
+}
+
+function targetFields(
+  objectType: number,
+  objectInfo: number,
+  objectInfoList: number,
+  definitionType: number,
+  identifier: number,
+): Partial<Pick<EventConditionRecord, 'objectInfo' | 'objectInfoList' | 'definitionType' | 'identifier'>> {
+  if (objectType < 2 && objectType !== -7 && objectInfoList === 0) return {};
+  return {
+    objectInfo,
+    objectInfoList,
+    ...(definitionType !== 0 ? { definitionType } : {}),
+    ...(identifier !== 0 ? { identifier } : {}),
+  };
 }

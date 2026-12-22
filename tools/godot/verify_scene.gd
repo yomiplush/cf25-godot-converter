@@ -89,7 +89,7 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 		"path": node_path,
 		"class": node.get_class(),
 		"sibling": node.get_index(),
-		"visible": node.visible,
+		"visible": (node as CanvasItem).visible if node is CanvasItem else true,
 	}
 	if node is Node2D:
 		var position := (node as Node2D).position

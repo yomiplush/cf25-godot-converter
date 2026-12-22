@@ -18,14 +18,28 @@ import type {
   ActiveDefinitionIR,
   AssetIR,
   DefinitionIR,
+  EventIR,
+  EventItemIR,
+  EventParameterIR,
   FrameIR,
   InstanceIR,
   LayerIR,
   ProjectIR,
   TextDefinitionIR,
 } from '../ir/types.ts';
+import {
+  analyzeProjectEvents,
+  SUPPORTED_ACTION_KEYS,
+  SUPPORTED_CONDITION_KEYS,
+} from '../events/semantics.ts';
 import { decodeMfaImage } from './mfu2-images.ts';
 import { actionName, conditionName } from './mfu2-event-names.ts';
+import type {
+  EventActionRecord,
+  EventConditionRecord,
+  EventParameterRecord,
+  EventRecord,
+} from './mfu2-events.ts';
 import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
 
 export interface PreservedBlock {
@@ -79,7 +93,10 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       layers.push({ id: `${frameId}/layer:0`, index: 0, name: 'Layer 1', visible: true, scroll: [1, 1] });
     }
 
-    const definitionByObject = new Map<number, DefinitionIR>();
+    // Event conditions/actions address objects by their OI index in the
+    // frame's object list, not by the object's file handle. The two happen to
+    // coincide in some frames, which makes testing with one sample misleading.
+    const definitionByObjectHandle = new Map<number, DefinitionIR>();
     for (const object of frame.objects) {
       const definition = buildDefinition(object, frameId, imageById, bytes, images, assetByImage, assets, issues);
       if (definition === null) {
@@ -88,12 +105,21 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       }
       definitions.push(definition);
       if (definition.kind === 'empty') placeholderObjects += 1;
-      definitionByObject.set(object.handle, definition);
+      definitionByObjectHandle.set(object.handle, definition);
+    }
+    // Events use the event-editor handle table (`EvOb`), which is not the
+    // frame object handle. Resolve through that table before looking up the
+    // definition.
+    const eventHandleToFrameHandle = new Map<number, number>();
+    for (const eventObject of frame.eventObjects) {
+      if (eventObject.objectType === 1 && eventObject.frameHandle !== undefined) {
+        eventHandleToFrameHandle.set(eventObject.handle, eventObject.frameHandle);
+      }
     }
 
     let drawOrder = 0;
     for (const instance of frame.instances) {
-      const definition = definitionByObject.get(instance.objectHandle);
+      const definition = definitionByObjectHandle.get(instance.objectHandle);
       if (definition === undefined) {
         skippedInstances += 1;
         continue;
@@ -123,6 +149,10 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       });
     }
 
+    const events = frame.events.map((event, eventIndex) =>
+      convertEvent(event, eventIndex, frameId, eventHandleToFrameHandle, definitionByObjectHandle),
+    );
+
     frames.push({
       id: frameId,
       index: frameIndex + 1,
@@ -134,6 +164,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         clampByte(frame.background[2]),
       ],
       layers,
+      ...(events.length === 0 ? {} : { events }),
     });
   }
 
@@ -176,28 +207,104 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     frames,
     instances,
   };
+  const analysis = analyzeProjectEvents(ir);
+  const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
+  let framesWithoutExecutableEvents = 0;
+  for (const [frameIndex, frame] of project.frames.entries()) {
+    const frameAnalysis = analysisByFrame.get(frames[frameIndex]?.id ?? '');
+    if (frameAnalysis === undefined) continue;
+    for (const summary of frameAnalysis.unsupported) {
+      issues.push(
+        issue(
+          summary.kind === 'condition'
+            ? 'W_EVENT_CONDITION_UNSUPPORTED'
+            : 'W_EVENT_ACTION_UNSUPPORTED',
+          {
+            objectType: summary.objectType,
+            id: summary.id,
+            count: summary.count,
+            reason: summary.reason,
+          },
+          { sourceId: frameAnalysis.frameId },
+        ),
+      );
+    }
+    if (frame.eventsRange.length > 0 && frameAnalysis.stats.executableLines === 0) {
+      framesWithoutExecutableEvents += 1;
+    }
+  }
+  if (framesWithoutExecutableEvents > 0) {
+    issues.push(
+      issue(
+        'W_EVENTS_NOT_EXECUTED',
+        { count: framesWithoutExecutableEvents },
+        { sourceId: 'mfa:events' },
+      ),
+    );
+  }
   const eventsJson = {
     schemaVersion: 1,
-    note: 'Conditions and actions are identified. Expression parameters are decoded structurally; non-expression parameter payloads stay opaque and nothing is executed yet.',
-    frames: project.frames.map((frame, index) => ({
-      frame: frame.name,
-      index: index + 1,
-      eventsRead: frame.eventsRead,
-      eventCount: frame.events.length,
-      conditionCount: frame.events.reduce((sum, event) => sum + event.conditions.length, 0),
-      actionCount: frame.events.reduce((sum, event) => sum + event.actions.length, 0),
-      events: frame.events.map((event) => ({
-        ...event,
-        conditions: event.conditions.map((condition) => ({
-          ...condition,
-          name: conditionName(condition.objectType, condition.id),
-        })),
-        actions: event.actions.map((action) => ({
-          ...action,
-          name: actionName(action.objectType, action.id),
-        })),
-      })),
-    })),
+    note: 'Decoded event programs. "executable" lines are the ones emitted to game/custom/events/events.json and run by the bundled GDScript runtime; every unsupported condition, action or parameter is listed here and in report/issues.json.',
+    supported: {
+      conditions: SUPPORTED_CONDITION_KEYS.map((key) => {
+        const [objectType = 0, id = 0] = key.split(':').map(Number);
+        return { objectType, id, name: conditionName(objectType, id) };
+      }),
+      actions: SUPPORTED_ACTION_KEYS.map((key) => {
+        const [objectType = 0, id = 0] = key.split(':').map(Number);
+        return { objectType, id, name: actionName(objectType, id) };
+      }),
+    },
+    totals: analysis.totals,
+    frames: ir.frames.map((frame) => {
+      const parsedFrame = project.frames[frame.index - 1];
+      const frameAnalysis = analysisByFrame.get(frame.id);
+      const lineByEvent = new Map(
+        (frameAnalysis?.lines ?? []).map((line) => [line.event.id, line]),
+      );
+      return {
+        frame: frame.name,
+        index: frame.index,
+        frameId: frame.id,
+        eventsRead: parsedFrame?.eventsRead ?? false,
+        eventCount: frame.events?.length ?? 0,
+        conditionCount: (frame.events ?? []).reduce(
+          (sum, event) => sum + event.conditions.length,
+          0,
+        ),
+        actionCount: (frame.events ?? []).reduce(
+          (sum, event) => sum + event.actions.length,
+          0,
+        ),
+        stats: frameAnalysis?.stats,
+        unsupported: frameAnalysis?.unsupported ?? [],
+        events: (frame.events ?? []).map((event) => {
+          const line = lineByEvent.get(event.id);
+          return {
+            ...event,
+            kind: line?.kind,
+            conditions: event.conditions.map((condition, conditionIndex) => {
+              const analysisEntry = line?.conditions[conditionIndex];
+              return {
+                ...condition,
+                name: conditionName(condition.objectType, condition.id),
+                supported: analysisEntry?.supported ?? false,
+                ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
+              };
+            }),
+            actions: event.actions.map((action, actionIndex) => {
+              const analysisEntry = line?.actions[actionIndex];
+              return {
+                ...action,
+                name: actionName(action.objectType, action.id),
+                supported: analysisEntry?.supported ?? false,
+                ...(analysisEntry?.reason === undefined ? {} : { reason: analysisEntry.reason }),
+              };
+            }),
+          };
+        }),
+      };
+    }),
   };
   const reports = [
     {
@@ -250,6 +357,8 @@ function buildDefinition(
       color: object.textColor ?? [255, 255, 255],
       boxSize: { width: box[0] > 0 ? box[0] : 160, height: box[1] > 0 ? box[1] : 24 },
       fontSize: object.type === 3 ? 14 : 16,
+      sourceType: object.typeName,
+      ...(object.initialValue === undefined ? {} : { initialValue: object.initialValue }),
     };
     return definition;
   }
@@ -294,6 +403,94 @@ function buildDefinition(
     origin: [record.hotspot[0], record.hotspot[1]],
     actionPoint: [record.actionPoint[0], record.actionPoint[1]],
     frameIndex: 0,
+    ...(object.alterableValues === undefined
+      ? {}
+      : { alterableValues: object.alterableValues }),
   };
   return definition;
+}
+
+function convertParameter(parameter: EventParameterRecord): EventParameterIR {
+  return {
+    code: parameter.code,
+    ...(parameter.comparison === undefined ? {} : { comparison: parameter.comparison }),
+    ...(parameter.expressions === undefined
+      ? {}
+      : {
+          expressions: parameter.expressions.map((expression) => ({
+            objectType: expression.objectType,
+            id: expression.id,
+            ...(expression.dataSize === undefined ? {} : { dataSize: expression.dataSize }),
+            ...(expression.objectInfo === undefined
+              ? {}
+              : { objectInfo: expression.objectInfo }),
+            ...(expression.objectInfoList === undefined
+              ? {}
+              : { objectInfoList: expression.objectInfoList }),
+            ...(expression.value === undefined ? {} : { value: expression.value }),
+            ...(expression.index === undefined ? {} : { index: expression.index }),
+          })),
+        }),
+    ...(parameter.short === undefined ? {} : { short: parameter.short }),
+    ...(parameter.int === undefined ? {} : { int: parameter.int }),
+    ...(parameter.key === undefined ? {} : { key: parameter.key }),
+    ...(parameter.object === undefined ? {} : { object: parameter.object }),
+    ...(parameter.group === undefined ? {} : { group: parameter.group }),
+    ...(parameter.groupPointer === undefined
+      ? {}
+      : { groupPointer: parameter.groupPointer }),
+    ...(parameter.time === undefined ? {} : { time: parameter.time }),
+    ...(parameter.every === undefined ? {} : { every: parameter.every }),
+    ...(parameter.position === undefined ? {} : { position: parameter.position }),
+    ...(parameter.create === undefined ? {} : { create: parameter.create }),
+    ...(parameter.string === undefined ? {} : { string: parameter.string }),
+  };
+}
+
+function convertEventItem(
+  item: EventConditionRecord | EventActionRecord,
+  eventHandleToFrameHandle: ReadonlyMap<number, number>,
+  definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
+): EventItemIR {
+  const frameHandle =
+    item.objectType >= 2 &&
+    item.objectInfo !== undefined &&
+    (item.objectInfoList ?? 0) === 0
+      ? eventHandleToFrameHandle.get(item.objectInfo)
+      : undefined;
+  const targetDefinitionId =
+    frameHandle === undefined ? undefined : definitionByObjectHandle.get(frameHandle)?.id;
+  return {
+    objectType: item.objectType,
+    id: item.id,
+    flags: item.flags,
+    parameterCount: item.parameterCount,
+    parameters: (item.parameters ?? []).map(convertParameter),
+    ...(item.objectInfo === undefined ? {} : { objectInfo: item.objectInfo }),
+    ...(item.objectInfoList === undefined ? {} : { objectInfoList: item.objectInfoList }),
+    ...(item.definitionType === undefined ? {} : { definitionType: item.definitionType }),
+    ...(item.identifier === undefined ? {} : { identifier: item.identifier }),
+    ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+    ...(item.parametersTruncated === true ? { parametersTruncated: true } : {}),
+  };
+}
+
+function convertEvent(
+  event: EventRecord,
+  index: number,
+  frameId: string,
+  eventHandleToFrameHandle: ReadonlyMap<number, number>,
+  definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
+): EventIR {
+  return {
+    id: `${frameId}/event:${index + 1}`,
+    index: index + 1,
+    flags: event.flags,
+    conditions: event.conditions.map((condition) =>
+      convertEventItem(condition, eventHandleToFrameHandle, definitionByObjectHandle),
+    ),
+    actions: event.actions.map((action) =>
+      convertEventItem(action, eventHandleToFrameHandle, definitionByObjectHandle),
+    ),
+  };
 }

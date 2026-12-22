@@ -12,6 +12,7 @@ import { sha256Hex } from '../core/hash.ts';
 import type { ProjectIR } from '../ir/types.ts';
 import type { GeneratedFile, ProjectBuild } from '../godot/build.ts';
 import { issueText, type Language } from './messages.ts';
+import { analyzeProjectEvents } from '../events/semantics.ts';
 import { CONVERTER_VERSION, IR_SCHEMA_VERSION } from '../version.ts';
 
 export interface VerificationState {
@@ -181,6 +182,12 @@ function renderSummary(
   const partial = issues.some((entry) => entry.severity !== 'info');
   lines.push(`- 変換の範囲: ${partial ? '部分変換（未対応または近似の要素があります。下の警告を確認してください）' : '標準'} `);
   lines.push(`- 場面: ${build.counts.frames} 件 / オブジェクト定義: ${build.counts.definitions} 件 / 配置: ${build.counts.instances} 件 / 素材: ${build.counts.assets} 件`);
+  const eventAnalysis = analyzeProjectEvents(ir);
+  if (eventAnalysis.totals.eventLines > 0) {
+    lines.push(
+      `- イベント: ${eventAnalysis.totals.eventLines} 行のうち ${eventAnalysis.totals.executableLines} 行を実行（条件 ${eventAnalysis.totals.supportedConditionOccurrences}/${eventAnalysis.totals.conditionOccurrences}、アクション ${eventAnalysis.totals.supportedActionOccurrences}/${eventAnalysis.totals.actionOccurrences} に対応）`,
+    );
+  }
   lines.push(`- 検証: ${VERIFICATION_LABELS.ja[verification.godot]}`);
   if (verification.godotVersion !== undefined) {
     lines.push(`- 使用した Godot: ${escapeMarkdown(verification.godotVersion)}`);
@@ -228,9 +235,12 @@ function renderSummary(
   lines.push('## 手直し');
   lines.push('');
   lines.push(
-    '- 変換後の手直しは展開した `game/` の中で行い、再変換の成果物は別のフォルダへ展開してください。`game/custom/` の登録口は P4 以降に用意します。',
+    '- 変換後の手直しは展開した `game/` の中で行い、再変換の成果物は別のフォルダへ展開してください。',
   );
   lines.push('- 位置のずれは `game/frames/*.tscn` の `position` と `game/objects/*.tscn` の `offset` で確認できます。');
+  lines.push(
+    '- イベントは同梱の GDScript が `game/custom/events/events.json` を読み、対応済みの条件・アクションだけを実行します。未対応の id は `report/events.json` と `report/issues.json` にあります。',
+  );
   lines.push('- 実行ロジックの一致は未検証です。プレビューは静止画のみで、イベントの動作を保証しません。');
   lines.push('');
   return lines.join('\n');

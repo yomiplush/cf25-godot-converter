@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Uint8ArrayReader, ZipReader } from '@zip.js/zip.js';
 import { convertIrDocument, convertMfu2Document } from '../src/convert/pipeline.ts';
 import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
-import { demoDocumentText, demoIr } from './helpers.ts';
+import { demoDocumentText, demoIr, mfu2EventAreaSetVar, mfu2EventAreaUnsupported } from './helpers.ts';
 
 async function convert(text = demoDocumentText()) {
   const outcome = await convertIrDocument(text, { demo: true });
@@ -134,6 +134,126 @@ describe('convertMfu2Document', () => {
     const text = new TextDecoder().decode(frame?.bytes ?? new Uint8Array());
     expect(text).toContain('Layer_0001');
     expect(text).toContain('Layer_0002');
+  });
+
+  it('executes a supported event line instead of warning that every event is dead', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'events',
+            width: 320,
+            height: 240,
+            background: [0, 0, 0, 255] as const,
+            layers: [],
+            objects: [{ kind: 'active' as const, handle: 1, name: 'Logic' }],
+            instances: [{ objectHandle: 1, x: 4, y: 8 }],
+            eventsBytes: mfu2EventAreaSetVar(),
+          },
+        ],
+      }),
+      { demo: false },
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.issues.map((entry) => entry.code)).not.toContain('W_EVENTS_NOT_EXECUTED');
+    expect(outcome.issues.map((entry) => entry.code)).not.toContain('W_EVENT_ACTION_UNSUPPORTED');
+    expect(outcome.files.some((file) => file.path === 'game/runtime/event_runtime.gd')).toBe(true);
+    const data = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'game/custom/events/events.json')?.bytes ??
+          new Uint8Array(),
+      ),
+    ) as {
+      frames: {
+        program: {
+          actions: { kind: string; value: number }[];
+        }[];
+      }[];
+    };
+    expect(data.frames).toHaveLength(1);
+    expect(data.frames[0]?.program[0]?.actions[0]).toMatchObject({ kind: 'setVar', value: 1 });
+  });
+
+  it('reports unsupported conditions and actions per frame and says when nothing runs', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'unsupported',
+            width: 320,
+            height: 240,
+            background: [0, 0, 0, 255] as const,
+            layers: [],
+            objects: [{ kind: 'active' as const, handle: 1, name: 'Logic' }],
+            instances: [{ objectHandle: 1, x: 4, y: 8 }],
+            eventsBytes: mfu2EventAreaUnsupported(),
+          },
+        ],
+      }),
+      { demo: false },
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const conditionIssue = outcome.issues.find(
+      (entry) => entry.code === 'W_EVENT_CONDITION_UNSUPPORTED',
+    );
+    const actionIssue = outcome.issues.find((entry) => entry.code === 'W_EVENT_ACTION_UNSUPPORTED');
+    expect(conditionIssue?.params).toMatchObject({
+      objectType: 2,
+      id: -3,
+      count: 1,
+      reason: 'not-implemented',
+    });
+    expect(actionIssue?.params).toMatchObject({
+      objectType: -2,
+      id: 0,
+      count: 1,
+      reason: 'not-implemented',
+    });
+    expect(outcome.issues.find((entry) => entry.code === 'W_EVENTS_NOT_EXECUTED')?.params).toEqual({
+      count: 1,
+    });
+    expect(outcome.files.some((file) => file.path === 'game/custom/events/events.json')).toBe(false);
+  });
+
+  it('writes event execution statistics into report/events.json', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        frames: [
+          {
+            name: 'events',
+            width: 320,
+            height: 240,
+            background: [0, 0, 0, 255] as const,
+            layers: [],
+            objects: [{ kind: 'active' as const, handle: 1, name: 'Logic' }],
+            instances: [{ objectHandle: 1, x: 4, y: 8 }],
+            eventsBytes: mfu2EventAreaSetVar(),
+          },
+        ],
+      }),
+      { demo: false },
+    );
+    if (!outcome.ok) throw new Error('conversion failed');
+    const report = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'report/events.json')?.bytes ?? new Uint8Array(),
+      ),
+    ) as {
+      totals: { eventLines: number; executableLines: number; supportedConditionOccurrences: number };
+      frames: {
+        eventsRead: boolean;
+        events: { actions: { supported: boolean }[] }[];
+      }[];
+    };
+    expect(report.totals).toMatchObject({
+      eventLines: 1,
+      executableLines: 1,
+      supportedConditionOccurrences: 1,
+    });
+    expect(report.frames[0]?.eventsRead).toBe(true);
+    expect(report.frames[0]?.events[0]?.actions[0]?.supported).toBe(true);
   });
 
   it('writes the MFU2 frames and layers into the report', async () => {

@@ -17,7 +17,7 @@
  */
 
 import { Cursor } from '../core/bytes.ts';
-import { readEventBlock, type EventRecord } from './mfu2-events.ts';
+import { readEventBlock, type EventObjectRecord, type EventRecord } from './mfu2-events.ts';
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
 
@@ -102,6 +102,8 @@ export interface ObjectRecord {
   readonly textSize?: readonly [number, number];
   /** Counter and lives objects: the value the object starts with. */
   readonly initialValue?: number;
+  /** Initial alterable values (numbers/strings turned into 0). */
+  readonly alterableValues?: readonly number[];
 }
 
 export interface InstanceRecord {
@@ -136,6 +138,8 @@ export interface FrameRecord {
   /** Byte range of the event programs plus frame chunks. */
   eventsRange: { readonly offset: number; readonly length: number };
   readonly eventsRead: boolean;
+  /** Event-editor object table (`EvOb`), mapping event handles to frame objects. */
+  readonly eventObjects: readonly EventObjectRecord[];
   readonly offset: number;
   /** Bytes consumed by the documented prefix of this frame. */
   readonly parsedBytes: number;
@@ -443,12 +447,35 @@ function readBehaviours(cursor: Cursor): void {
 }
 
 /** COICommon, shared by every object loader except backdrops. */
-function readObjectCommon(cursor: Cursor): { objectFlags: number; newObjectFlags: number } {
+function readNumberValueListBody(cursor: Cursor): number[] {
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  const values: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    cursor.cstring(); // name
+    const type = cursor.u32();
+    if (type === 0) values.push(cursor.i32());
+    else if (type === 1) values.push(cursor.f32());
+    else if (type === 2) {
+      cursor.cstring();
+      values.push(0);
+    } else throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `value type ${type}` });
+  }
+  return values;
+}
+
+function readObjectCommon(cursor: Cursor): {
+  objectFlags: number;
+  newObjectFlags: number;
+  alterableValues: number[];
+} {
   const objectFlags = cursor.u32();
   const newObjectFlags = cursor.u32();
   cursor.u32(); // background colour
   cursor.skip(18); // nine 16-bit qualifier slots, the last always empty
-  readValueListBody(cursor); // alterable values
+  const alterableValues = readNumberValueListBody(cursor); // alterable values
   readValueListBody(cursor); // alterable strings
   readMovements(cursor);
   readBehaviours(cursor);
@@ -457,7 +484,7 @@ function readObjectCommon(cursor: Cursor): { objectFlags: number; newObjectFlags
   if (hasFadeIn) readTransition(cursor);
   const hasFadeOut = cursor.u8() !== 0;
   if (hasFadeOut) readTransition(cursor);
-  return { objectFlags, newObjectFlags };
+  return { objectFlags, newObjectFlags, alterableValues };
 }
 
 interface AnimationsResult {
@@ -470,6 +497,8 @@ interface AnimationsResult {
   readonly textSize?: readonly [number, number];
   /** Counter and lives objects: the value the object starts with. */
   readonly initialValue?: number;
+  /** Initial alterable values (numbers/strings turned into 0). */
+  readonly alterableValues?: readonly number[];
 }
 
 /** CAnimations for an active object: animations -> directions -> image handles. */
@@ -554,11 +583,13 @@ function readObject(cursor: Cursor): ObjectRecord {
   let textColor: [number, number, number] | undefined;
   let textSize: [number, number] | undefined;
   let initialValue: number | undefined;
+  let alterableValues: number[] = [];
 
   if (type === 2) {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const animations = readAnimations(cursor);
@@ -590,6 +621,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     const boxWidth = cursor.u32();
     const boxHeight = cursor.u32();
     cursor.u32(); // font handle
@@ -614,6 +646,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     initialValue = cursor.i32(); // value
     cursor.i32(); // minimum
     cursor.i32(); // maximum
@@ -639,6 +672,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     cursor.u32(); // player
     if (type === 6) initialValue = 0;
     const imageCount = cursor.u32();
@@ -657,6 +691,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     cursor.i32(); // width
     cursor.i32(); // height
     cursor.u32(); // flags
@@ -668,6 +703,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     cursor.cstring(); // source application path
     cursor.i32(); // width
     cursor.i32(); // height
@@ -680,6 +716,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     const common = readObjectCommon(cursor);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
+    alterableValues = common.alterableValues;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const animations = readAnimations(cursor);
@@ -724,6 +761,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     directionCount,
     ...(text === undefined ? {} : { text, textColor, textSize }),
     ...(initialValue === undefined ? {} : { initialValue }),
+    ...(alterableValues.length === 0 ? {} : { alterableValues }),
   };
 }
 
@@ -834,6 +872,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     eventsOffset,
     eventsRange,
     eventsRead: false,
+    eventObjects: [],
   };
 }
 
@@ -1147,11 +1186,13 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
         bytes,
         parsedFrame.eventsOffset - cursor.base,
         Math.max(0, frameEnd - parsedFrame.eventsOffset),
+        { unicode: !legacy },
       );
       const frame = {
         ...parsedFrame,
         events: block.events,
         eventsRead: !block.truncated,
+        eventObjects: block.eventObjects,
       };
       cursor.seek(frame.eventsOffset);
       // Offsets are absolute in some builds and section-relative in others; the

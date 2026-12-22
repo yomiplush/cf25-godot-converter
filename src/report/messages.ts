@@ -86,8 +86,16 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     en: '{sourceId} contains {count} unsupported element(s) ({element}); they were not converted.',
   },
   W_EVENTS_NOT_EXECUTED: {
-    ja: 'イベントは実行しません。{count} フレーム分の生データは game/custom/events/ に保存しました。',
-    en: 'Events are not executed. Raw event data for {count} frames is preserved under game/custom/events/.',
+    ja: 'イベントは実行しません（{count} フレーム）。生データは game/custom/events/ に保存しました。',
+    en: 'Events are not executed in {count} frame(s). Raw event data is preserved under game/custom/events/.',
+  },
+  W_EVENT_CONDITION_UNSUPPORTED: {
+    ja: '未対応の条件 {objectType}:{id} が {count} 件あり、その条件を含む行（{sourceId}）は実行しません（理由: {reason}）。',
+    en: 'Condition {objectType}:{id} occurs {count} time(s) and is not executed in {sourceId} (reason: {reason}).',
+  },
+  W_EVENT_ACTION_UNSUPPORTED: {
+    ja: '未対応のアクション {objectType}:{id} が {count} 件あり、そのアクションを含む行（{sourceId}）は実行しません（理由: {reason}）。',
+    en: 'Action {objectType}:{id} occurs {count} time(s) and is not executed in {sourceId} (reason: {reason}).',
   },
   I_UNCHECKED_IN_GODOT: {
     ja: 'Godot での実行はまだ確認していません（構造と参照のみ検査済み）。',

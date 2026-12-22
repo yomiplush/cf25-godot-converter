@@ -12,6 +12,7 @@ import { readMfu2, type Mfu2Project } from '../profiles/mfu2.ts';
 import { mfu2ToConversion } from '../profiles/mfu2-ir.ts';
 import type { ProjectIR } from '../ir/types.ts';
 import { buildGodotProject, type GeneratedFile, type SceneExpectation } from '../godot/build.ts';
+import { analyzeProjectEvents } from '../events/semantics.ts';
 import { generateImage, encodePng, type RgbaImage } from '../convert/png.ts';
 import { composeFrame } from '../convert/preview.ts';
 import { buildReportFiles, type VerificationState } from '../report/report.ts';
@@ -139,7 +140,11 @@ export async function convertMfu2Project(
   options: ConversionOptions,
 ): Promise<ConversionOutcome> {
   try {
-    const read = { issues: project.issues };
+    // The reader only knows that an event area exists. The conversion replaces
+    // this coarse warning with one based on what the runtime will execute.
+    const read = {
+      issues: project.issues.filter((entry) => entry.code !== 'W_EVENTS_NOT_EXECUTED'),
+    };
     const conversion = mfu2ToConversion(bytes, project);
     if (conversion === null) {
       return {
@@ -215,6 +220,44 @@ async function executeIr(
   // The verification state and the preview are reported separately; a still
   // preview clipping instances outside the frame is not a conversion gap.
   const issues: Issue[] = [...initialIssues, ...build.issues];
+
+  if (options.demo) {
+    // JSON/demo inputs do not pass through the MFU2 event reader, which is the
+    // other place that emits these warnings. Keep the reporting contract the
+    // same for both paths.
+    const analysis = analyzeProjectEvents(ir);
+    let framesWithoutExecutableEvents = 0;
+    for (const frame of analysis.frames) {
+      for (const summary of frame.unsupported) {
+        issues.push(
+          issue(
+            summary.kind === 'condition'
+              ? 'W_EVENT_CONDITION_UNSUPPORTED'
+              : 'W_EVENT_ACTION_UNSUPPORTED',
+            {
+              objectType: summary.objectType,
+              id: summary.id,
+              count: summary.count,
+              reason: summary.reason,
+            },
+            { sourceId: frame.frameId },
+          ),
+        );
+      }
+      if (frame.stats.eventLines > 0 && frame.stats.executableLines === 0) {
+        framesWithoutExecutableEvents += 1;
+      }
+    }
+    if (framesWithoutExecutableEvents > 0) {
+      issues.push(
+        issue(
+          'W_EVENTS_NOT_EXECUTED',
+          { count: framesWithoutExecutableEvents },
+          { sourceId: 'ir:events' },
+        ),
+      );
+    }
+  }
 
   report(options, 'report', 0, 1);
   const reportFiles = await buildReportFiles({

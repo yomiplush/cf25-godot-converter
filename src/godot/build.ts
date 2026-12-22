@@ -10,6 +10,14 @@
 import { DiagnosticError, issue, type ConversionState, type Issue } from '../core/diagnostics.ts';
 import type { DefinitionIR, FrameIR, ProjectIR, Vec2 } from '../ir/types.ts';
 import { applyColorKey, encodePng, generateImage, type RgbaImage } from '../convert/png.ts';
+import { analyzeProjectEvents } from '../events/semantics.ts';
+import { buildEventRuntimeData, type RuntimeLayout } from '../events/runtime-data.ts';
+import {
+  EVENT_DATA_PATH,
+  EVENT_RUNTIME_GD,
+  EVENT_RUNTIME_RESOURCE_PATH,
+  EVENT_RUNTIME_SCRIPT_PATH,
+} from './event-runtime.ts';
 import {
   bool,
   color,
@@ -115,6 +123,13 @@ export function buildGodotProject(
 
   const assetOrder = new Map<string, number>();
   const assetPathById = new Map<string, string>();
+  const analysis = analyzeProjectEvents(ir);
+  const framesWithProgram = new Set(
+    analysis.frames
+      .filter((frame) => frame.stats.executableLines > 0)
+      .map((frame) => frame.frameId),
+  );
+  const layouts: RuntimeLayout[] = [];
   let transparentPixels = 0;
 
   for (const [index, asset] of ir.assets.entries()) {
@@ -280,7 +295,9 @@ export function buildGodotProject(
       definitionById,
       assetPathById,
       issues,
+      attachRuntime: framesWithProgram.has(frame.id),
     });
+    layouts.push({ frameId: frame.id, instanceNodePaths: built.instanceNodePaths });
     files.push({
       path: `game/frames/${frameFileName(frame)}`,
       bytes: encodeText(built.text),
@@ -289,6 +306,24 @@ export function buildGodotProject(
       state: built.state,
     });
     expectations.push(built.expectation);
+  }
+
+  const runtimeData = buildEventRuntimeData(ir, analysis, layouts);
+  if (runtimeData.frames.length > 0) {
+    files.push({
+      path: EVENT_RUNTIME_SCRIPT_PATH,
+      bytes: encodeText(EVENT_RUNTIME_GD),
+      mediaType: 'text/plain',
+      sourceIds: runtimeData.frames.map((frame) => frame.frameId),
+      state: 'runtime',
+    });
+    files.push({
+      path: EVENT_DATA_PATH,
+      bytes: encodeText(`${JSON.stringify(runtimeData, null, 2)}\n`),
+      mediaType: 'application/json',
+      sourceIds: runtimeData.frames.map((frame) => frame.frameId),
+      state: 'runtime',
+    });
   }
 
   const startFrame = ir.frames.find((frame) => frame.id === ir.startFrame);
@@ -350,13 +385,20 @@ interface FrameBuildContext {
   readonly definitionById: ReadonlyMap<string, DefinitionIR>;
   readonly assetPathById: ReadonlyMap<string, string>;
   readonly issues: Issue[];
+  readonly attachRuntime: boolean;
 }
 
 function buildFrameScene(
   ir: ProjectIR,
   frame: FrameIR,
   context: FrameBuildContext,
-): { text: string; expectation: SceneExpectation; instanceIds: string[]; state: ConversionState } {
+): {
+  text: string;
+  expectation: SceneExpectation;
+  instanceIds: string[];
+  instanceNodePaths: Map<string, string>;
+  state: ConversionState;
+} {
   const used = new Set<string>();
   const extResources: ExtResource[] = [];
   const nodes: SceneNode[] = [];
@@ -383,6 +425,7 @@ function buildFrameScene(
 
   const orderedLayers = [...frame.layers].sort((left, right) => left.index - right.index);
   const instanceIds: string[] = [];
+  const instanceNodePaths = new Map<string, string>();
   let frameInstancePosition = 0;
   let layerSibling = 1;
   let state: ConversionState = 'native';
@@ -431,6 +474,7 @@ function buildFrameScene(
       if (instance.visible === false) props.push(['visible', bool(false)]);
       nodes.push({ name: nodeName, parent: layerName, instance: extId, props });
       instanceIds.push(instance.id);
+      instanceNodePaths.set(instance.id, nodePath);
 
       expectedNodes.push({
         path: `${rootName}/${nodePath}`,
@@ -480,10 +524,35 @@ function buildFrameScene(
     }
   }
 
+  if (context.attachRuntime) {
+    const scriptId = resourceId('Script', EVENT_RUNTIME_RESOURCE_PATH, used);
+    extResources.push({
+      type: 'Script',
+      path: EVENT_RUNTIME_RESOURCE_PATH,
+      id: scriptId,
+    });
+    nodes.push({
+      name: 'EventRuntime',
+      type: 'Node',
+      parent: '.',
+      props: [
+        ['script', extResource(scriptId)],
+        ['frame_index', num(frame.index)],
+      ],
+    });
+    expectedNodes.push({
+      path: `${rootName}/EventRuntime`,
+      type: 'Node',
+      siblingIndex: layerSibling,
+    });
+    if (state === 'native') state = 'runtime';
+  }
+
   return {
     text: serializeScene({ extResources, nodes }),
     expectation: { scenePath: `res://frames/${frameFileName(frame)}`, nodes: expectedNodes },
     instanceIds,
+    instanceNodePaths,
     state,
   };
 }

@@ -8,6 +8,7 @@ import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
 import { issueText } from '../src/report/messages.ts';
+import { mfu2EventAreaSetVar } from './helpers.ts';
 
 describe('container identification', () => {
   it('recognises the documented MFU2 magic', () => {
@@ -253,6 +254,36 @@ describe('readMfu2', () => {
     expect(read.project?.globals.values).toEqual([
       { name: 'スコア', kind: 'int', value: 42 },
       { name: '名前', kind: 'string', value: 'ゆに' },
+    ]);
+  });
+
+  it('walks the event blocks through EvOb and reads the object table', () => {
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'events',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255] as const,
+          layers: [],
+          eventsBytes: mfu2EventAreaSetVar(),
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const frame = project?.frames[0];
+    expect(frame?.eventsRead).toBe(true);
+    expect(frame?.events).toHaveLength(1);
+    expect(frame?.eventObjects).toEqual([
+      {
+        handle: 0,
+        objectType: 1,
+        itemType: 2,
+        name: 'Logic',
+        typeName: 'sprite',
+        frameHandle: 1,
+        instanceHandle: 0,
+      },
     ]);
   });
 
@@ -609,6 +640,87 @@ describe('readEventBlock', () => {
     const result = readEventBlock(buffer, 0, buffer.length);
     expect(result.events).toHaveLength(0);
     expect(result.truncated).toBe(true);
+  });
+
+  it('reads the EvOb table that maps event handles to frame objects', () => {
+    const buffer = mfu2EventAreaSetVar();
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.truncated).toBe(false);
+    expect(result.tags).toEqual(['Evts', 'EvOb']);
+    expect(result.eventObjects).toEqual([
+      {
+        handle: 0,
+        objectType: 1,
+        itemType: 2,
+        name: 'Logic',
+        typeName: 'sprite',
+        frameHandle: 1,
+        instanceHandle: 0,
+      },
+    ]);
+  });
+
+  it('decodes group, position and create parameter payloads', () => {
+    const groupPayload = new Uint8Array(4);
+    const groupView = new DataView(groupPayload.buffer);
+    groupView.setUint16(0, 1, true);
+    groupView.setUint16(2, 7, true);
+    const createPayload = new Uint8Array(26);
+    const createView = new DataView(createPayload.buffer);
+    createView.setUint16(0, 5, true); // parent
+    createView.setInt16(4, 10, true); // x
+    createView.setInt16(6, 20, true); // y
+    createView.setUint16(22, 7, true); // object instances
+    createView.setUint16(24, 9, true); // object info
+    const buffer = eventBlockWithTails(
+      parameterRecord(38, groupPayload),
+      parameterRecord(9, createPayload),
+    );
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.events[0]?.conditions[0]?.parameters).toEqual([
+      { code: 38, group: { flags: 1, id: 7 } },
+    ]);
+    const parameter = result.events[0]?.actions[0]?.parameters?.[0];
+    expect(parameter?.create).toMatchObject({ objectInstances: 7, objectInfo: 9 });
+    expect(parameter?.position).toMatchObject({ objectInfoParent: 5, x: 10, y: 20 });
+  });
+
+  it('decodes double and string expression literals', () => {
+    function doubleExpression(value: number): Uint8Array {
+      const expression = new Uint8Array(14);
+      const view = new DataView(expression.buffer);
+      view.setInt16(0, -1, true);
+      view.setInt16(2, 23, true);
+      view.setUint16(4, 14, true);
+      view.setFloat64(6, value, true);
+      return expression;
+    }
+    function stringExpression(text: string): Uint8Array {
+      const expression = new Uint8Array(6 + (text.length + 1) * 2);
+      const view = new DataView(expression.buffer);
+      view.setInt16(0, -1, true);
+      view.setInt16(2, 3, true);
+      view.setUint16(4, expression.length, true);
+      for (const [index, character] of [...text].entries()) {
+        view.setUint16(6 + index * 2, character.charCodeAt(0), true);
+      }
+      return expression;
+    }
+    const buffer = eventBlockWithTails(
+      parameterRecord(38, new Uint8Array(4)),
+      expressionParameter(22, 0, doubleExpression(0.25), stringExpression('hi')),
+    );
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.events[0]?.actions[0]?.parameters).toEqual([
+      {
+        code: 22,
+        comparison: 0,
+        expressions: [
+          { objectType: -1, id: 23, dataSize: 14, value: 0.25 },
+          { objectType: -1, id: 3, dataSize: 12, value: 'hi' },
+        ],
+      },
+    ]);
   });
 });
 

@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "id": "project:event-demo",
+  "title": "Event runtime demo",
+  "frameSize": { "width": 320, "height": 240 },
+  "frameRate": 60,
+  "startFrame": "frame:2",
+  "assets": [
+    {
+      "id": "image:1",
+      "kind": "image",
+      "width": 32,
+      "height": 32,
+      "source": {
+        "kind": "generated",
+        "generator": "checker",
+        "cell": 8,
+        "colors": ["#2f6f4f", "#8fd6a8"]
+      }
+    }
+  ],
+  "definitions": [
+    {
+      "id": "object:8",
+      "kind": "active",
+      "name": "Player",
+      "assetId": "image:1",
+      "origin": [8, 16],
+      "actionPoint": [22, 10],
+      "frameIndex": 0,
+      "alterableValues": [0, 0, 0]
+    },
+    {
+      "id": "object:9",
+      "kind": "text",
+      "name": "Score",
+      "text": "0",
+      "color": [255, 255, 255],
+      "boxSize": { "width": 120, "height": 20 },
+      "fontSize": 14,
+      "sourceType": "counter",
+      "initialValue": 0
+    }
+  ],
+  "frames": [
+    {
+      "id": "frame:2",
+      "index": 2,
+      "name": "Stage",
+      "background": [24, 28, 36],
+      "layers": [
+        {
+          "id": "frame:2/layer:1",
+          "index": 0,
+          "name": "Objects",
+          "visible": true,
+          "scroll": [1, 1]
+        }
+      ],
+      "events": [
+        {
+          "id": "frame:2/event:1",
+          "index": 1,
+          "flags": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                { "code": 50, "short": 0 },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 42 }]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 35,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 1 }]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 23,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [{ "code": 29, "int": 5 }],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 7,
+              "id": 80,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 7 }]
+                }
+              ],
+              "targetDefinitionId": "object:9"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "id": "frame:2/instance:17",
+      "definitionId": "object:8",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [120, 64],
+      "drawOrder": 0
+    },
+    {
+      "id": "frame:2/instance:18",
+      "definitionId": "object:9",
+      "frameId": "frame:2",
+      "layerId": "frame:2/layer:1",
+      "position": [10, 10],
+      "drawOrder": 1
+    }
+  ]
+}

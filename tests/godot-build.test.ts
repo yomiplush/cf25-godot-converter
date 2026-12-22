@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildGodotProject } from '../src/godot/build.ts';
 import { generateImage } from '../src/convert/png.ts';
-import { demoIr } from './helpers.ts';
+import { demoIr, eventIr } from './helpers.ts';
 
 function text(files: ReturnType<typeof buildGodotProject>['files'], path: string): string {
   const file = files.find((entry) => entry.path === path);
@@ -78,6 +78,33 @@ describe('buildGodotProject', () => {
     for (const [index, file] of first.files.entries()) {
       expect([...file.bytes]).toEqual([...second.files[index]!.bytes]);
     }
+  });
+
+  it('emits the event runtime, its JSON program and the scene node', () => {
+    const build = buildGodotProject(eventIr());
+    expect(build.files.some((file) => file.path === 'game/runtime/event_runtime.gd')).toBe(true);
+    expect(build.files.some((file) => file.path === 'game/custom/events/events.json')).toBe(true);
+    expect(build.files.find((file) => file.path === 'game/frames/f_0002.tscn')?.state).toBe('runtime');
+
+    const frame = text(build.files, 'game/frames/f_0002.tscn');
+    expect(frame).toContain('[node name="EventRuntime" type="Node" parent="."]');
+    expect(frame).toContain('path="res://runtime/event_runtime.gd"');
+    expect(frame).toContain('frame_index = 2');
+
+    const expected = build.expectations
+      .flatMap((expectation) => expectation.nodes)
+      .find((node) => node.path === 'Frame_0002/EventRuntime');
+    expect(expected).toMatchObject({ type: 'Node', siblingIndex: 2 });
+
+    const data = JSON.parse(
+      new TextDecoder().decode(
+        build.files.find((file) => file.path === 'game/custom/events/events.json')?.bytes ??
+          new Uint8Array(),
+      ),
+    ) as {
+      frames: { program: { actions: { kind: string }[] }[] }[];
+    };
+    expect(data.frames[0]?.program[0]?.actions[0]?.kind).toBe('setVar');
   });
 
   it('reports a scroll coefficient as an approximation instead of faking it', () => {

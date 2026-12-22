@@ -79,6 +79,12 @@ export interface ActiveDefinitionIR {
   readonly actionPoint: Vec2;
   /** Displayed frame of the animation; P3 replaces this with full animations. */
   readonly frameIndex: number;
+  /**
+   * Initial alterable values read from the source object, when the reader
+   * could decode them. Event actions and conditions treat missing entries
+   * as zero.
+   */
+  readonly alterableValues?: readonly number[];
   readonly sourceRange?: ByteRange;
 }
 
@@ -94,6 +100,10 @@ export interface TextDefinitionIR {
   readonly color: readonly [number, number, number];
   readonly boxSize: { readonly width: number; readonly height: number };
   readonly fontSize: number;
+  /** Original object type name ("counter", "score", "lives", "string"). */
+  readonly sourceType?: string;
+  /** Counter/lives start value when the reader decoded one. */
+  readonly initialValue?: number;
 }
 
 /**
@@ -119,7 +129,97 @@ export interface FrameIR {
   readonly size?: { readonly width: number; readonly height: number };
   readonly background: readonly [number, number, number];
   readonly layers: readonly LayerIR[];
+  /**
+   * Event lines in file order. Absent in hand-written IRs and in projects
+   * without an event program. Groups stay flat here; the runtime data builder
+   * turns GROUP/ENDGROUP lines into a tree.
+   */
+  readonly events?: readonly EventIR[];
   readonly sourceRange?: ByteRange;
+}
+
+export interface EventExpressionIR {
+  readonly objectType: number;
+  readonly id: number;
+  readonly dataSize?: number;
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
+  /** Literal value decoded from the token, when the token carries one. */
+  readonly value?: number | string;
+  /** Extra 16-bit operand (global index, alterable-value index, ...). */
+  readonly index?: number;
+}
+
+export interface EventObjectReferenceIR {
+  readonly objectInfo: number;
+  readonly objectInfoList: number;
+  readonly objectType: number;
+}
+
+export interface EventPositionIR {
+  readonly objectInfoParent: number;
+  readonly flags: number;
+  readonly x: number;
+  readonly y: number;
+  readonly slope: number;
+  readonly angle: number;
+  readonly direction: number;
+  readonly typeParent: number;
+  readonly objectInfoList: number;
+  readonly layer: number;
+}
+
+export interface EventCreateIR {
+  readonly position: EventPositionIR;
+  readonly objectInstances: number;
+  readonly objectInfo: number;
+}
+
+export interface EventGroupIR {
+  readonly flags: number;
+  readonly id: number;
+}
+
+export interface EventParameterIR {
+  readonly code: number;
+  readonly comparison?: number;
+  readonly expressions?: readonly EventExpressionIR[];
+  readonly short?: number;
+  readonly int?: number;
+  readonly key?: number;
+  readonly object?: EventObjectReferenceIR;
+  readonly group?: EventGroupIR;
+  readonly groupPointer?: number;
+  readonly time?: { readonly delay: number; readonly loops: number; readonly comparison?: number };
+  readonly every?: { readonly delay: number; readonly counter: number };
+  readonly position?: EventPositionIR;
+  readonly create?: EventCreateIR;
+  readonly string?: string;
+}
+
+export interface EventItemIR {
+  readonly objectType: number;
+  readonly id: number;
+  readonly flags: number;
+  readonly parameterCount: number;
+  readonly parameters: readonly EventParameterIR[];
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
+  readonly definitionType?: number;
+  readonly identifier?: number;
+  /** Resolved definition when the event targets a concrete object handle. */
+  readonly targetDefinitionId?: string;
+  /** True when the parameter list stopped early and is incomplete. */
+  readonly parametersTruncated?: boolean;
+}
+
+export interface EventIR {
+  readonly id: string;
+  /** 1-based position inside the frame's Evts block. */
+  readonly index: number;
+  readonly flags: number;
+  readonly conditions: readonly EventItemIR[];
+  readonly actions: readonly EventItemIR[];
 }
 
 export interface LayerIR {
