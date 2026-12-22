@@ -16,7 +16,7 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 | P1 合成 IR → ZIP | 合格。Godot 4.5.2 で読み込み、位置・原点・描画順・画素まで一致を確認 |
 | P2 実 MFA → IR | 部分合格。フレーム・レイヤー・オブジェクト・配置・画像を変換し、Godot で 534 ノードの一致を確認 |
 | P3 アニメーション | 部分合格。Active の全アニメーション・方向・フレームを IR に載せ、`AnimatedSprite2D` + `SpriteFrames` に変換する。repeat>1・repeatFrom・速度補間・向き補間は近似、アニメーション条件は未対応 |
-| P4 イベント実行 | 部分合格。対応した条件・アクションのサブセットを `game/custom/events/events.json` と同梱 GDScript で実行する。`veterok.mfa` では条件 409/884・アクション 441/691 に意味を実装し（アニメーション操作と `PLAYSAMPLE` 34 件を含む）、未対応は `report/issues.json` に出す |
+| P4 イベント実行 | 部分合格。対応した条件・アクションのサブセットを `game/custom/events/events.json` と同梱 GDScript で実行する。`veterok.mfa` では実行可能 192/342 行、条件 755/884・アクション 648/691 に意味を実装（イベントの木・OR・高速ループ・CREATE・アニメーション・フレーム切替を含む）、未対応は `report/issues.json` に出す |
 | 音声・フォント | 部分合格。`veterok.mfa` の効果音 19 件（すべて RIFF/WAVE PCM）を `.wav` として書き出し、`PLAYSAMPLE` 34 件を実行可能にした。音楽は 0 件。フォントは LOGFONTW 参照を読み、Godot では `SystemFont` で近似する（`Platformer Engine.mfa` の `Free Pixel` 1 件）。未対応形式は `game/custom/audio/` に原物保存して報告する |
 | P5 以降 | 未着手 |
 

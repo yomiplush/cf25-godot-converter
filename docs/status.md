@@ -162,63 +162,84 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 
 ## P4: イベント実行 — 部分合格
 
-Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行できるようにした。対象は `veterok.mfa` の一部で、全件実行ではない。
+Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行する。veterok では 342 行中 192 行が実行可能になり、イベントの木構造・OR・子イベント・高速ループ・CREATE・アニメーション条件/操作・フレーム切替の一部まで動く。全件実行ではない。
 
 実装したもの:
 
-- `src/ir/types.ts`: `FrameIR.events`（`EventIR`、条件下位の `EventItemIR`、復号済み `EventParameterIR`、`EventExpressionIR`、`targetDefinitionId`）。イベントの無い旧 IR も有効。
-- `src/ir/validate.ts`: イベント・パラメータ・式の検査（int16/int32 の範囲、参照解決、重複 ID）。イベントの無い旧 IR と開発デモは従来どおり有効。
-- `src/profiles/mfu2-events.ts`: タグごとの形式を読み分け（`Evts` / `Rems` / `EvOb` / `EvEd` / `EvTs` / `EvLs` / `EvCs` / `E2Ts` / `!DNE`）、`EvOb` でイベントのオブジェクト参照をフレームの実ハンドルへ解決。文字列・倍精度・式の追加オペランドと、位置・生成・キー・グループ・時間などのパラメータを復号。`veterok` の全 4 フレームは `!DNE` まで到達し `eventsRead=true` になった。
-- `src/events/semantics.ts`: 条件・アクションの id 対応表、パラメータと対象の検証、定数式の評価（+ - * / % ** & | ^、括弧、INT/ABS）、行ごとの「実行可能 / コメント / 構造 / 未対応」分類と統計。**未対応の条件・アクションは行ごと実行しない。**
-- `src/events/runtime-data.ts` + `src/godot/event-runtime.ts` + `src/godot/build.ts`: 実行可能な行だけを `game/custom/events/events.json` に正規化して出し、`game/runtime/event_runtime.gd` と各フレームの `EventRuntime` ノードを生成する。グループは木構造にして GRPACTIVATE/GRPDEACTIVATE と初期状態を扱う。条件は対象定義ごとの選択リストで絞り込み、NOT を反転する。
-- 警告: `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` をフレーム × id × 理由（`not-implemented` / `parameters` / `target`）ごとに、件数付きで出す。`W_EVENTS_NOT_EXECUTED` は「イベント領域はあるが、そのフレームで実行する行が 0」のときだけにした（読者の粗い警告は変換側で置き換える）。`report/events.json` に全行・対応 id・フレーム統計・未対応集計を出す。
+- `src/ir/types.ts` / `src/ir/validate.ts`: `EventIR.level`（CEvent ヘッダの編集ネスト段）、イベント式の `targetDefinitionId`、パラメータの `object.targetDefinitionId`、位置の `parentDefinitionId`、CREATE の `create.targetDefinitionId`、`ProjectIR.globals`、Counter の最小/最大、空定義の初期アルテラブル値を追加。イベントの無い旧 IR は従来どおり有効。
+- `src/profiles/mfu2-events.ts`: `Evts` の CEvent ヘッダから `level` を読む。`EvOb` の System/Group 参照とグループ名はまだ解決しない。式の型ごとの値（文字列・倍精度・名前付きグローバル）、式の追加オペランド、位置・生成・キー・グループ・時間などのパラメータ復号は維持。
+- `src/events/expressions.ts`: 実行時式を後置命令列へコンパイルする小さな式 IR。定数畳み込みに加え、Active の座標・向き・アルテラブル値・固定値・サイズ・アニメーション数など、Counter の値/最小/最大、名前付き/番号付きグローバル値と文字列、`LoopIndex`、`RND`/`RRND`、`INT`/`ABS`/`CEIL`/`FLOOR`/`ROUND`/`NOT`/`SIGN`/`MIN`/`MAX`、`ATAN2` を扱う。解釈できないトークンは `undefined` を返し、その条件・アクションを未対応にする。
+- `src/events/semantics.ts`: 条件・アクションの対応表と、パラメータ・対象・式の検証。子イベントは親の条件が真のときだけ実行する木を `level` から再構成し、`OR`/`ORLOGICAL` を条件列の区切りとして扱う。`ONCE`/`NOTALWAYS`/`REPEAT`/`NOMORE`、`ONLOOP`、高速ループ、CREATE、親付き SETPOS、Active 同士の矩形衝突（2:-4 / 2:-14）、アニメーション条件と操作、LOOKAT、MOVE BEFORE/AFTER、GOLEVEL/RESTARTLEVEL、CDISPLAY をコンパイルする。未対応の要素が 1 つでもあれば行全体を実行しない。
+- `src/events/runtime-data.ts`: イベント木、グループ、トリガー（`loop:<名前>`）を JSON に出す。実行時に必要な定義メタデータ（シーン、サイズ、原点、アクションポイント、初期値、Counter 範囲、アニメーション）、`frameScenes`、`globals`、フレームのレイヤーノードを持たせる。CREATE や式が参照する定義も定義表へ含める。
+- `src/godot/event-runtime.ts`: 実行時 JSON を読む GDScript。行の木をたどり、親の選択を子へ渡す。OR 分岐、イベント修飾（ONCE/NOTALWAYS/REPEAT/NOMORE）、高速ループと ONLOOP トリガー、CREATE のシーン生成と選択への追加、式の実行時評価、AABB 衝突、アニメーション状態、フレーム要求、CDISPLAY のカメラ中心移動を実装する。Godot の `current_scene` が無い検証ハーネスではフレーム切替要求を記録だけにする。
+- 警告・レポート: `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` をフレーム × id × 理由（`not-implemented` / `parameters` / `target`）ごとに件数付きで出す。`report/events.json` に全行、対応 id、木の段、フレーム統計、未対応集計を出す。`report/events.json` の行には `level` と、子を含む実行木の統計を出す。
 
-対応範囲（veterok で実際に意味を実装した id）:
+対応した条件（veterok で実際に出現したもの）:
 
-- 条件: `ALWAYS`(-1:-1)、`NEVER`(-1:-2)、`REMARK`(-1:-9)、`GROUP`(-1:-10)、`ENDGROUP`(-1:-11)、`START`(-3:-1)、`EVERY2`(-4:-8)、`KBPRESSKEY`(-6:-1)、`JOYPUSHED`(-7:-6)、`JOYPRESSED`(-7:-4)、Counter 比較(7:-81)、アルテラブル値比較(2:-27)、フラグセット/リセット(2:-25/2:-24)、向き(2:-8)、X/Y 比較(2:-17/2:-16)（式は定数のみ）。
-- アクション: `SKIP`(-1:0)、`GRPACTIVATE`/`GRPDEACTIVATE`(-1:6/-1:7)、`SETPOS`(2:1、親なしの絶対座標のみ)、`SETX`/`SETY`(2:2/2:3、定数式のみ)、向き設定(2:23、方向ビットマスクの乱択を含む)、アニメーション設定(2:17)、表示方向の強制(2:18)、アニメーションフレーム設定(2:40)、`DESTROY`(2:24)、`HIDE`/`SHOW`(2:26/2:27)、アルテラブル値の設定/加算/減算(2:31/2:32/2:33、定数式のみ)、フラグのセット/クリア(2:35/2:36)、奥/手前(2:58/2:59)、Counter の設定/加算/減算(7:80/7:81/7:82、定数式のみ)。音声アクション（`-2:0`〜`-2:5`）は後述の音声・フォント節。
-- 詳細な表・制限は `docs/formats/mfu2-events.md`。
+- 制御: `ALWAYS`、`NEVER`、`REMARK`、`GROUP`/`ENDGROUP`、`START`、`EVERY2`、`KEY`、`JOYPRESSED`/`JOYPUSHED`、`OR`、`ORLOGICAL`、`ONCE`、`NOTALWAYS`、`REPEAT`、`NOMORE`、`ONLOOP`。
+- 対象の振る舞い: Counter 比較、アルテラブル値比較（動的式を含む）、アルテラブルフラグ、固定値比較、向き、X/Y 比較、アニメーション再生中/終了、現在フレーム比較、Active 同士の重なり。
+- 拡張オブジェクトの汎用条件: `37:-27`（アルテラブル値比較）、`37:-25`/`37:-24`（フラグ）。ただし `37:-81`（Move Safely 2 の On Safety トリガー）は未対応。
 
-実測（`veterok.mfa`）:
+対応したアクション:
 
-| 項目 | 値 |
-|---|---:|
-| イベント行 | 342（うち SKIP だけのコメント・グループ行 90、実行可能 38） |
-| 条件の意味実装 | 409 / 884（46.3%）。うち構造・コメント用（REMARK 58、GROUP/ENDGROUP 32）を除く挙動条件は 319 / 884（36.1%）。実行された行の条件出現 55 / 884（6.2%） |
-| アクションの意味実装 | 441 / 691（63.8%、`PLAYSAMPLE` 34 件の追加後）。うち SKIP 90 を除く挙動アクションは 351 / 691（50.8%）。実行された行のアクション出現 57 / 691（8.2%） |
-| 実行可能な行の割合 | 全 342 行の 11.7%（40 行）、アクションのある 252 行の 15.9% |
+- 制御: `SKIP`、`GRPACTIVATE`/`GRPDEACTIVATE`、`STARTLOOP`/`STOPLOOP`、`GOLEVEL`/`RESTARTLEVEL`、`CDISPLAY`（Fusion の「ディスプレイを中央に」であり、文字列ダイアログではない。位置パラメータをカメラ中心へ反映する）。
+- Active: `SETPOS`（絶対・親相対）、`SETX`/`SETY`、`SETDIRECTION`、`FORCEDIRECTION`、`SETANIMATION`、`FORCEANIMATION`、`STOPANIMATION`、`STARTANIMATION`、`FORCEANIMATIONSPEED`、`RESTOREANIMATION`、`RESTOREDIRECTION`、`RESTOREANIMATIONSPEED`、`SETFRAME`、`RESTOREFRAME`、`DESTROY`、`HIDE`/`SHOW`、`SET`/`ADD`/`SUB` アルテラブル値（動的式）、`SET`/`CLEAR` フラグ、`MOVE TO BACK`/`FRONT`、`MOVE BEFORE`/`AFTER`、`SETSPEED`、`SETDECELERATION`、`LOOKAT`、`CREATE`。
+- Counter: 設定・加算・減算（動的式）。
+- 音声: `PLAYSAMPLE`/`STOPSAMPLE`/`PLAYMUSIC`/`STOPMUSIC`/`PLAYLOOPSAMPLE`/`PLAYLOOPMUSIC`（音声・フォント節）。
+- 拡張オブジェクトの汎用アクション: `37:31`/`37:32`/`37:33`（アルテラブル値）、`37:35`/`37:36`（フラグ）。Move Safely 2 固有の `37:80`〜`37:86` は未対応。
 
-未対応の多いもの: アニメーション条件 `ANIMPLAYING` 104、式が定数でないアルテラブル値比較 61、`ISCOLLIDING` 55、背景重なり 42、`NOTALWAYS` 36、`ONLOOP` 31、`ORLOGICAL` 29、コリジョン 26、`CMPFRAME` 16、固定値比較 13、拡張 37 の条件 26。アクションは `CREATE` 58、`SPEED` 20、`STARTLOOP` 16、設定対象や式が未対応のアルテラブル値 16+6、`RESTANIM` 13、親付き `SETPOS` 12、`FORCESPEED` 10、`RESTFRAME` 10、方向パラメータが非定数の `SETDIR` 10、拡張 37 のアクション 23。`FORCEANIM` は 77 件中 75 件を実行可能にした（残る 2 件はアニメーション index が範囲外）。`PLAYSAMPLE` は 34 件すべて（34/34）がサンプルを解決して実行可能になったが、その行に他の未対応条件・アクションがあるため、行全体として実行可能なのは 2 行だけ。`Platformer Engine.mfa` は 7 行すべて未実行で `W_EVENTS_NOT_EXECUTED`、`Template.mfa` はイベント無し。
+実測（`veterok.mfa`、342 行 / 884 条件 / 691 アクション）:
+
+| 項目 | 変更前（P4 初期） | 変更後 |
+|---|---:|---:|
+| 実行可能なイベント行 | 40 / 342（11.7%） | **192 / 342（56.1%）** |
+| 条件の意味実装 | 409 / 884 | **755 / 884（85.4%）** |
+| アクションの意味実装 | 441 / 691 | **648 / 691（93.8%）** |
+| 実行された行の条件出現 | 55 / 884 | **473 / 884（53.5%）** |
+| 実行された行のアクション出現 | 57 / 691 | **450 / 691（65.1%）** |
+
+- 条件 755 のうち REMARK 58 と GROUP/ENDGROUP 32 は構造・コメント用。挙動条件は 665 / 794（83.8%）。
+- アクション 648 のうち SKIP 90 はプレースホルダー。挙動アクションは 558 / 601（92.8%）。
+- 342 行の内訳は実行可能 192、REMARK コメント 58、GROUP/ENDGROUP 32、未対応 60。イベントのある 4 フレームすべて `eventsRead=true` で、すべてのフレームに実行可能行がある。
+- フレーム別の実行可能行は 4/4、7/12、6/8、175/318。残る未対応は主に拡張 37 の Move Safely 2 固有要素、背景との衝突（2:-23/2:-13）、グループ（qualifier）参照、式に未実装の拡張式を含むもの。
+
+未対応の内訳（主なもの）:
+
+- 背景判定: 2:-23（42 件）と 2:-13（3 件）。フレームの背景マスク/障害物データを変換していないため、条件としては未対応のまま。
+- グループ（qualifier）参照: 2:-4（47 件）、2:-14（4 件）、2:-26（6 件）、2:-8（4 件）、2:-2（2 件）などの `target` / 対象未解決。`EvOb` の ObjectType 3 をフレームオブジェクト集合へ展開していない。
+- 拡張 37: Move Safely 2 Object 固有の条件 37:-81（13 件）とアクション 37:80/81/82/83/86（17 件）。拡張名と仕様は特定できたが、`On Safety` を発生させる移動処理と反復押し出し（push out）を実行系に実装していないため、汎用のアルテラブル値条件・操作だけを対応した。
+- 式の未対応: 2:-26 の比較式に現れる `37:82`（Move Safely 2 の GetFixed）など 10 件。式 IR は拡張 37 の固有式をまだ解釈しない。
+- その他: 対象がグループのアクション（SETX/SETY/SETVAR/CREATE の一部など）や、式が未対応の SETDIR/SETX が残る。
+
+`Platformer Engine.mfa` は 7 行中 3 行（ALWAYS → CDISPLAY、X 座標比較 → SETX の 2 行）が実行可能になり、条件 7/7・アクション 7/7 に意味を実装した。残りの行は REMARK。`2:-17` と `2:2` の式にあった `-3:11`（フレームの仮想幅）を実行時式として実装した。`Template.mfa` にはイベントが無い。
 
 実行した検証:
 
 ```sh
 npm run typecheck   # 成功
-npm run test        # 169 tests passed
+npm run test        # 175 tests passed
 node tools/test-fixtures.ts --real=/tmp/veterok.mfa
-# demo-ir:        PASS scenes=3  textures=1  nodes=22    zipBytes=5302  events=0
-# event-ir:       PASS scenes=4  textures=1  nodes=24    zipBytes=12853 events=1 runtimes=1
-# synthetic-mfu2: PASS scenes=4  textures=2  nodes=24    zipBytes=17268 events=1 runtimes=1
-# real-mfa:       PASS scenes=94 textures=564 nodes=1112  zipBytes=897802 events=4 runtimes=1
+# demo-ir:        PASS scenes=3  textures=1  nodes=22    zipBytes=5302
+# event-ir:       PASS scenes=6  textures=1  nodes=30    zipBytes=21470 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=4  textures=2  nodes=24    zipBytes=24574 events=1 runtimes=1
+# real-mfa:       PASS scenes=94 textures=564 nodes=1112  zipBytes=914633 events=4 runtimes=1
 
 node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
-# real-mfa:       PASS scenes=14 textures=18 nodes=534 zipBytes=222994 events=0
+# real-mfa:       PASS scenes=14 textures=18 nodes=536 zipBytes=237671 events=1 runtimes=1
+
+node tools/test-fixtures.ts --real=/tmp/Template.mfa
+# real-mfa:       PASS scenes=2  textures=0  nodes=7   zipBytes=6518 events=0
 ```
 
-`tools/test-fixtures.ts` はイベント IR のケースで、シーンに `EventRuntime` があること、`events.json` と
-`event_runtime.gd` が生成されること、Godot を 6 フレーム動かした後の状態（アルテラブル値 42、
-フラグ 2、向き 5、表示方向 0、アニメーション index 1、`anim_1_run_dir_0`、フレーム 1、
-Counter 7）が期待どおりであることを確認する。GDScript の構文・読み込みエラーは Godot の出力から検査する。
+`tools/test-fixtures.ts` の `event-ir` は、親子イベント、OR、高速ループ、CREATE、GOLEVEL、CDISPLAY、グローバル値/文字列、イベント修飾を Godot 上で実行し、`get_debug_state()` のアルテラブル値（42 / 5 / 1 / 9 / 3 / 10 / 3 / 0。NOTALWAYS の交互実行を確認）と生成インスタンス、`get_runtime_info()` のフレーム要求・表示中心・グローバル値を比較する。`verify_events.gd` も実行時の `info` をダンプする。
 
-未実装・制限:
+制限:
 
-- アニメーション条件（`ANIMPLAYING` / `CMPFRAME` / `ANIMENDED` など）は未対応。Active アクションの復元系（`2:20` / `2:21` / `2:22` / `2:41`）、開始/停止（`2:15` / `2:16`）、速度上書き（`2:19`）、シャッフル（`2:25`）は未対応。`2:17` は対象アニメーションがフレームを持つ場合だけ、`2:40` は定数式だけを実行する。
-- 衝突・背景判定（2:-4 / 2:-14 / 2:-23 / 2:-13）、CREATE の親・生成インスタンス、グループ参照（`EvOb` の ObjectType 3）、
-  高速ループ（`STARTLOOP` / `ONLOOP`）、OR / ORLOGICAL、`NOTALWAYS`、固定値比較、拡張 37 の条件/アクション、フレーム遷移。
-- 式は変換時に定数へ落とせるものだけ。オブジェクト式・グローバル値・文字列式は未実行として報告する。
-- アルテラブルフラグの初期値とインスタンスごとの初期値は未読（0 と定義の値で開始）。カウンターの表示書式は近似。
-- グループは宣言時の初期状態と GRPACTIVATE/GRPDEACTIVATE だけを扱う。イベント行のフラグ（ONCE/REPEAT など）は評価しない。
-- 実行時状態は `EventRuntime.get_debug_state()` で取得できる。ランタイムは全フレームで開始し、フレーム切替は未実装。
+- アクションのアニメーション復元（2:20 など）は既定アニメーション（初期 index、通常 0）へ戻す近似。フレームレートや移動速度に連動する本来の選択は行わない。アニメーション速度の強制は SpriteFrames の `speed_scale` 近似。
+- 衝突は矩形近似。画像マスクやグループ（qualifier）は使わない。背景障害物は未実装。
+- 高速ループは上限 100000 回。無限ループ（負の回数）は未対応として報告する。
+- フレーム切替は生成プロジェクトで `change_scene_to_file` を要求する。Godot の検証ハーネスでは現在シーンが無いため要求の記録だけになる。
+- 実行状態は `EventRuntime.get_debug_state()`（インスタンス）と `get_runtime_info()`（フレーム要求・表示中心・グローバル）で取得できる。
 
 ## 音声・フォント（全要素の追加マイルストーン） — 部分合格
 
@@ -274,6 +295,8 @@ Counter 7）が期待どおりであることを確認する。GDScript の構�
 | アクションの意味実装 | 407 / 691 | 441 / 691 |
 | 実行された行のアクション出現 | 53 / 691 | 57 / 691 |
 | 実行可能なイベント行 | 38 / 342 | 40 / 342 |
+
+この比較は音声追加時点のもの。その後のイベント実行の拡張で、件数は P4 節の表に更新された。
 
 `veterok.mfa` の 19 件はすべて圧縮されていない RIFF/WAVE PCM だった（ZLIB ではない）。
 
@@ -376,7 +399,7 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 
 - P1 時点では、実 MFA 入力（P2）、アニメーション（P3）、イベント実行（P4）、音声・フォントが未対応だった。音声とフォントは追加マイルストーンで部分対応したが、テキスト・カウンター等の UI オブジェクトは Label 近似のまま、原点以外の個体差は未対応。開発デモは画面にも「開発デモ」と表示する。
 - レイヤーのスクロール係数が (1,1) 以外のときは `W_APPROXIMATE` を出して Node2D のまま出す（CanvasLayer 化は未実装）。
-- フレームごとの背景は ColorRect 1 枚で表現している。Camera2D、視差、フレーム切替は未実装（イベントは P4 で部分対応）。
+- フレームごとの背景は ColorRect 1 枚で表現している。CDISPLAY 実行時に限りイベントが Camera2D を作って表示中心を動かし、GOLEVEL/RESTARTLEVEL は生成シーンの切替を要求する（P4）。視差スクロールと通常のカメラ追従は未実装。
 - プレビューは静止画である。イベント実行は P4 で Godot 上での部分検証を始めたが、実行ロジック全体の一致は判定していない。
 - 出力はメモリ上で組み立てる（上限 128 MiB）。`showSaveFilePicker` があれば完成済みバッファを書き込むが、**ストリーミング ZIP は未実装**（P6 の課題）。OPFS、Service Worker、ZIP 分割も未実装。
 - 大量の場面・巨大画像・ZIP64 の読み戻しは未試験。

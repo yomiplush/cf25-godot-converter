@@ -21,9 +21,12 @@ import type {
   AudioAssetIR,
   AssetIR,
   DefinitionIR,
+  EventExpressionIR,
   EventIR,
   EventItemIR,
+  EventObjectReferenceIR,
   EventParameterIR,
+  EventPositionIR,
   FrameIR,
   InstanceIR,
   LabelFontIR,
@@ -41,7 +44,9 @@ import { actionName, conditionName } from './mfu2-event-names.ts';
 import type {
   EventActionRecord,
   EventConditionRecord,
+  EventExpressionRecord,
   EventParameterRecord,
+  EventPositionRecord,
   EventRecord,
 } from './mfu2-events.ts';
 import type { AudioRecord, FontRecord, ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
@@ -390,8 +395,21 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       });
     }
 
+    const resolveEventDefinition: EventDefinitionResolver = (handle) => {
+      if (handle === undefined) return undefined;
+      const frameHandle = eventHandleToFrameHandle.get(handle);
+      if (frameHandle === undefined) return undefined;
+      return definitionByObjectHandle.get(frameHandle)?.id;
+    };
     const events = frame.events.map((event, eventIndex) =>
-      convertEvent(event, eventIndex, frameId, eventHandleToFrameHandle, definitionByObjectHandle),
+      convertEvent(
+        event,
+        eventIndex,
+        frameId,
+        eventHandleToFrameHandle,
+        definitionByObjectHandle,
+        resolveEventDefinition,
+      ),
     );
 
     frames.push({
@@ -473,6 +491,18 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     definitions,
     frames,
     instances,
+    globals: {
+      values: project.globals.values.map((value) => ({
+        name: value.name,
+        kind: value.kind,
+        value: value.value,
+      })),
+      strings: project.globals.strings.map((value) => ({
+        name: value.name,
+        kind: value.kind,
+        value: value.value,
+      })),
+    },
   };
   const analysis = analyzeProjectEvents(ir);
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
@@ -862,6 +892,9 @@ function buildDefinition(
           kind: 'empty',
           name: object.name,
           sourceType: object.typeName,
+          ...(object.alterableValues === undefined
+            ? {}
+            : { alterableValues: object.alterableValues }),
         };
       }
       return null;
@@ -889,6 +922,8 @@ function buildDefinition(
       ...stringAlignment,
       sourceType: object.typeName,
       ...(object.initialValue === undefined ? {} : { initialValue: object.initialValue }),
+      ...(object.counterMinimum === undefined ? {} : { counterMinimum: object.counterMinimum }),
+      ...(object.counterMaximum === undefined ? {} : { counterMaximum: object.counterMaximum }),
     };
     return definition;
   }
@@ -909,39 +944,91 @@ function buildDefinition(
   return definition;
 }
 
-function convertParameter(parameter: EventParameterRecord): EventParameterIR {
+type EventDefinitionResolver = (handle: number | undefined) => string | undefined;
+
+function convertEventPosition(
+  position: EventPositionRecord,
+  resolve: EventDefinitionResolver,
+): EventPositionIR {
+  const parent = resolve(position.objectInfoParent);
+  return {
+    ...position,
+    ...(parent === undefined ? {} : { parentDefinitionId: parent }),
+  };
+}
+
+function convertEventObjectReference(
+  reference: { readonly objectInfo: number; readonly objectInfoList: number; readonly objectType: number },
+  resolve: EventDefinitionResolver,
+): EventObjectReferenceIR {
+  const target = reference.objectType >= 2 ? resolve(reference.objectInfo) : undefined;
+  return { ...reference, ...(target === undefined ? {} : { targetDefinitionId: target }) };
+}
+
+function convertEventExpression(
+  expression: EventExpressionRecord,
+  resolve: EventDefinitionResolver,
+): EventExpressionIR {
+  const target =
+    expression.objectType >= 2 && expression.objectInfo !== undefined
+      ? resolve(expression.objectInfo)
+      : undefined;
+  return {
+    objectType: expression.objectType,
+    id: expression.id,
+    ...(expression.dataSize === undefined ? {} : { dataSize: expression.dataSize }),
+    ...(expression.objectInfo === undefined ? {} : { objectInfo: expression.objectInfo }),
+    ...(expression.objectInfoList === undefined
+      ? {}
+      : { objectInfoList: expression.objectInfoList }),
+    ...(expression.value === undefined ? {} : { value: expression.value }),
+    ...(expression.index === undefined ? {} : { index: expression.index }),
+    ...(target === undefined ? {} : { targetDefinitionId: target }),
+  };
+}
+
+function convertParameter(
+  parameter: EventParameterRecord,
+  resolve: EventDefinitionResolver,
+): EventParameterIR {
+  const position =
+    parameter.position === undefined
+      ? undefined
+      : convertEventPosition(parameter.position, resolve);
   return {
     code: parameter.code,
     ...(parameter.comparison === undefined ? {} : { comparison: parameter.comparison }),
     ...(parameter.expressions === undefined
       ? {}
       : {
-          expressions: parameter.expressions.map((expression) => ({
-            objectType: expression.objectType,
-            id: expression.id,
-            ...(expression.dataSize === undefined ? {} : { dataSize: expression.dataSize }),
-            ...(expression.objectInfo === undefined
-              ? {}
-              : { objectInfo: expression.objectInfo }),
-            ...(expression.objectInfoList === undefined
-              ? {}
-              : { objectInfoList: expression.objectInfoList }),
-            ...(expression.value === undefined ? {} : { value: expression.value }),
-            ...(expression.index === undefined ? {} : { index: expression.index }),
-          })),
+          expressions: parameter.expressions.map((expression) =>
+            convertEventExpression(expression, resolve),
+          ),
         }),
     ...(parameter.short === undefined ? {} : { short: parameter.short }),
     ...(parameter.int === undefined ? {} : { int: parameter.int }),
     ...(parameter.key === undefined ? {} : { key: parameter.key }),
-    ...(parameter.object === undefined ? {} : { object: parameter.object }),
+    ...(parameter.object === undefined
+      ? {}
+      : { object: convertEventObjectReference(parameter.object, resolve) }),
     ...(parameter.group === undefined ? {} : { group: parameter.group }),
     ...(parameter.groupPointer === undefined
       ? {}
       : { groupPointer: parameter.groupPointer }),
     ...(parameter.time === undefined ? {} : { time: parameter.time }),
     ...(parameter.every === undefined ? {} : { every: parameter.every }),
-    ...(parameter.position === undefined ? {} : { position: parameter.position }),
-    ...(parameter.create === undefined ? {} : { create: parameter.create }),
+    ...(position === undefined ? {} : { position }),
+    ...(parameter.create === undefined
+      ? {}
+      : {
+          create: {
+            ...parameter.create,
+            position: convertEventPosition(parameter.create.position, resolve),
+            ...(resolve(parameter.create.objectInfo) === undefined
+              ? {}
+              : { targetDefinitionId: resolve(parameter.create.objectInfo) }),
+          },
+        }),
     ...(parameter.string === undefined ? {} : { string: parameter.string }),
     ...(parameter.sample === undefined ? {} : { sample: parameter.sample }),
   };
@@ -951,6 +1038,7 @@ function convertEventItem(
   item: EventConditionRecord | EventActionRecord,
   eventHandleToFrameHandle: ReadonlyMap<number, number>,
   definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
+  resolve: EventDefinitionResolver,
 ): EventItemIR {
   const frameHandle =
     item.objectType >= 2 &&
@@ -965,7 +1053,7 @@ function convertEventItem(
     id: item.id,
     flags: item.flags,
     parameterCount: item.parameterCount,
-    parameters: (item.parameters ?? []).map(convertParameter),
+    parameters: (item.parameters ?? []).map((parameter) => convertParameter(parameter, resolve)),
     ...(item.objectInfo === undefined ? {} : { objectInfo: item.objectInfo }),
     ...(item.objectInfoList === undefined ? {} : { objectInfoList: item.objectInfoList }),
     ...(item.definitionType === undefined ? {} : { definitionType: item.definitionType }),
@@ -981,16 +1069,18 @@ function convertEvent(
   frameId: string,
   eventHandleToFrameHandle: ReadonlyMap<number, number>,
   definitionByObjectHandle: ReadonlyMap<number, DefinitionIR>,
+  resolve: EventDefinitionResolver,
 ): EventIR {
   return {
     id: `${frameId}/event:${index + 1}`,
     index: index + 1,
     flags: event.flags,
+    level: event.level,
     conditions: event.conditions.map((condition) =>
-      convertEventItem(condition, eventHandleToFrameHandle, definitionByObjectHandle),
+      convertEventItem(condition, eventHandleToFrameHandle, definitionByObjectHandle, resolve),
     ),
     actions: event.actions.map((action) =>
-      convertEventItem(action, eventHandleToFrameHandle, definitionByObjectHandle),
+      convertEventItem(action, eventHandleToFrameHandle, definitionByObjectHandle, resolve),
     ),
   };
 }

@@ -18,9 +18,16 @@ import type {
   EventIR,
   EventItemIR,
   EventParameterIR,
+  EventPositionIR,
   FrameIR,
   ProjectIR,
 } from '../ir/types.ts';
+import {
+  compileNumericExpression,
+  compileStringExpression,
+  evaluateNumericExpressionTokens,
+  type RuntimeExpression,
+} from './expressions.ts';
 
 export type SupportReason = 'not-implemented' | 'parameters' | 'target';
 
@@ -38,19 +45,40 @@ export interface RuntimeCondition {
     | 'flagSet'
     | 'flagReset'
     | 'facing'
-    | 'posCompare';
+    | 'posCompare'
+    | 'animPlaying'
+    | 'animEnded'
+    | 'frameCompare'
+    | 'fixedCompare'
+    | 'overlap'
+    | 'or'
+    | 'orLogical'
+    | 'once'
+    | 'notAlways'
+    | 'repeat'
+    | 'noMore'
+    | 'onLoop'
+    | 'onSafety';
   readonly negate: boolean;
   readonly target?: string;
+  readonly target2?: string;
   readonly valueIndex?: number;
+  readonly indexExpression?: RuntimeExpression;
   readonly flagIndex?: number;
   readonly comparison?: number;
   readonly value?: number;
+  /** Runtime numeric expression for the comparison/value when not constant. */
+  readonly expression?: RuntimeExpression;
   readonly delayMs?: number;
+  readonly delayExpression?: RuntimeExpression;
   readonly key?: number;
   readonly player?: number;
   readonly mask?: number;
   readonly directionMask?: number;
   readonly axis?: 'x' | 'y';
+  readonly animationIndex?: number;
+  readonly animationExpression?: RuntimeExpression;
+  readonly loopName?: string;
 }
 
 export interface RuntimeAction {
@@ -58,23 +86,47 @@ export interface RuntimeAction {
     | 'setVar'
     | 'addVar'
     | 'subVar'
+    | 'dispatchVar'
     | 'setFlag'
     | 'clrFlag'
     | 'setDirection'
     | 'forceDirection'
     | 'setAnimation'
+    | 'forceAnimation'
+    | 'restoreAnimation'
+    | 'stopAnimation'
+    | 'startAnimation'
+    | 'setAnimationSpeed'
+    | 'restoreAnimationSpeed'
+    | 'restoreDirection'
+    | 'shuffle'
+    | 'setAnimationFrame'
+    | 'restoreFrame'
     | 'setFrame'
     | 'setX'
     | 'setY'
     | 'setPosition'
+    | 'lookAt'
     | 'show'
     | 'hide'
     | 'destroy'
     | 'moveToBack'
     | 'moveToFront'
+    | 'moveBefore'
+    | 'moveAfter'
     | 'setCounter'
     | 'addCounter'
     | 'subCounter'
+    | 'setSpeed'
+    | 'setAcceleration'
+    | 'setDeceleration'
+    | 'forceSpeed'
+    | 'create'
+    | 'startLoop'
+    | 'stopLoop'
+    | 'goToFrame'
+    | 'restartFrame'
+    | 'centerDisplay'
     | 'groupActivate'
     | 'groupDeactivate'
     | 'playSample'
@@ -82,22 +134,37 @@ export interface RuntimeAction {
     | 'playMusic'
     | 'stopMusic';
   readonly target?: string;
+  readonly target2?: string;
   readonly valueIndex?: number;
+  readonly indexExpression?: RuntimeExpression;
   readonly flagIndex?: number;
   readonly value?: number;
+  /** Runtime numeric expression for the primary value when not constant. */
+  readonly expression?: RuntimeExpression;
   readonly direction?: number;
+  readonly directionExpression?: RuntimeExpression;
   /** Random direction choices from a Fusion direction bit mask. */
   readonly directions?: readonly number[];
   readonly animationIndex?: number;
+  readonly animationExpression?: RuntimeExpression;
   readonly frame?: number;
+  readonly frameExpression?: RuntimeExpression;
   readonly x?: number;
   readonly y?: number;
   readonly groupId?: number;
-  /** res:// path of a converted WAV/Ogg whose AudioStream Godot can load. */
   readonly audioPath?: string;
   readonly audioId?: string;
   /** PLAYLOOPSAMPLE / PLAYLOOPMUSIC. */
   readonly loop?: boolean;
+  /** STARTLOOP name (constant, or a global string expression). */
+  readonly loopName?: string;
+  readonly loopNameExpression?: RuntimeExpression;
+  readonly countExpression?: RuntimeExpression;
+  readonly frameIndex?: number;
+  readonly position?: EventPositionIR;
+  readonly createTarget?: string;
+  readonly createPosition?: EventPositionIR;
+  readonly objectInstances?: number;
 }
 
 export interface OccurrenceAnalysis {
@@ -163,9 +230,16 @@ export interface EventAnalysis {
 const CONDITION_HANDLERS = new Set([
   '-1:-1', // ALWAYS
   '-1:-2', // NEVER
+  '-1:-4', // NOMORE
+  '-1:-5', // REPEAT
+  '-1:-6', // ONCE
+  '-1:-7', // NOTALWAYS
   '-1:-9', // REMARK (comment; never true)
   '-1:-10', // GROUP (structural)
   '-1:-11', // ENDGROUP (structural)
+  '-1:-16', // ONLOOP
+  '-1:-24', // OR
+  '-1:-25', // OR LOGICAL
   '-3:-1', // START
   '-4:-8', // EVERY2
   '-6:-1', // KBPRESSKEY
@@ -173,43 +247,79 @@ const CONDITION_HANDLERS = new Set([
   '-7:-6', // JOYPUSHED (held bits)
   '7:-81', // Counter comparison
   '2:-27', // Compare alterable value
+  '2:-26', // Compare fixed value
   '2:-25', // Alterable flag is set
   '2:-24', // Alterable flag is reset
+  '2:-23', // Collision with the backdrop (still unsupported)
+  '2:-14', // Collision with another object
+  '2:-13', // Collision with the backdrop (still unsupported)
   '2:-8', // Facing direction
+  '2:-4', // Is overlapping another object
+  '2:-3', // Animation is playing
+  '2:-2', // Animation ended
+  '2:-1', // Current animation frame comparison
   '2:-17', // Compare X
   '2:-16', // Compare Y
+  '37:-27', // Extension: compare alterable value
+  '37:-25', // Extension: alterable flag is set
+  '37:-24', // Extension: alterable flag is reset
 ]);
 
 const ACTION_HANDLERS = new Set([
   '-1:0', // SKIP (no-op)
   '-1:6', // GRPACTIVATE
   '-1:7', // GRPDEACTIVATE
+  '-1:14', // STARTLOOP
+  '-1:15', // STOPLOOP
   '-2:0', // PLAY SAMPLE
   '-2:1', // STOP SAMPLE
   '-2:2', // PLAY MUSIC
   '-2:3', // STOP MUSIC
   '-2:4', // PLAY LOOP SAMPLE
   '-2:5', // PLAY LOOP MUSIC
+  '-3:2', // GOLEVEL
+  '-3:6', // RESTARTLEVEL
+  '-3:7', // CENTER DISPLAY
+  '-5:0', // CREATE
   '7:80', // Set counter
   '7:81', // Add counter
   '7:82', // Subtract counter
+  '2:1', // Set position
+  '2:2', // Set X
+  '2:3', // Set Y
+  '2:6', // Set movement speed
+  '2:14', // Look at a position
+  '2:15', // Stop animation
+  '2:16', // Start animation
+  '2:17', // Set animation
+  '2:18', // Force direction (display only)
+  '2:19', // Force animation speed
+  '2:20', // Restore animation
+  '2:21', // Restore direction
+  '2:22', // Restore animation speed
+  '2:23', // Set direction
+  '2:24', // Destroy
+  '2:25', // Shuffle animation
+  '2:26', // Hide
+  '2:27', // Show
   '2:31', // Set alterable value
   '2:32', // Add alterable value
   '2:33', // Subtract alterable value
+  '2:34', // Set alterable value (dispatch)
   '2:35', // Set alterable flag
   '2:36', // Clear alterable flag
-  '2:23', // Set direction
-  '2:17', // Set animation
-  '2:18', // Force direction (display only)
   '2:40', // Set animation frame
-  '2:1', // Set position (absolute only)
-  '2:2', // Set X
-  '2:3', // Set Y
-  '2:24', // Destroy
-  '2:26', // Hide
-  '2:27', // Show
+  '2:41', // Restore animation frame
+  '2:43', // Set deceleration
+  '2:57', // Bring to front
   '2:58', // Send to back
-  '2:59', // Bring to front
+  '2:59', // Move before another object
+  '2:60', // Move after another object
+  '37:31', // Extension: set alterable value
+  '37:32', // Extension: add alterable value
+  '37:33', // Extension: subtract alterable value
+  '37:35', // Extension: set alterable flag
+  '37:36', // Extension: clear alterable flag
 ]);
 
 export const SUPPORTED_CONDITION_KEYS: readonly string[] = [...CONDITION_HANDLERS].sort();
@@ -242,111 +352,102 @@ function findParameter(item: EventItemIR, ...codes: number[]): EventParameterIR 
   return undefined;
 }
 
-const BINARY_OPERATORS = new Map<number, { precedence: number; apply: (a: number, b: number) => number | null }>([
-  [2, { precedence: 1, apply: (a, b) => a + b }],
-  [4, { precedence: 2, apply: (a, b) => a - b }],
-  [6, { precedence: 3, apply: (a, b) => a * b }],
-  [8, { precedence: 4, apply: (a, b) => (b === 0 ? null : a / b) }],
-  [10, { precedence: 5, apply: (a, b) => (b === 0 ? null : a % b) }],
-  [12, { precedence: 6, apply: (a, b) => a ** b }],
-  [14, { precedence: 7, apply: (a, b) => Math.trunc(a) & Math.trunc(b) }],
-  [16, { precedence: 8, apply: (a, b) => Math.trunc(a) | Math.trunc(b) }],
-  [18, { precedence: 9, apply: (a, b) => Math.trunc(a) ^ Math.trunc(b) }],
-]);
-
 /**
  * Evaluates Fusion's infix expression tokens when every token is a literal,
- * an arithmetic/bitwise operator, parentheses, or INT/ABS. Object expressions,
- * globals, strings and functions with side effects return undefined.
+ * an arithmetic/bitwise operator, parentheses, or a pure function. Object
+ * expressions, globals, strings and functions with side effects return
+ * undefined. Runtime programs for non-constant expressions are built with
+ * compileNumericExpression in expressions.ts.
  */
 export function evaluateNumericExpression(
   expressions: readonly EventExpressionIR[] | undefined,
 ): number | undefined {
-  if (expressions === undefined) return undefined;
-  const tokens = expressions;
-  let cursor = 0;
-
-  function numberLiteral(token: EventExpressionIR): number | undefined {
-    if (token.objectType !== -1) return undefined;
-    if (token.id === 0 || token.id === 23) {
-      return typeof token.value === 'number' && Number.isFinite(token.value) ? token.value : undefined;
-    }
-    return undefined;
-  }
-
-  function parsePrimary(): number | undefined {
-    const token = tokens[cursor];
-    if (token === undefined) return undefined;
-    const literal = numberLiteral(token);
-    if (literal !== undefined) {
-      cursor += 1;
-      return literal;
-    }
-    if (token.objectType === -1 && token.id === -1) {
-      cursor += 1;
-      const value = parseBinary(0);
-      const close = tokens[cursor];
-      if (value === undefined || close === undefined || close.objectType !== -1 || close.id !== -2) {
-        return undefined;
-      }
-      cursor += 1;
-      return value;
-    }
-    return undefined;
-  }
-
-  function isUnaryFunction(token: EventExpressionIR): boolean {
-    return token.objectType === -1 && (token.id === 28 || token.id === 29);
-  }
-
-  function parseUnary(): number | undefined {
-    const token = tokens[cursor];
-    if (token === undefined) return undefined;
-    if (isUnaryFunction(token)) {
-      cursor += 1;
-      const value = parseUnary();
-      if (value === undefined) return undefined;
-      return token.id === 28 ? Math.trunc(value) : Math.abs(value);
-    }
-    return parsePrimary();
-  }
-
-  function parseBinary(minPrecedence: number): number | undefined {
-    let left = parseUnary();
-    if (left === undefined) return undefined;
-    for (;;) {
-      const token = tokens[cursor];
-      if (token === undefined) break;
-      if (token.objectType !== 0) break;
-      const operator = BINARY_OPERATORS.get(token.id);
-      if (operator === undefined || operator.precedence < minPrecedence) break;
-      cursor += 1;
-      const right = parseBinary(operator.precedence + 1);
-      if (right === undefined) return undefined;
-      const value = operator.apply(left, right);
-      if (value === null || !Number.isFinite(value)) return undefined;
-      left = value;
-    }
-    return left;
-  }
-
-  const result = parseBinary(0);
-  if (result === undefined || cursor !== tokens.length) return undefined;
-  return result;
+  return evaluateNumericExpressionTokens(expressions);
 }
 
-function integerExpression(expressions: readonly EventExpressionIR[] | undefined): number | undefined {
-  const value = evaluateNumericExpression(expressions);
-  if (value === undefined) return undefined;
-  return Math.trunc(value);
+type NumericValue = { readonly value?: number; readonly expression?: RuntimeExpression };
+
+function compileValue(
+  parameter: EventParameterIR | undefined,
+  ir: ProjectIR,
+): NumericValue | undefined {
+  if (parameter === undefined) return undefined;
+  const compiled = compileNumericExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return compiled.kind === 'constant'
+    ? { value: compiled.value }
+    : { expression: compiled.expression };
 }
 
-function comparisonValue(item: EventItemIR): { comparison: number; value: number } | undefined {
+function comparisonSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly comparison: number } & NumericValue) | undefined {
   const parameter = findParameter(item, 23);
   if (parameter === undefined || parameter.comparison === undefined) return undefined;
-  const value = evaluateNumericExpression(parameter.expressions);
+  const value = compileValue(parameter, ir);
   if (value === undefined) return undefined;
-  return { comparison: parameter.comparison, value };
+  return { comparison: parameter.comparison, ...value };
+}
+
+function alterableIndexSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly valueIndex?: number; readonly indexExpression?: RuntimeExpression }) | undefined {
+  const parameter = findParameter(item, 50, 53);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 50) {
+    return parameter.short === undefined ? undefined : { valueIndex: parameter.short };
+  }
+  const compiled = compileNumericExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return compiled.kind === 'constant'
+    ? { valueIndex: Math.trunc(compiled.value) }
+    : { indexExpression: compiled.expression };
+}
+
+function animationSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly animationIndex?: number } & NumericValue) | undefined {
+  const parameter = findParameter(item, 10, 22);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 10) {
+    return parameter.short === undefined ? undefined : { animationIndex: parameter.short };
+  }
+  const value = compileValue(parameter, ir);
+  if (value === undefined) return undefined;
+  if (value.value === undefined) return { expression: value.expression };
+  return { animationIndex: Math.trunc(value.value) };
+}
+
+function frameSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly frame?: number } & NumericValue) | undefined {
+  const expression = findParameter(item, 22);
+  if (expression !== undefined) {
+    const value = compileValue(expression, ir);
+    if (value === undefined) return undefined;
+    if (value.value === undefined) return { expression: value.expression };
+    return { frame: Math.trunc(value.value) };
+  }
+  const short = findParameter(item, 26)?.short;
+  return short === undefined ? undefined : { frame: short };
+}
+
+function stringSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+  code: number,
+): ({ readonly value?: string; readonly expression?: RuntimeExpression }) | undefined {
+  const parameter = findParameter(item, code);
+  if (parameter === undefined) return undefined;
+  const compiled = compileStringExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return compiled.kind === 'constant'
+    ? { value: compiled.value }
+    : { expression: compiled.expression };
 }
 
 function targetActive(item: EventItemIR, ir: ProjectIR): string | undefined {
@@ -371,22 +472,14 @@ function targetAnimatedActive(item: EventItemIR, ir: ProjectIR): ActiveDefinitio
   return hasDrawableAnimation(definition) ? definition : undefined;
 }
 
-function animationIndexParameter(action: EventItemIR): number | undefined {
-  const parameter = findParameter(action, 10, 22);
-  if (parameter === undefined) return undefined;
-  if (parameter.code === 10) return parameter.short;
-  return integerExpression(parameter.expressions);
-}
-
-function frameNumberParameter(action: EventItemIR): number | undefined {
-  const expression = findParameter(action, 22);
-  if (expression !== undefined) return integerExpression(expression.expressions);
-  return findParameter(action, 26)?.short;
-}
-
 function directionParameter(
   action: EventItemIR,
-): { readonly direction?: number; readonly directions?: readonly number[] } | undefined {
+  ir: ProjectIR,
+): {
+  readonly direction?: number;
+  readonly directionExpression?: RuntimeExpression;
+  readonly directions?: readonly number[];
+} | undefined {
   const parameter = findParameter(action, 29, 22);
   if (parameter === undefined) return undefined;
   if (parameter.code === 29) {
@@ -409,8 +502,11 @@ function directionParameter(
     if (bits.length === 1) return { direction: bits[0] };
     return { directions: bits };
   }
-  const direction = integerExpression(parameter.expressions);
-  return direction === undefined ? undefined : { direction };
+  const compiled = compileNumericExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return compiled.kind === 'constant'
+    ? { direction: Math.trunc(compiled.value) }
+    : { directionExpression: compiled.expression };
 }
 
 function targetCounter(item: EventItemIR, ir: ProjectIR): string | undefined {
@@ -479,7 +575,6 @@ function conditionSupport(
     case '-1:-1':
       return { supported: true, compiled: { kind: 'always', negate } };
     case '-1:-2':
-      return { supported: true, compiled: { kind: 'never', negate } };
     case '-1:-9':
       return { supported: true, compiled: { kind: 'never', negate } };
     case '-1:-10':
@@ -487,17 +582,68 @@ function conditionSupport(
       return structural
         ? { supported: true }
         : { supported: false, reason: 'not-implemented' };
-    case '-3:-1':
-      return { supported: true, compiled: { kind: 'start', negate } };
-    case '-4:-8': {
+    case '-1:-24':
+      return { supported: true, compiled: { kind: 'or', negate: false } };
+    case '-1:-25':
+      return { supported: true, compiled: { kind: 'orLogical', negate: false } };
+    case '-1:-6':
+      return { supported: true, compiled: { kind: 'once', negate: false } };
+    case '-1:-7':
+      return { supported: true, compiled: { kind: 'notAlways', negate: false } };
+    case '-1:-5': {
+      const count = compileValue(findParameter(condition, 22), ir);
+      if (count === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'repeat',
+          negate: false,
+          ...(count.value === undefined ? {} : { value: Math.trunc(count.value) }),
+          ...(count.expression === undefined ? {} : { expression: count.expression }),
+        },
+      };
+    }
+    case '-1:-4': {
       const time = findParameter(condition, 2);
       const expression = findParameter(condition, 22);
       const delay =
         time?.time !== undefined
           ? time.time.delay
-          : integerExpression(expression?.expressions);
-      if (delay === undefined || delay < 0) return unsupported('parameters');
-      return { supported: true, compiled: { kind: 'every', negate, delayMs: delay } };
+          : compileValue(expression, ir);
+      if (delay === undefined) return unsupported('parameters');
+      if (typeof delay === 'number') {
+        return { supported: true, compiled: { kind: 'noMore', negate: false, delayMs: delay } };
+      }
+      return {
+        supported: true,
+        compiled: { kind: 'noMore', negate: false, delayExpression: delay.expression },
+      };
+    }
+    case '-1:-16': {
+      const name = stringSupport(condition, ir, 45);
+      if (name === undefined || name.value === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: { kind: 'onLoop', negate: false, loopName: name.value },
+      };
+    }
+    case '-3:-1':
+      return { supported: true, compiled: { kind: 'start', negate } };
+    case '-4:-8': {
+      const time = findParameter(condition, 2);
+      const expression = findParameter(condition, 22);
+      if (time?.time !== undefined) {
+        return {
+          supported: true,
+          compiled: { kind: 'every', negate, delayMs: time.time.delay },
+        };
+      }
+      const delay = compileValue(expression, ir);
+      if (delay === undefined) return unsupported('parameters');
+      if (delay.value === undefined) {
+        return { supported: true, compiled: { kind: 'every', negate, expression: delay.expression } };
+      }
+      return { supported: true, compiled: { kind: 'every', negate, delayMs: delay.value } };
     }
     case '-6:-1': {
       const parameter = findParameter(condition, 14);
@@ -525,7 +671,7 @@ function conditionSupport(
     case '7:-81': {
       const target = targetCounter(condition, ir);
       if (target === undefined) return unsupported('target');
-      const comparison = comparisonValue(condition);
+      const comparison = comparisonSupport(condition, ir);
       if (comparison === undefined) return unsupported('parameters');
       return {
         supported: true,
@@ -534,46 +680,70 @@ function conditionSupport(
           negate,
           target,
           comparison: comparison.comparison,
-          value: comparison.value,
+          ...(comparison.value === undefined ? {} : { value: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
         },
       };
     }
-    case '2:-27': {
-      const target = targetActive(condition, ir);
+    case '2:-27':
+    case '37:-27': {
+      const target = key === '2:-27' ? targetActive(condition, ir) : targetAny(condition, ir);
       if (target === undefined) return unsupported('target');
-      const index = findParameter(condition, 50, 53);
-      const valueIndex =
-        index?.short !== undefined ? index.short : integerExpression(index?.expressions);
-      const comparison = comparisonValue(condition);
-      if (valueIndex === undefined || valueIndex < 0 || comparison === undefined) {
-        return unsupported('parameters');
-      }
+      const index = alterableIndexSupport(condition, ir);
+      const comparison = comparisonSupport(condition, ir);
+      if (index === undefined || comparison === undefined) return unsupported('parameters');
+      if (index.valueIndex !== undefined && index.valueIndex < 0) return unsupported('parameters');
       return {
         supported: true,
         compiled: {
           kind: 'varCompare',
           negate,
           target,
-          valueIndex,
+          ...(index.valueIndex === undefined ? {} : { valueIndex: index.valueIndex }),
+          ...(index.indexExpression === undefined ? {} : { indexExpression: index.indexExpression }),
           comparison: comparison.comparison,
-          value: comparison.value,
+          ...(comparison.value === undefined ? {} : { value: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
         },
       };
     }
     case '2:-25':
-    case '2:-24': {
-      const target = targetActive(condition, ir);
+    case '2:-24':
+    case '37:-25':
+    case '37:-24': {
+      const target = key.startsWith('2:') ? targetActive(condition, ir) : targetAny(condition, ir);
       if (target === undefined) return unsupported('target');
-      const parameter = findParameter(condition, 22, 54);
-      const flagIndex = integerExpression(parameter?.expressions);
-      if (flagIndex === undefined || flagIndex < 0 || flagIndex > 31) return unsupported('parameters');
+      const flagValue = compileValue(findParameter(condition, 22, 54), ir);
+      if (flagValue === undefined) return unsupported('parameters');
+      if (flagValue.value !== undefined && (flagValue.value < 0 || flagValue.value > 31)) {
+        return unsupported('parameters');
+      }
+      const set = key.endsWith(':-25');
       return {
         supported: true,
         compiled: {
-          kind: key === '2:-25' ? 'flagSet' : 'flagReset',
+          kind: set ? 'flagSet' : 'flagReset',
           negate,
           target,
-          flagIndex,
+          ...(flagValue.value === undefined ? {} : { flagIndex: Math.trunc(flagValue.value) }),
+          ...(flagValue.expression === undefined ? {} : { indexExpression: flagValue.expression }),
+        },
+      };
+    }
+    case '2:-26': {
+      const target = targetAny(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const comparison = comparisonSupport(condition, ir);
+      if (comparison === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'fixedCompare',
+          negate,
+          target,
+          comparison: comparison.comparison,
+          ...(comparison.value === undefined ? {} : { value: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
         },
       };
     }
@@ -591,7 +761,7 @@ function conditionSupport(
     case '2:-16': {
       const target = targetActive(condition, ir);
       if (target === undefined) return unsupported('target');
-      const comparison = comparisonValue(condition);
+      const comparison = comparisonSupport(condition, ir);
       if (comparison === undefined) return unsupported('parameters');
       return {
         supported: true,
@@ -601,8 +771,69 @@ function conditionSupport(
           target,
           axis: key === '2:-17' ? 'x' : 'y',
           comparison: comparison.comparison,
-          value: comparison.value,
+          ...(comparison.value === undefined ? {} : { value: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
         },
+      };
+    }
+    case '2:-3': {
+      const target = targetAnimatedActive(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const animation = animationSupport(condition, ir);
+      if (animation === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'animPlaying',
+          negate,
+          target: target.id,
+          ...(animation.animationIndex === undefined ? {} : { animationIndex: animation.animationIndex }),
+          ...(animation.expression === undefined ? {} : { animationExpression: animation.expression }),
+        },
+      };
+    }
+    case '2:-2': {
+      const target = targetAnimatedActive(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const animation = animationSupport(condition, ir);
+      if (animation === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'animEnded',
+          negate,
+          target: target.id,
+          ...(animation.animationIndex === undefined ? {} : { animationIndex: animation.animationIndex }),
+          ...(animation.expression === undefined ? {} : { animationExpression: animation.expression }),
+        },
+      };
+    }
+    case '2:-1': {
+      const target = targetAnimatedActive(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const comparison = comparisonSupport(condition, ir);
+      if (comparison === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'frameCompare',
+          negate,
+          target: target.id,
+          comparison: comparison.comparison,
+          ...(comparison.value === undefined ? {} : { value: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { expression: comparison.expression }),
+        },
+      };
+    }
+    case '2:-4':
+    case '2:-14': {
+      const target = targetActive(condition, ir);
+      const other = findParameter(condition, 1)?.object?.targetDefinitionId;
+      if (target === undefined) return unsupported('target');
+      if (other === undefined) return unsupported('target');
+      return {
+        supported: true,
+        compiled: { kind: 'overlap', negate, target, target2: other },
       };
     }
     default:
@@ -663,11 +894,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     };
   }
 
-  if (key === '-2:3') {
-    // Stop Music stops whatever the music channel is playing; it needs no
-    // sample/music handle.
-    return { supported: true, compiled: { kind: 'stopMusic' } };
-  }
+  if (key === '-2:3') return { supported: true, compiled: { kind: 'stopMusic' } };
 
   if (key === '-1:6' || key === '-1:7') {
     const parameter = findParameter(action, 39);
@@ -681,84 +908,181 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     };
   }
 
+  if (key === '-1:14') {
+    const name = stringSupport(action, ir, 45);
+    const count = compileValue(findParameter(action, 22), ir);
+    if (name === undefined || count === undefined) return unsupported('parameters');
+    if (count.value !== undefined && count.value < 0) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'startLoop',
+        ...(name.value === undefined ? {} : { loopName: name.value }),
+        ...(name.expression === undefined ? {} : { loopNameExpression: name.expression }),
+        ...(count.value === undefined ? {} : { value: Math.trunc(count.value) }),
+        ...(count.expression === undefined ? {} : { countExpression: count.expression }),
+      },
+    };
+  }
+
+  if (key === '-1:15') {
+    const name = stringSupport(action, ir, 45);
+    if (name === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'stopLoop',
+        ...(name.value === undefined ? {} : { loopName: name.value }),
+        ...(name.expression === undefined ? {} : { loopNameExpression: name.expression }),
+      },
+    };
+  }
+
+  if (key === '-3:2') {
+    const frameParameter = findParameter(action, 26);
+    const expression = findParameter(action, 22);
+    if (frameParameter?.short !== undefined) {
+      const targetIndex = frameParameter.short + 1;
+      if (!ir.frames.some((frame) => frame.index === targetIndex)) {
+        return unsupported('parameters');
+      }
+      return { supported: true, compiled: { kind: 'goToFrame', frameIndex: targetIndex } };
+    }
+    const value = compileValue(expression, ir);
+    if (value === undefined) return unsupported('parameters');
+    if (value.value !== undefined) {
+      const targetIndex = Math.trunc(value.value);
+      if (!ir.frames.some((frame) => frame.index === targetIndex)) return unsupported('parameters');
+      return { supported: true, compiled: { kind: 'goToFrame', frameIndex: targetIndex } };
+    }
+    return { supported: true, compiled: { kind: 'goToFrame', frameExpression: value.expression } };
+  }
+
+  if (key === '-3:6') return { supported: true, compiled: { kind: 'restartFrame' } };
+
+  if (key === '-3:7') {
+    const position = findParameter(action, 16)?.position;
+    if (position === undefined) return unsupported('parameters');
+    if (position.objectInfoParent !== 0xffff && position.parentDefinitionId === undefined) {
+      return unsupported('target');
+    }
+    return { supported: true, compiled: { kind: 'centerDisplay', position } };
+  }
+
+  if (key === '-5:0') {
+    const create = findParameter(action, 9)?.create;
+    if (create?.targetDefinitionId === undefined) return unsupported(create === undefined ? 'parameters' : 'target');
+    if (
+      create.position.objectInfoParent !== 0xffff &&
+      create.position.parentDefinitionId === undefined
+    ) {
+      return unsupported('target');
+    }
+    if (!ir.definitions.some((definition) => definition.id === create.targetDefinitionId)) {
+      return unsupported('target');
+    }
+    return {
+      supported: true,
+      compiled: {
+        kind: 'create',
+        createTarget: create.targetDefinitionId,
+        createPosition: create.position,
+        objectInstances: create.objectInstances,
+      },
+    };
+  }
+
   if (key === '7:80' || key === '7:81' || key === '7:82') {
     const target = targetCounter(action, ir);
     if (target === undefined) return unsupported('target');
-    const value = evaluateNumericExpression(findParameter(action, 22)?.expressions);
+    const value = compileValue(findParameter(action, 22), ir);
     if (value === undefined) return unsupported('parameters');
     return {
       supported: true,
       compiled: {
         kind: key === '7:80' ? 'setCounter' : key === '7:81' ? 'addCounter' : 'subCounter',
         target,
-        value,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
     };
   }
 
-  if (key === '2:31' || key === '2:32' || key === '2:33') {
-    const target = targetActive(action, ir);
+  if (
+    key === '2:31' ||
+    key === '2:32' ||
+    key === '2:33' ||
+    key === '2:34' ||
+    key === '37:31' ||
+    key === '37:32' ||
+    key === '37:33'
+  ) {
+    const target = key.startsWith('2:') ? targetActive(action, ir) : targetAny(action, ir);
     if (target === undefined) return unsupported('target');
-    const index = findParameter(action, 50, 53);
-    const valueIndex =
-      index?.short !== undefined ? index.short : integerExpression(index?.expressions);
-    const value = evaluateNumericExpression(findParameter(action, 22)?.expressions);
-    if (valueIndex === undefined || valueIndex < 0 || value === undefined) {
+    const index = alterableIndexSupport(action, ir);
+    const value = compileValue(findParameter(action, 22), ir);
+    if (index === undefined || value === undefined) return unsupported('parameters');
+    if (index.valueIndex !== undefined && index.valueIndex < 0) return unsupported('parameters');
+    const kind =
+      key === '2:34'
+        ? 'dispatchVar'
+        : key.endsWith(':31')
+          ? 'setVar'
+          : key.endsWith(':32')
+            ? 'addVar'
+            : 'subVar';
+    return {
+      supported: true,
+      compiled: {
+        kind,
+        target,
+        ...(index.valueIndex === undefined ? {} : { valueIndex: index.valueIndex }),
+        ...(index.indexExpression === undefined ? {} : { indexExpression: index.indexExpression }),
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (
+    key === '2:35' ||
+    key === '2:36' ||
+    key === '37:35' ||
+    key === '37:36'
+  ) {
+    const target = key.startsWith('2:') ? targetActive(action, ir) : targetAny(action, ir);
+    if (target === undefined) return unsupported('target');
+    const flag = compileValue(findParameter(action, 22, 54), ir);
+    if (flag === undefined) return unsupported('parameters');
+    if (flag.value !== undefined && (flag.value < 0 || flag.value > 31)) {
       return unsupported('parameters');
     }
     return {
       supported: true,
       compiled: {
-        kind: key === '2:31' ? 'setVar' : key === '2:32' ? 'addVar' : 'subVar',
+        kind: key.endsWith(':35') ? 'setFlag' : 'clrFlag',
         target,
-        valueIndex,
-        value,
+        ...(flag.value === undefined ? {} : { flagIndex: Math.trunc(flag.value) }),
+        ...(flag.expression === undefined ? {} : { indexExpression: flag.expression }),
       },
     };
   }
 
-  if (key === '2:35' || key === '2:36') {
-    const target = targetActive(action, ir);
+  if (key === '2:23' || key === '2:18') {
+    const target =
+      key === '2:18' ? targetAnimatedActive(action, ir)?.id : targetActive(action, ir);
     if (target === undefined) return unsupported('target');
-    const flagIndex = integerExpression(findParameter(action, 22, 54)?.expressions);
-    if (flagIndex === undefined || flagIndex < 0) return unsupported('parameters');
-    return {
-      supported: true,
-      compiled: {
-        kind: key === '2:35' ? 'setFlag' : 'clrFlag',
-        target,
-        flagIndex,
-      },
-    };
-  }
-
-  if (key === '2:23') {
-    const target = targetActive(action, ir);
-    if (target === undefined) return unsupported('target');
-    const parameter = directionParameter(action);
+    const parameter = directionParameter(action, ir);
     if (parameter === undefined) return unsupported('parameters');
     return {
       supported: true,
       compiled: {
-        kind: 'setDirection',
+        kind: key === '2:23' ? 'setDirection' : 'forceDirection',
         target,
         ...(parameter.direction === undefined ? {} : { direction: parameter.direction }),
-        ...(parameter.directions === undefined ? {} : { directions: parameter.directions }),
-      },
-    };
-  }
-
-  if (key === '2:18') {
-    const target = targetAnimatedActive(action, ir);
-    if (target === undefined) return unsupported('target');
-    const parameter = directionParameter(action);
-    if (parameter === undefined) return unsupported('parameters');
-    return {
-      supported: true,
-      compiled: {
-        kind: 'forceDirection',
-        target: target.id,
-        ...(parameter.direction === undefined ? {} : { direction: parameter.direction }),
+        ...(parameter.directionExpression === undefined
+          ? {}
+          : { directionExpression: parameter.directionExpression }),
         ...(parameter.directions === undefined ? {} : { directions: parameter.directions }),
       },
     };
@@ -767,40 +1091,131 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   if (key === '2:17') {
     const target = targetAnimatedActive(action, ir);
     if (target === undefined) return unsupported('target');
-    const animationIndex = animationIndexParameter(action);
-    if (animationIndex === undefined) return unsupported('parameters');
-    const animation = target.animations?.[animationIndex];
-    if (
-      animation === undefined ||
-      !animation.directions.some((direction) => direction.frames.length > 0)
-    ) {
-      return unsupported('parameters');
+    const animation = animationSupport(action, ir);
+    if (animation === undefined) return unsupported('parameters');
+    if (animation.animationIndex !== undefined) {
+      const entry = target.animations?.[animation.animationIndex];
+      if (
+        entry === undefined ||
+        !entry.directions.some((direction) => direction.frames.length > 0)
+      ) {
+        return unsupported('parameters');
+      }
     }
     return {
       supported: true,
-      compiled: { kind: 'setAnimation', target: target.id, animationIndex },
+      compiled: {
+        kind: 'setAnimation',
+        target: target.id,
+        ...(animation.animationIndex === undefined
+          ? {}
+          : { animationIndex: animation.animationIndex }),
+        ...(animation.expression === undefined
+          ? {}
+          : { animationExpression: animation.expression }),
+      },
     };
   }
 
   if (key === '2:40') {
     const target = targetAnimatedActive(action, ir);
     if (target === undefined) return unsupported('target');
-    const frame = frameNumberParameter(action);
+    const frame = frameSupport(action, ir);
     if (frame === undefined) return unsupported('parameters');
     return {
       supported: true,
-      compiled: { kind: 'setFrame', target: target.id, frame },
+      compiled: {
+        kind: 'setFrame',
+        target: target.id,
+        ...(frame.frame === undefined ? {} : { frame: frame.frame }),
+        ...(frame.expression === undefined ? {} : { frameExpression: frame.expression }),
+      },
+    };
+  }
+
+  if (key === '2:15' || key === '2:16' || key === '2:20' || key === '2:21' || key === '2:22' || key === '2:41') {
+    const target = targetAnimatedActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const kind =
+      key === '2:15'
+        ? 'stopAnimation'
+        : key === '2:16'
+          ? 'startAnimation'
+          : key === '2:20'
+            ? 'restoreAnimation'
+            : key === '2:21'
+              ? 'restoreDirection'
+              : key === '2:22'
+                ? 'restoreAnimationSpeed'
+                : 'restoreFrame';
+    return { supported: true, compiled: { kind, target: target.id } };
+  }
+
+  if (key === '2:19') {
+    const target = targetAnimatedActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const value = compileValue(findParameter(action, 15, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setAnimationSpeed',
+        target: target.id,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (key === '2:25') {
+    return unsupported('not-implemented');
+  }
+
+  if (key === '2:6') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const value = compileValue(findParameter(action, 15, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setSpeed',
+        target,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (key === '2:43') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const value = compileValue(findParameter(action, 15, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setDeceleration',
+        target,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
     };
   }
 
   if (key === '2:2' || key === '2:3') {
     const target = targetActive(action, ir);
     if (target === undefined) return unsupported('target');
-    const value = evaluateNumericExpression(findParameter(action, 22)?.expressions);
+    const value = compileValue(findParameter(action, 22), ir);
     if (value === undefined) return unsupported('parameters');
     return {
       supported: true,
-      compiled: { kind: key === '2:2' ? 'setX' : 'setY', target, value },
+      compiled: {
+        kind: key === '2:2' ? 'setX' : 'setY',
+        target,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
     };
   }
 
@@ -809,23 +1224,57 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
     if (target === undefined) return unsupported('target');
     const parameter = findParameter(action, 16);
     if (parameter?.position === undefined) return unsupported('parameters');
-    if (parameter.position.objectInfoParent !== 0xffff) {
-      // Parent-relative placement needs the selected parent object and its
-      // action point. Do not pretend absolute coordinates match it.
-      return unsupported('parameters');
+    if (parameter.position.objectInfoParent === 0xffff) {
+      return {
+        supported: true,
+        compiled: {
+          kind: 'setPosition',
+          target,
+          x: parameter.position.x,
+          y: parameter.position.y,
+        },
+      };
     }
+    if (parameter.position.parentDefinitionId === undefined) return unsupported('target');
+    return {
+      supported: true,
+      compiled: { kind: 'setPosition', target, position: parameter.position },
+    };
+  }
+
+  if (key === '2:14') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const position = findParameter(action, 16)?.position;
+    if (position === undefined) return unsupported('parameters');
+    if (position.objectInfoParent !== 0xffff && position.parentDefinitionId === undefined) {
+      return unsupported('target');
+    }
+    return { supported: true, compiled: { kind: 'lookAt', target, position } };
+  }
+
+  if (key === '2:59' || key === '2:60') {
+    const target = targetAny(action, ir);
+    const other = findParameter(action, 1)?.object?.targetDefinitionId;
+    if (target === undefined) return unsupported('target');
+    if (other === undefined) return unsupported('target');
     return {
       supported: true,
       compiled: {
-        kind: 'setPosition',
+        kind: key === '2:59' ? 'moveBefore' : 'moveAfter',
         target,
-        x: parameter.position.x,
-        y: parameter.position.y,
+        target2: other,
       },
     };
   }
 
-  if (key === '2:24' || key === '2:26' || key === '2:27' || key === '2:58' || key === '2:59') {
+  if (
+    key === '2:24' ||
+    key === '2:26' ||
+    key === '2:27' ||
+    key === '2:57' ||
+    key === '2:58'
+  ) {
     const target = targetAny(action, ir);
     if (target === undefined) return unsupported('target');
     const kind =
@@ -835,9 +1284,9 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
           ? 'hide'
           : key === '2:27'
             ? 'show'
-            : key === '2:58'
-              ? 'moveToBack'
-              : 'moveToFront';
+            : key === '2:57'
+              ? 'moveToFront'
+              : 'moveToBack';
     return { supported: true, compiled: { kind, target } };
   }
 

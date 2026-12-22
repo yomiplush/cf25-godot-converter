@@ -2,6 +2,10 @@
  * Compiles the supported event subset into the JSON read by the bundled
  * GDScript runtime. Only executable lines are emitted; unsupported lines stay
  * visible in report/events.json and report/issues.json.
+ *
+ * The MFA event tree is reconstructed from the editor nesting level stored in
+ * every CEvent. A group is a node with children; any other event that has
+ * following deeper lines is a parent event and gates its children.
  */
 
 import type {
@@ -15,6 +19,7 @@ import type {
   RuntimeAction,
   RuntimeCondition,
 } from './semantics.ts';
+import type { RuntimeExpression } from './expressions.ts';
 import { planActiveAnimations } from '../godot/animations.ts';
 
 export interface EventRuntimeNode {
@@ -22,24 +27,38 @@ export interface EventRuntimeNode {
   readonly id?: string;
   readonly groupId?: number;
   readonly initialActive?: boolean;
+  /** Original MFA event flags (ONCE/NOTALWAYS/REPEAT/...). */
+  readonly flags?: number;
   readonly conditions?: readonly RuntimeCondition[];
   readonly actions?: readonly RuntimeAction[];
   readonly children?: readonly EventRuntimeNode[];
+  /** Trigger keys ("loop:<lowercase name>") present in this subtree. */
+  readonly triggers?: readonly string[];
 }
 
 export interface EventRuntimeFrame {
   readonly frameId: string;
   readonly frameIndex: number;
   readonly frameName: string;
+  readonly width: number;
+  readonly height: number;
   readonly program: readonly EventRuntimeNode[];
   readonly definitions: readonly Record<string, unknown>[];
   readonly instances: readonly { readonly id: string; readonly definitionId: string; readonly node: string }[];
+  /** Frame-relative paths of the generated layer nodes (for created objects). */
+  readonly layerPaths: readonly string[];
   readonly stats: FrameEventAnalysis['stats'];
 }
 
 export interface EventRuntimeData {
   readonly schemaVersion: 1;
   readonly frames: readonly EventRuntimeFrame[];
+  /** Frame number (IR 1-based index) -> generated scene path, for GOLEVEL. */
+  readonly frameScenes: readonly { readonly index: number; readonly path: string }[];
+  readonly globals: {
+    readonly values: readonly number[];
+    readonly strings: readonly string[];
+  };
 }
 
 export interface RuntimeLayout {
@@ -56,10 +75,92 @@ function compileEventNode(line: EventLineAnalysis): EventRuntimeNode {
   for (const action of line.actions) {
     if (action.compiled !== undefined) actions.push(action.compiled as RuntimeAction);
   }
-  return { kind: 'event', id: line.event.id, conditions, actions };
+  return {
+    kind: 'event',
+    id: line.event.id,
+    flags: line.event.flags,
+    conditions,
+    actions,
+  };
 }
 
-function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
+interface LineTree {
+  readonly line: EventLineAnalysis;
+  readonly children: LineTree[];
+}
+
+function buildLineTree(frame: FrameEventAnalysis): LineTree[] {
+  const root: LineTree[] = [];
+  const stack: { level: number; children: LineTree[] }[] = [{ level: -1, children: root }];
+  for (const line of frame.lines) {
+    if (line.endGroup === true) continue;
+    const level = line.event.level ?? 0;
+    while (stack.length > 1 && (stack[stack.length - 1]?.level ?? -1) >= level) stack.pop();
+    const parent = stack[stack.length - 1] ?? { level: -1, children: root };
+    const node: LineTree = { line, children: [] };
+    parent.children.push(node);
+    stack.push({ level, children: node.children });
+  }
+  return root;
+}
+
+function hasEventLevels(frame: FrameEventAnalysis): boolean {
+  return frame.lines.some((line) => line.event.level !== undefined);
+}
+
+function compileTree(nodes: readonly LineTree[], analysis: FrameEventAnalysis): EventRuntimeNode[] {
+  void analysis;
+  const result: EventRuntimeNode[] = [];
+  for (const node of nodes) {
+    const line = node.line;
+    if (line.group !== undefined) {
+      const children = compileTree(node.children, analysis);
+      if (children.length === 0) continue;
+      result.push({
+        kind: 'group',
+        groupId: line.group.id,
+        initialActive: (line.group.flags & 1) === 0,
+        ...(line.event.flags === 0 ? {} : { flags: line.event.flags }),
+        children,
+      });
+      continue;
+    }
+    // An event line with no actions can still gate its children. A REMARK
+    // parent is a comment and never runs; unsupported parents block the
+    // subtree because their condition cannot be evaluated.
+    const isRemark = line.event.conditions.some(
+      (condition) => condition.objectType === -1 && condition.id === -9,
+    );
+    const canGateChildren =
+      line.kind === 'comment' &&
+      !isRemark &&
+      line.conditions.every((condition) => condition.supported) &&
+      node.children.length > 0;
+    if (line.kind !== 'executable' && !canGateChildren) continue;
+    const children = compileTree(node.children, analysis);
+    const compiled = compileEventNode(line);
+    const triggers = new Set<string>();
+    for (const condition of compiled.conditions ?? []) {
+      if (condition.kind === 'onLoop' && condition.loopName !== undefined) {
+        triggers.add(`loop:${condition.loopName.toLowerCase()}`);
+      }
+      if (condition.kind === 'onSafety' && condition.target !== undefined) {
+        triggers.add(`safety:${condition.target}`);
+      }
+    }
+    for (const child of children) {
+      for (const trigger of child.triggers ?? []) triggers.add(trigger);
+    }
+    result.push({
+      ...compiled,
+      ...(children.length === 0 ? {} : { children }),
+      ...(triggers.size === 0 ? {} : { triggers: [...triggers].sort() }),
+    });
+  }
+  return result;
+}
+
+function compileProgramLegacy(frame: FrameEventAnalysis): EventRuntimeNode[] {
   const root: EventRuntimeNode[] = [];
   const stack: EventRuntimeNode[][] = [root];
   for (const line of frame.lines) {
@@ -81,8 +182,6 @@ function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
       continue;
     }
     if (line.kind !== 'executable') continue;
-    // SKIP is a no-op; a line consisting solely of SKIP is classified as a
-    // comment and never reaches this branch.
     const node = compileEventNode(line);
     if ((node.actions?.length ?? 0) === 0) continue;
     current.push(node);
@@ -90,11 +189,24 @@ function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
   return root;
 }
 
-function runtimeDefinition(definition: DefinitionIR, frameRate: number): Record<string, unknown> {
+function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
+  if (!hasEventLevels(frame)) return compileProgramLegacy(frame);
+  return compileTree(buildLineTree(frame), frame);
+}
+
+function runtimeDefinition(
+  definition: DefinitionIR,
+  frameRate: number,
+  ir: ProjectIR,
+  scenePath: string,
+): Record<string, unknown> {
   if (definition.kind === 'active') {
     const plans = planActiveAnimations(definition, frameRate);
     const initial = plans[0];
     const initialFrame = initial === undefined ? definition.frameIndex : 0;
+    const asset = ir.assets.find(
+      (candidate) => candidate.kind === 'image' && candidate.id === definition.assetId,
+    );
     const animations = (definition.animations ?? []).map((animation, animationIndex) => ({
       name: animation.name,
       directions: plans
@@ -105,6 +217,10 @@ function runtimeDefinition(definition: DefinitionIR, frameRate: number): Record<
       id: definition.id,
       kind: definition.kind,
       name: definition.name,
+      scenePath,
+      ...(asset?.kind === 'image' ? { width: asset.width, height: asset.height } : {}),
+      origin: definition.origin,
+      actionPoint: definition.actionPoint,
       ...(definition.alterableValues === undefined
         ? {}
         : { initialAlterableValues: definition.alterableValues }),
@@ -127,24 +243,69 @@ function runtimeDefinition(definition: DefinitionIR, frameRate: number): Record<
       id: definition.id,
       kind: definition.kind,
       name: definition.name,
+      scenePath,
       text: definition.text,
       ...(definition.sourceType === undefined ? {} : { sourceType: definition.sourceType }),
       ...(definition.initialValue === undefined ? {} : { initialValue: definition.initialValue }),
+      ...(definition.counterMinimum === undefined || definition.counterMaximum === undefined
+        ? {}
+        : { counterMinimum: definition.counterMinimum, counterMaximum: definition.counterMaximum }),
     };
   }
-  return { id: definition.id, kind: definition.kind, name: definition.name, sourceType: definition.sourceType };
+  return {
+    id: definition.id,
+    kind: definition.kind,
+    name: definition.name,
+    scenePath,
+    sourceType: definition.sourceType,
+    ...(definition.alterableValues === undefined
+      ? {}
+      : { initialAlterableValues: definition.alterableValues }),
+  };
+}
+
+function expressionTargets(expression: RuntimeExpression | undefined, into: Set<string>): void {
+  if (expression === undefined) return;
+  for (const instruction of expression.program) {
+    if (typeof instruction === 'number' || !('op' in instruction)) continue;
+    if (instruction.op === 'object') into.add(instruction.target);
+  }
 }
 
 function targetIds(program: readonly EventRuntimeNode[], into: Set<string>): void {
   for (const node of program) {
     for (const condition of node.conditions ?? []) {
       if (condition.target !== undefined) into.add(condition.target);
+      if (condition.target2 !== undefined) into.add(condition.target2);
+      expressionTargets(condition.expression, into);
+      expressionTargets(condition.indexExpression, into);
+      expressionTargets(condition.delayExpression, into);
+      expressionTargets(condition.animationExpression, into);
     }
     for (const action of node.actions ?? []) {
       if (action.target !== undefined) into.add(action.target);
+      if (action.target2 !== undefined) into.add(action.target2);
+      if (action.createTarget !== undefined) into.add(action.createTarget);
+      if (action.position?.parentDefinitionId !== undefined) {
+        into.add(action.position.parentDefinitionId);
+      }
+      if (action.createPosition?.parentDefinitionId !== undefined) {
+        into.add(action.createPosition.parentDefinitionId);
+      }
+      expressionTargets(action.expression, into);
+      expressionTargets(action.indexExpression, into);
+      expressionTargets(action.directionExpression, into);
+      expressionTargets(action.animationExpression, into);
+      expressionTargets(action.frameExpression, into);
+      expressionTargets(action.countExpression, into);
+      expressionTargets(action.loopNameExpression, into);
     }
     if (node.children !== undefined) targetIds(node.children, into);
   }
+}
+
+function frameScenePath(index: number): string {
+  return `res://frames/f_${String(index).padStart(4, '0')}.tscn`;
 }
 
 export function buildEventRuntimeData(
@@ -153,7 +314,7 @@ export function buildEventRuntimeData(
   layouts: readonly RuntimeLayout[],
 ): EventRuntimeData {
   const layoutByFrame = new Map(layouts.map((layout) => [layout.frameId, layout]));
-  const definitionById = new Map(ir.definitions.map((definition) => [definition.id, definition]));
+  const definitionById = new Map(ir.definitions.map((definition, index) => [definition.id, { definition, index }]));
   const frames: EventRuntimeFrame[] = [];
 
   for (const frame of ir.frames) {
@@ -174,20 +335,45 @@ export function buildEventRuntimeData(
     targetIds(program, definitionIds);
     const definitions: Record<string, unknown>[] = [];
     for (const definitionId of [...definitionIds].sort()) {
-      const definition = definitionById.get(definitionId);
-      if (definition === undefined) continue;
-      definitions.push(runtimeDefinition(definition, ir.frameRate));
+      const entry = definitionById.get(definitionId);
+      if (entry === undefined) continue;
+      definitions.push(
+        runtimeDefinition(
+          entry.definition,
+          ir.frameRate,
+          ir,
+          `res://objects/o_${String(entry.index + 1).padStart(4, '0')}.tscn`,
+        ),
+      );
     }
     frames.push({
       frameId: frame.id,
       frameIndex: frame.index,
       frameName: frame.name,
+      width: frame.size?.width ?? ir.frameSize.width,
+      height: frame.size?.height ?? ir.frameSize.height,
       program,
       definitions,
       instances,
+      layerPaths: frame.layers.map((_, index) => `Layer_${String(index + 1).padStart(4, '0')}`),
       stats: frameAnalysis.stats,
     });
   }
 
-  return { schemaVersion: 1, frames };
+  return {
+    schemaVersion: 1,
+    frames,
+    frameScenes: ir.frames.map((frame) => ({
+      index: frame.index,
+      path: frameScenePath(frame.index),
+    })),
+    globals: {
+      values: (ir.globals?.values ?? []).map((value) =>
+        typeof value.value === 'number' ? value.value : 0,
+      ),
+      strings: (ir.globals?.strings ?? []).map((value) =>
+        typeof value.value === 'string' ? value.value : String(value.value),
+      ),
+    },
+  };
 }

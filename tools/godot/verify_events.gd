@@ -37,6 +37,7 @@ func _run(instance: Node) -> void:
 			"frame": str(runtime.get_parent().name),
 			"state": runtime.get_debug_state(),
 			"audio": runtime.get_audio_debug_state() if runtime.has_method("get_audio_debug_state") else {},
+			"info": runtime.get_runtime_info() if runtime.has_method("get_runtime_info") else {},
 		})
 	# Stop the bundled audio players and release their streams before quitting;
 	# a playing dummy-driver stream otherwise keeps a resource alive at exit.

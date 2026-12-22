@@ -28,6 +28,19 @@ export interface ProjectIR {
   readonly definitions: readonly DefinitionIR[];
   readonly frames: readonly FrameIR[];
   readonly instances: readonly InstanceIR[];
+  /** Project-level global values/strings, when the reader decoded them. */
+  readonly globals?: ProjectGlobalsIR;
+}
+
+export interface ProjectGlobalsIR {
+  readonly values: readonly GlobalValueIR[];
+  readonly strings: readonly GlobalValueIR[];
+}
+
+export interface GlobalValueIR {
+  readonly name: string;
+  readonly kind: 'int' | 'float' | 'string';
+  readonly value: number | string;
 }
 
 export type AssetIR = ImageAssetIR | AudioAssetIR;
@@ -174,6 +187,9 @@ export interface TextDefinitionIR {
   readonly sourceType?: string;
   /** Counter/lives start value when the reader decoded one. */
   readonly initialValue?: number;
+  /** Counter objects: the minimum and maximum read from the object data. */
+  readonly counterMinimum?: number;
+  readonly counterMaximum?: number;
 }
 
 export interface LabelFontIR {
@@ -198,6 +214,8 @@ export interface EmptyDefinitionIR {
   readonly name: string;
   /** Reader's type name for the original object, e.g. "active" or "type-32". */
   readonly sourceType: string;
+  /** Initial alterable values for extension objects that expose them. */
+  readonly alterableValues?: readonly number[];
 }
 
 export interface FrameIR {
@@ -228,16 +246,22 @@ export interface EventExpressionIR {
   readonly value?: number | string;
   /** Extra 16-bit operand (global index, alterable-value index, ...). */
   readonly index?: number;
+  /** Object expression target resolved through the frame's EvOb table. */
+  readonly targetDefinitionId?: string;
 }
 
 export interface EventObjectReferenceIR {
   readonly objectInfo: number;
   readonly objectInfoList: number;
   readonly objectType: number;
+  /** Parameter object reference resolved through the frame's EvOb table. */
+  readonly targetDefinitionId?: string;
 }
 
 export interface EventPositionIR {
   readonly objectInfoParent: number;
+  /** Parent object resolved through the frame's EvOb table. */
+  readonly parentDefinitionId?: string;
   readonly flags: number;
   readonly x: number;
   readonly y: number;
@@ -253,6 +277,9 @@ export interface EventCreateIR {
   readonly position: EventPositionIR;
   readonly objectInstances: number;
   readonly objectInfo: number;
+  /** Object to create, resolved through the frame's EvOb table. */
+  readonly targetDefinitionId?: string;
+  readonly targetObjectType?: number;
 }
 
 export interface EventGroupIR {
@@ -303,6 +330,8 @@ export interface EventIR {
   /** 1-based position inside the frame's Evts block. */
   readonly index: number;
   readonly flags: number;
+  /** Editor nesting level from the CEvent header (0 = top level). */
+  readonly level?: number;
   readonly conditions: readonly EventItemIR[];
   readonly actions: readonly EventItemIR[];
 }

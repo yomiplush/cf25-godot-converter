@@ -288,11 +288,19 @@ interface RuntimeStateExpectation {
   readonly counter?: number;
 }
 
+interface RuntimeInfoExpectation {
+  readonly requestedFrame?: number;
+  readonly displayCenter?: readonly [number, number];
+  readonly globalsValues?: readonly number[];
+  readonly globalsStrings?: readonly string[];
+}
+
 interface AcceptanceCase {
   readonly label: string;
   readonly outcome: Extract<ConversionOutcome, { ok: true }>;
   readonly pixelReference?: { readonly ir: ProjectIR; readonly assetIndex: number };
   readonly runtimeExpectation?: readonly RuntimeStateExpectation[];
+  readonly runtimeInfoExpectation?: RuntimeInfoExpectation;
   readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
 }
 
@@ -418,14 +426,21 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           plays?: { kind?: string; audioPath?: string; started?: boolean; error?: string }[];
           errors?: string[];
         };
+        info?: {
+          requestedFrame?: number;
+          displayCenter?: unknown;
+          globals?: { values?: unknown; strings?: unknown };
+        };
       }[];
     };
     if (eventDump.errors.length > 0) {
       fail(`${label}: event runtime reported: ${eventDump.errors.join('; ')}`);
     }
     const states = new Map<string, Record<string, unknown>>();
+    const runtimeInfos: NonNullable<(typeof eventDump.runtimes)[number]['info']>[] = [];
     const audioPlays: { kind: string; path: string; started: boolean }[] = [];
     for (const runtime of eventDump.runtimes) {
+      if (runtime.info !== undefined) runtimeInfos.push(runtime.info);
       for (const [instanceId, state] of Object.entries(runtime.state)) {
         states.set(instanceId, state);
       }
@@ -504,6 +519,52 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
         problems.push(`${expected.instanceId} counter: expected ${expected.counter}, got ${String(actual['counter'])}`);
       }
     }
+    const infoExpectation = testCase.runtimeInfoExpectation;
+    if (infoExpectation !== undefined) {
+      const info = runtimeInfos[0] ?? {};
+      if (
+        infoExpectation.requestedFrame !== undefined &&
+        Number(info.requestedFrame) !== infoExpectation.requestedFrame
+      ) {
+        problems.push(
+          `runtime requested frame: expected ${infoExpectation.requestedFrame}, got ${String(info.requestedFrame)}`,
+        );
+      }
+      if (infoExpectation.displayCenter !== undefined) {
+        const center = Array.isArray(info.displayCenter) ? info.displayCenter : [];
+        const expectedCenter = infoExpectation.displayCenter;
+        if (
+          Number(center[0]) !== expectedCenter[0] ||
+          Number(center[1]) !== expectedCenter[1]
+        ) {
+          problems.push(
+            `runtime display center: expected ${expectedCenter.join(',')}, got ${center.join(',')}`,
+          );
+        }
+      }
+      if (infoExpectation.globalsValues !== undefined) {
+        const values = Array.isArray(info.globals?.values) ? info.globals.values : [];
+        if (
+          values.length !== infoExpectation.globalsValues.length ||
+          infoExpectation.globalsValues.some((value, index) => Number(values[index]) !== value)
+        ) {
+          problems.push(
+            `runtime global values: expected ${infoExpectation.globalsValues.join(',')}, got ${values.join(',')}`,
+          );
+        }
+      }
+      if (infoExpectation.globalsStrings !== undefined) {
+        const strings = Array.isArray(info.globals?.strings) ? info.globals.strings : [];
+        if (
+          strings.length !== infoExpectation.globalsStrings.length ||
+          infoExpectation.globalsStrings.some((value, index) => String(strings[index]) !== value)
+        ) {
+          problems.push(
+            `runtime global strings: expected ${infoExpectation.globalsStrings.join(',')}, got ${strings.join(',')}`,
+          );
+        }
+      }
+    }
     runtimeSummary = `events=${frames.length} runtimes=${eventDump.runtimes.length}`;
     runtimeChecked = true;
     rmSync(join(projectDir, 'verify_events.gd'), { force: true });
@@ -557,7 +618,7 @@ async function main(): Promise<void> {
     runtimeExpectation: [
       {
         instanceId: 'frame:2/instance:17',
-        vars: { '0': 42 },
+        vars: { '0': 42, '1': 5, '2': 1, '3': 9, '4': 3, '5': 10, '6': 3, '7': 0 },
         flags: 2,
         direction: 5,
         forcedDirection: 0,
@@ -566,7 +627,17 @@ async function main(): Promise<void> {
         frame: 1,
       },
       { instanceId: 'frame:2/instance:18', counter: 7 },
+      {
+        instanceId: 'runtime:created:1',
+        vars: { '0': 77 },
+      },
     ],
+    runtimeInfoExpectation: {
+      requestedFrame: 3,
+      displayCenter: [100, 200],
+      globalsValues: [10],
+      globalsStrings: ['TEST'],
+    },
   });
 
   const synthetic = await convertMfu2Document(

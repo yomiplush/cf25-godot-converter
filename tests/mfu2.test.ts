@@ -8,7 +8,7 @@ import { readEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
 import { issueText } from '../src/report/messages.ts';
-import { mfu2EventAreaSetVar } from './helpers.ts';
+import { mfu2EventAreaSetVar, mfu2EventAreaTree } from './helpers.ts';
 
 describe('container identification', () => {
   it('recognises the documented MFU2 magic', () => {
@@ -762,6 +762,25 @@ describe('readEventBlock', () => {
     buffer.set(actionTail, actionStart + 14);
     return buffer;
   }
+
+  it('reads event nesting levels and OR/ONLOOP conditions from the Evts stream', () => {
+    const buffer = mfu2EventAreaTree();
+    const result = readEventBlock(buffer, 0, buffer.length);
+    expect(result.truncated).toBe(false);
+    expect(result.events.map((event) => event.level)).toEqual([0, 1, 0]);
+    expect(result.events.map((event) => event.conditions.map((condition) => condition.id))).toEqual([
+      [-1],
+      [-1, -25, -16],
+      [-1],
+    ]);
+    expect(result.events[1]?.conditions[2]?.parameters).toEqual([
+      {
+        code: 45,
+        comparison: 0,
+        expressions: [{ objectType: -1, id: 3, dataSize: 16, value: 'TEST' }],
+      },
+    ]);
+  });
 
   it('reads tags and event identifiers without decoding parameters', () => {
     const buffer = eventBlock();

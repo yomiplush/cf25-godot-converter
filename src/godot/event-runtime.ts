@@ -24,6 +24,7 @@ export const EVENT_RUNTIME_GD = `extends Node
 
 const EVENTS_PATH := "res://custom/events/events.json"
 const AUDIO_POOL_LIMIT := 16
+const MAX_LOOP_ITERATIONS := 100000
 
 var _frame_data: Dictionary = {}
 var _program: Array = []
@@ -43,6 +44,18 @@ var _audio_debug: Array = []
 var _audio_errors: Array = []
 var _audio_next: int = 0
 var _loaded: bool = false
+var _event_state: Dictionary = {}
+var _globals_values: Array = []
+var _globals_strings: Array = []
+var _frame_scenes: Dictionary = {}
+var _next_fixed_id: int = 1
+var _created_sequence: int = 0
+var _trigger_stack: Array = []
+var _loops: Dictionary = {}
+var _camera: Camera2D = null
+var _display_center: Vector2 = Vector2.ZERO
+var _requested_frame: int = -1
+var _pending_scene_path: String = ""
 
 
 func _ready() -> void:
@@ -52,6 +65,17 @@ func _ready() -> void:
 	var parsed = JSON.parse_string(text)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
+	var globals = parsed.get("globals", {})
+	if typeof(globals) == TYPE_DICTIONARY:
+		var values = globals.get("values", [])
+		if typeof(values) == TYPE_ARRAY:
+			_globals_values = values.duplicate()
+		var strings = globals.get("strings", [])
+		if typeof(strings) == TYPE_ARRAY:
+			_globals_strings = strings.duplicate()
+	for scene in parsed.get("frameScenes", []):
+		if typeof(scene) == TYPE_DICTIONARY:
+			_frame_scenes[int(scene.get("index", 0))] = str(scene.get("path", ""))
 	for candidate in parsed.get("frames", []):
 		if typeof(candidate) == TYPE_DICTIONARY and int(candidate.get("frameIndex", -1)) == frame_index:
 			_frame_data = candidate
@@ -90,7 +114,7 @@ func _process(delta: float) -> void:
 		return
 	_delta_ms = delta * 1000.0
 	_update_joy_states()
-	_run_program(_program)
+	_run_program(_program, {})
 	_loop_count += 1
 
 
@@ -112,39 +136,62 @@ func _load_instances(instances: Array) -> void:
 		var node = root.get_node_or_null(NodePath(str(instance.get("node", ""))))
 		if node == null:
 			continue
-		var definition_id := str(instance.get("definitionId", ""))
-		var state := {
-			"node": node,
-			"definitionId": definition_id,
-			"alive": true,
-			"vars": {},
-			"flags": 0,
-			"direction": 0,
-			"forcedDirection": -1,
-			"animation": 0,
-			"frame": 0,
-			"counter": 0.0,
-			"label": null,
-		}
-		var definition: Dictionary = _definitions.get(definition_id, {})
-		if str(definition.get("kind", "")) == "active":
-			var values = definition.get("initialAlterableValues", [])
-			if typeof(values) == TYPE_ARRAY:
-				for index in range(values.size()):
-					state["vars"][index] = float(values[index])
-			state["animation"] = int(definition.get("initialAnimation", 0))
-			state["direction"] = int(definition.get("initialDirection", 0))
-			state["frame"] = int(definition.get("initialFrame", 0))
-		if str(definition.get("kind", "")) == "text" and str(definition.get("sourceType", "")) == "counter":
-			state["counter"] = float(definition.get("initialValue", 0.0))
-			var label = node.get_node_or_null("Label")
-			if label != null:
-				state["label"] = label
-		_instances[instance_id] = state
-		if not _instances_by_definition.has(definition_id):
-			_instances_by_definition[definition_id] = []
-		_instances_by_definition[definition_id].append(instance_id)
-		_refresh_counter(instance_id)
+		_register_instance(instance_id, str(instance.get("definitionId", "")), node)
+
+
+func _register_instance(instance_id: String, definition_id: String, node: Node) -> Dictionary:
+	var state := {
+		"node": node,
+		"definitionId": definition_id,
+		"alive": true,
+		"vars": {},
+		"flags": 0,
+		"direction": 0,
+		"forcedDirection": -1,
+		"animation": 0,
+		"frame": 0,
+		"counter": 0.0,
+		"label": null,
+		"fixed": _next_fixed_id,
+		"speed": 0.0,
+		"acceleration": 0.0,
+		"deceleration": 0.0,
+		"gravity": 0.0,
+		"animationStopped": false,
+		"animationSpeedForced": 0.0,
+		"animationForced": false,
+		"counterMinimum": -1.0e30,
+		"counterMaximum": 1.0e30,
+	}
+	_next_fixed_id += 1
+	var definition: Dictionary = _definitions.get(definition_id, {})
+	var kind := str(definition.get("kind", ""))
+	if kind == "active":
+		var values = definition.get("initialAlterableValues", [])
+		if typeof(values) == TYPE_ARRAY:
+			for index in range(values.size()):
+				state["vars"][index] = float(values[index])
+		state["animation"] = int(definition.get("initialAnimation", 0))
+		state["direction"] = int(definition.get("initialDirection", 0))
+		state["frame"] = int(definition.get("initialFrame", 0))
+	elif kind == "empty":
+		var values = definition.get("initialAlterableValues", [])
+		if typeof(values) == TYPE_ARRAY:
+			for index in range(values.size()):
+				state["vars"][index] = float(values[index])
+	if kind == "text" and str(definition.get("sourceType", "")) == "counter":
+		state["counter"] = float(definition.get("initialValue", 0.0))
+		state["counterMinimum"] = float(definition.get("counterMinimum", -1.0e30))
+		state["counterMaximum"] = float(definition.get("counterMaximum", 1.0e30))
+		var label = node.get_node_or_null("Label")
+		if label != null:
+			state["label"] = label
+	_instances[instance_id] = state
+	if not _instances_by_definition.has(definition_id):
+		_instances_by_definition[definition_id] = []
+	_instances_by_definition[definition_id].append(instance_id)
+	_refresh_counter(instance_id)
+	return state
 
 
 func _collect_groups(program: Variant) -> void:
@@ -160,7 +207,33 @@ func _collect_groups(program: Variant) -> void:
 			_collect_groups(node.get("children", []))
 
 
-func _run_program(program: Variant) -> void:
+# ---------------------------------------------------------------------------
+# Program tree
+# ---------------------------------------------------------------------------
+
+
+func _copy_selection(source: Dictionary) -> Dictionary:
+	var copy := {}
+	for key in source.keys():
+		var list = source[key]
+		if typeof(list) == TYPE_ARRAY:
+			copy[key] = (list as Array).duplicate()
+		else:
+			copy[key] = list
+	return copy
+
+
+func _merge_selection(target: Dictionary, source: Dictionary) -> void:
+	for key in source.keys():
+		if not target.has(key):
+			target[key] = []
+		var bucket: Array = target[key]
+		for instance_id in source[key]:
+			if not bucket.has(instance_id):
+				bucket.append(instance_id)
+
+
+func _run_program(program: Variant, inherited_selected: Dictionary) -> void:
 	if typeof(program) != TYPE_ARRAY:
 		return
 	for node in program:
@@ -170,22 +243,218 @@ func _run_program(program: Variant) -> void:
 		if kind == "group":
 			var group_id := int(node.get("groupId", 0))
 			if bool(_group_active.get(group_id, bool(node.get("initialActive", true)))):
-				_run_program(node.get("children", []))
+				_run_program(node.get("children", []), inherited_selected)
 		elif kind == "event":
-			_run_event(node)
+			_run_event_node(node, inherited_selected)
 
 
-func _run_event(event: Dictionary) -> void:
-	var selected: Dictionary = {}
-	for condition in event.get("conditions", []):
+func _run_event_node(node: Dictionary, inherited_selected: Dictionary) -> void:
+	var selected := _copy_selection(inherited_selected)
+	if not _evaluate_conditions(node, selected):
+		return
+	if not _event_modifiers_allow(node):
+		return
+	_execute_actions(node.get("actions", []), selected)
+	var children = node.get("children", [])
+	if typeof(children) == TYPE_ARRAY and children.size() > 0:
+		_run_program(children, selected)
+
+
+func _split_or_branches(conditions: Array) -> Array:
+	var branches: Array = []
+	var current: Array = []
+	for condition in conditions:
 		if typeof(condition) != TYPE_DICTIONARY:
 			continue
-		if not _evaluate_condition(condition, selected):
-			return
-	for action in event.get("actions", []):
-		if typeof(action) != TYPE_DICTIONARY:
+		var kind := str(condition.get("kind", ""))
+		if kind == "or" or kind == "orLogical":
+			branches.append(current)
+			current = []
+		else:
+			current.append(condition)
+	branches.append(current)
+	return branches
+
+
+func _evaluate_branch(conditions: Array, selected: Dictionary, node: Dictionary, branch_selected: Dictionary) -> bool:
+	for condition in conditions:
+		if typeof(condition) != TYPE_DICTIONARY:
 			continue
-		_execute_action(action, selected)
+		if not _evaluate_condition(condition, branch_selected, node):
+			return false
+	return true
+
+
+func _evaluate_conditions(node: Dictionary, selected: Dictionary) -> bool:
+	var conditions = node.get("conditions", [])
+	if typeof(conditions) != TYPE_ARRAY or conditions.size() == 0:
+		return true
+	var branches := _split_or_branches(conditions)
+	if branches.size() == 1:
+		return _evaluate_branch(branches[0], selected, node, selected)
+	var base := _copy_selection(selected)
+	var combined := {}
+	var any_true := false
+	for branch in branches:
+		var branch_selected := _copy_selection(base)
+		if _evaluate_branch(branch, selected, node, branch_selected):
+			any_true = true
+			_merge_selection(combined, branch_selected)
+	if any_true:
+		for key in combined.keys():
+			selected[key] = combined[key]
+		_merge_selection(selected, combined)
+	return any_true
+
+
+func _current_trigger() -> Dictionary:
+	if _trigger_stack.is_empty():
+		return {}
+	return _trigger_stack[_trigger_stack.size() - 1]
+
+
+func _trigger_key(kind: String, name: String) -> String:
+	if kind == "safety":
+		return "safety:" + name
+	return "loop:" + name.to_lower()
+
+
+func _node_can_trigger(node: Dictionary) -> bool:
+	var triggers = node.get("triggers", [])
+	if typeof(triggers) != TYPE_ARRAY or triggers.is_empty():
+		return false
+	var trigger := _current_trigger()
+	if trigger.is_empty():
+		return false
+	return triggers.has(_trigger_key(str(trigger.get("kind", "")), str(trigger.get("name", ""))))
+
+
+func _node_owns_trigger(node: Dictionary) -> bool:
+	var trigger := _current_trigger()
+	if trigger.is_empty():
+		return false
+	var kind := str(trigger.get("kind", ""))
+	var name := str(trigger.get("name", ""))
+	for condition in node.get("conditions", []):
+		if typeof(condition) != TYPE_DICTIONARY:
+			continue
+		var condition_kind := str(condition.get("kind", ""))
+		if kind == "loop" and condition_kind == "onLoop":
+			if str(condition.get("loopName", "")).to_lower() == name.to_lower():
+				return true
+		if kind == "safety" and condition_kind == "onSafety":
+			if str(condition.get("target", "")) == name:
+				return true
+	return false
+
+
+func _run_trigger(kind: String, name: String) -> void:
+	_trigger_stack.append({"kind": kind, "name": name})
+	_run_trigger_nodes(_program, {})
+	_trigger_stack.pop_back()
+
+
+func _run_trigger_nodes(program: Variant, inherited_selected: Dictionary) -> void:
+	if typeof(program) != TYPE_ARRAY:
+		return
+	for node in program:
+		if typeof(node) != TYPE_DICTIONARY:
+			continue
+		var node_kind := str(node.get("kind", ""))
+		if node_kind == "group":
+			var group_id := int(node.get("groupId", 0))
+			if bool(_group_active.get(group_id, bool(node.get("initialActive", true)))):
+				_run_trigger_nodes(node.get("children", []), inherited_selected)
+			continue
+		if not _node_can_trigger(node):
+			continue
+		var selected := _copy_selection(inherited_selected)
+		if not _evaluate_conditions(node, selected):
+			continue
+		if _node_owns_trigger(node):
+			if not _event_modifiers_allow(node):
+				continue
+			_execute_actions(node.get("actions", []), selected)
+		var children = node.get("children", [])
+		if typeof(children) == TYPE_ARRAY and children.size() > 0:
+			_run_trigger_nodes(children, selected)
+
+
+# ---------------------------------------------------------------------------
+# Event modifiers (ONCE / NOTALWAYS / REPEAT / NOMORE)
+# ---------------------------------------------------------------------------
+
+
+func _event_modifiers(node: Dictionary) -> Dictionary:
+	var modifiers := {}
+	for condition in node.get("conditions", []):
+		if typeof(condition) != TYPE_DICTIONARY:
+			continue
+		match str(condition.get("kind", "")):
+			"once":
+				modifiers["once"] = true
+			"notAlways":
+				modifiers["notAlways"] = true
+			"repeat":
+				modifiers["repeat"] = condition
+			"noMore":
+				modifiers["noMore"] = condition
+	var flags := int(node.get("flags", 0))
+	if (flags & 0x0001) != 0:
+		modifiers["once"] = true
+	if (flags & 0x0002) != 0:
+		modifiers["notAlways"] = true
+	if (flags & 0x0004) != 0 and not modifiers.has("repeat"):
+		modifiers["repeat"] = {"value": 1}
+	if (flags & 0x0008) != 0 and not modifiers.has("noMore"):
+		modifiers["noMore"] = {"value": 0}
+	return modifiers
+
+
+func _event_modifiers_allow(node: Dictionary) -> bool:
+	var modifiers := _event_modifiers(node)
+	if modifiers.is_empty():
+		return true
+	var event_key := str(node.get("id", ""))
+	var state: Dictionary = _event_state.get(event_key, {})
+	if modifiers.has("once"):
+		if bool(state.get("once", false)):
+			return false
+	if modifiers.has("notAlways"):
+		if bool(state.get("naSkip", false)):
+			state["naSkip"] = false
+			_event_state[event_key] = state
+			return false
+	if modifiers.has("noMore"):
+		var condition: Dictionary = modifiers["noMore"]
+		var delay := float(condition.get("delayMs", 0.0))
+		if condition.has("delayExpression"):
+			delay = float(_eval_expression(condition["delayExpression"], {}, {}, ""))
+		var now := Time.get_ticks_msec()
+		if now < float(state.get("noMoreUntil", 0)):
+			return false
+		state["noMoreUntil"] = now + delay
+	if modifiers.has("repeat"):
+		var repeat_condition: Dictionary = modifiers["repeat"]
+		var count := float(repeat_condition.get("value", 1))
+		if repeat_condition.has("expression"):
+			count = float(_eval_expression(repeat_condition["expression"], {}, {}, ""))
+		if not state.has("repeatRemaining"):
+			state["repeatRemaining"] = count
+		if float(state.get("repeatRemaining", 0.0)) <= 0.0:
+			return false
+		state["repeatRemaining"] = float(state["repeatRemaining"]) - 1.0
+	if modifiers.has("once"):
+		state["once"] = true
+	if modifiers.has("notAlways"):
+		state["naSkip"] = true
+	_event_state[event_key] = state
+	return true
+
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
 
 
 func _negate(value: bool, negate: bool) -> bool:
@@ -194,7 +463,7 @@ func _negate(value: bool, negate: bool) -> bool:
 	return value
 
 
-func _evaluate_condition(condition: Dictionary, selected: Dictionary) -> bool:
+func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dictionary) -> bool:
 	var kind := str(condition.get("kind", ""))
 	var negate := bool(condition.get("negate", false))
 	match kind:
@@ -202,10 +471,26 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary) -> bool:
 			return _negate(true, negate)
 		"never":
 			return _negate(false, negate)
+		"once", "notAlways", "repeat", "noMore":
+			return true
+		"or", "orLogical":
+			return true
+		"onLoop":
+			var trigger := _current_trigger()
+			var matched := false
+			if not trigger.is_empty() and str(trigger.get("kind", "")) == "loop":
+				matched = str(trigger.get("name", "")).to_lower() == str(condition.get("loopName", "")).to_lower()
+			return _negate(matched, negate)
+		"onSafety":
+			var trigger := _current_trigger()
+			var matched := false
+			if not trigger.is_empty() and str(trigger.get("kind", "")) == "safety":
+				matched = str(trigger.get("name", "")) == str(condition.get("target", ""))
+			return _negate(matched, negate)
 		"start":
 			return _negate(_loop_count < 2, negate)
 		"every":
-			return _evaluate_every(condition, negate)
+			return _evaluate_every(condition, selected, node, negate)
 		"key":
 			return _negate(Input.is_key_pressed(_fusion_key(int(condition.get("key", 0)))), negate)
 		"joyHeld":
@@ -222,23 +507,17 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary) -> bool:
 			if pressed_player >= 0 and pressed_player < 4:
 				pressed = int(_joy_edge[pressed_player])
 			return _negate((pressed & pressed_mask) == pressed_mask, negate)
-		"counterCompare":
-			return _filter_target(condition, selected, negate, "counterCompare")
-		"varCompare":
-			return _filter_target(condition, selected, negate, "varCompare")
-		"flagSet":
-			return _filter_target(condition, selected, negate, "flagSet")
-		"flagReset":
-			return _filter_target(condition, selected, negate, "flagReset")
-		"facing":
-			return _filter_target(condition, selected, negate, "facing")
-		"posCompare":
-			return _filter_target(condition, selected, negate, "posCompare")
+		"counterCompare", "varCompare", "flagSet", "flagReset", "facing", "posCompare", "fixedCompare", "animPlaying", "animEnded", "frameCompare":
+			return _filter_target(condition, selected, negate, kind)
+		"overlap":
+			return _filter_overlap(condition, selected, negate)
 	return false
 
 
-func _evaluate_every(condition: Dictionary, negate: bool) -> bool:
+func _evaluate_every(condition: Dictionary, selected: Dictionary, node: Dictionary, negate: bool) -> bool:
 	var delay := float(condition.get("delayMs", 0.0))
+	if condition.has("expression"):
+		delay = float(_eval_expression(condition["expression"], selected, {}, ""))
 	if delay <= 0.0:
 		return _negate(false, negate)
 	if not bool(condition.get("_started", false)):
@@ -269,32 +548,85 @@ func _filter_target(condition: Dictionary, selected: Dictionary, negate: bool, k
 		var state: Dictionary = _instances.get(instance_id, {})
 		if state.is_empty() or not bool(state.get("alive", false)):
 			continue
-		if _negate(_target_matches(kind, condition, state), negate):
+		if _negate(_target_matches(kind, condition, state, selected, target), negate):
 			kept.append(instance_id)
 	selected[target] = kept
 	return kept.size() > 0
 
 
-func _target_matches(kind: String, condition: Dictionary, state: Dictionary) -> bool:
+func _condition_number(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> float:
+	if condition.has("expression"):
+		return float(_eval_expression(condition["expression"], selected, state, target))
+	return float(condition.get("value", 0.0))
+
+
+func _condition_index(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if condition.has("indexExpression"):
+		return int(round(float(_eval_expression(condition["indexExpression"], selected, state, target))))
+	return int(condition.get("valueIndex", condition.get("flagIndex", 0)))
+
+
+func _condition_animation(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if condition.has("animationExpression"):
+		return int(round(float(_eval_expression(condition["animationExpression"], selected, state, target))))
+	return int(condition.get("animationIndex", 0))
+
+
+func _current_animation_frame(state: Dictionary) -> int:
+	var sprite := _animated_sprite(state)
+	if sprite != null:
+		return int(sprite.frame)
+	return int(state.get("frame", 0))
+
+
+func _animation_playing(state: Dictionary) -> bool:
+	var sprite := _animated_sprite(state)
+	if sprite == null:
+		return false
+	if bool(state.get("animationStopped", false)):
+		return false
+	if not sprite.is_playing():
+		return false
+	if sprite.sprite_frames == null:
+		return false
+	var count := sprite.sprite_frames.get_frame_count(str(sprite.animation))
+	return count > 1
+
+
+func _animation_ended(state: Dictionary) -> bool:
+	var sprite := _animated_sprite(state)
+	if sprite == null:
+		return false
+	if sprite.sprite_frames == null:
+		return false
+	var count := sprite.sprite_frames.get_frame_count(str(sprite.animation))
+	if count <= 1:
+		return true
+	if sprite.is_playing():
+		return false
+	return int(sprite.frame) >= count - 1
+
+
+func _target_matches(kind: String, condition: Dictionary, state: Dictionary, selected: Dictionary, target: String) -> bool:
 	match kind:
 		"counterCompare":
 			return _compare(
 				float(state.get("counter", 0.0)),
-				float(condition.get("value", 0.0)),
+				_condition_number(condition, selected, state, target),
 				int(condition.get("comparison", 0))
 			)
 		"varCompare":
-			var index := int(condition.get("valueIndex", 0))
+			var index := _condition_index(condition, selected, state, target)
 			var values: Dictionary = state.get("vars", {})
 			return _compare(
 				float(values.get(index, 0.0)),
-				float(condition.get("value", 0.0)),
+				_condition_number(condition, selected, state, target),
 				int(condition.get("comparison", 0))
 			)
 		"flagSet":
-			return (int(state.get("flags", 0)) & (1 << int(condition.get("flagIndex", 0)))) != 0
+			return (int(state.get("flags", 0)) & (1 << _condition_index(condition, selected, state, target))) != 0
 		"flagReset":
-			return (int(state.get("flags", 0)) & (1 << int(condition.get("flagIndex", 0)))) == 0
+			return (int(state.get("flags", 0)) & (1 << _condition_index(condition, selected, state, target))) == 0
 		"facing":
 			var direction := int(state.get("direction", 0)) & 31
 			return (int(condition.get("directionMask", 0)) & (1 << direction)) != 0
@@ -307,8 +639,79 @@ func _target_matches(kind: String, condition: Dictionary, state: Dictionary) -> 
 				value = (node as Node2D).position.x
 			else:
 				value = (node as Node2D).position.y
-			return _compare(value, float(condition.get("value", 0.0)), int(condition.get("comparison", 0)))
+			return _compare(
+				value,
+				_condition_number(condition, selected, state, target),
+				int(condition.get("comparison", 0))
+			)
+		"fixedCompare":
+			return _compare(
+				float(state.get("fixed", 0.0)),
+				_condition_number(condition, selected, state, target),
+				int(condition.get("comparison", 0))
+			)
+		"animPlaying":
+			if int(state.get("animation", 0)) != _condition_animation(condition, selected, state, target):
+				return false
+			return _animation_playing(state)
+		"animEnded":
+			if int(state.get("animation", 0)) != _condition_animation(condition, selected, state, target):
+				return false
+			return _animation_ended(state)
+		"frameCompare":
+			return _compare(
+				float(_current_animation_frame(state)),
+				_condition_number(condition, selected, state, target),
+				int(condition.get("comparison", 0))
+			)
 	return false
+
+
+func _filter_overlap(condition: Dictionary, selected: Dictionary, negate: bool) -> bool:
+	var target := str(condition.get("target", ""))
+	var other := str(condition.get("target2", ""))
+	var ids: Array
+	if selected.has(target):
+		ids = selected[target]
+	else:
+		ids = _all_alive(target)
+		selected[target] = ids
+	var others: Array
+	if selected.has(other):
+		others = selected[other]
+	else:
+		others = _all_alive(other)
+	var kept: Array = []
+	for instance_id in ids:
+		var state: Dictionary = _instances.get(instance_id, {})
+		if state.is_empty() or not bool(state.get("alive", false)):
+			continue
+		var rect := _state_rect(state)
+		var hit := false
+		for other_id in others:
+			var other_state: Dictionary = _instances.get(other_id, {})
+			if other_state.is_empty() or not bool(other_state.get("alive", false)):
+				continue
+			if rect.intersects(_state_rect(other_state)):
+				hit = true
+				break
+		if _negate(hit, negate):
+			kept.append(instance_id)
+	selected[target] = kept
+	return kept.size() > 0
+
+
+func _state_rect(state: Dictionary) -> Rect2:
+	var node = state.get("node")
+	if not (node is Node2D):
+		return Rect2()
+	var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
+	var width := float(definition.get("width", 0.0))
+	var height := float(definition.get("height", 0.0))
+	if width <= 0.0 or height <= 0.0:
+		return Rect2()
+	var position := (node as Node2D).position
+	return Rect2(position.x, position.y, width, height)
 
 
 func _compare(left: float, right: float, comparison: int) -> bool:
@@ -328,15 +731,497 @@ func _compare(left: float, right: float, comparison: int) -> bool:
 	return false
 
 
-func _execute_action(action: Dictionary, selected: Dictionary) -> void:
-	var kind := str(action.get("kind", ""))
-	if kind == "playSample" or kind == "stopSample" or kind == "playMusic" or kind == "stopMusic":
-		_execute_audio_action(kind, action)
+# ---------------------------------------------------------------------------
+# Expressions
+# ---------------------------------------------------------------------------
+
+
+func _to_number(value: Variant) -> float:
+	if typeof(value) == TYPE_FLOAT or typeof(value) == TYPE_INT:
+		return float(value)
+	if typeof(value) == TYPE_BOOL:
+		return 1.0 if value else 0.0
+	if typeof(value) == TYPE_STRING:
+		return float(value)
+	return 0.0
+
+
+func _eval_expression(expression: Dictionary, selected: Dictionary, current_state: Dictionary, current_target: String) -> Variant:
+	var stack: Array = []
+	var program = expression.get("program", [])
+	if typeof(program) != TYPE_ARRAY:
+		return 0.0
+	for instruction in program:
+		if typeof(instruction) == TYPE_FLOAT or typeof(instruction) == TYPE_INT:
+			stack.append(float(instruction))
+			continue
+		if typeof(instruction) != TYPE_DICTIONARY:
+			stack.append(0.0)
+			continue
+		var op := str(instruction.get("op", ""))
+		match op:
+			"string":
+				stack.append(str(instruction.get("value", "")))
+			"binary":
+				var right = stack.pop_back() if stack.size() > 0 else 0.0
+				var left = stack.pop_back() if stack.size() > 0 else 0.0
+				var a := _to_number(left)
+				var b := _to_number(right)
+				match int(instruction.get("id", 0)):
+					2:
+						stack.append(a + b)
+					4:
+						stack.append(a - b)
+					6:
+						stack.append(a * b)
+					8:
+						stack.append(a / b if b != 0.0 else 0.0)
+					10:
+						stack.append(fmod(a, b) if b != 0.0 else 0.0)
+					12:
+						stack.append(pow(a, b))
+					14:
+						stack.append(float(int(a) & int(b)))
+					16:
+						stack.append(float(int(a) | int(b)))
+					18:
+						stack.append(float(int(a) ^ int(b)))
+					_:
+						stack.append(0.0)
+			"call":
+				var argc := int(instruction.get("argc", 0))
+				var args: Array = []
+				for _index in range(argc):
+					args.append(stack.pop_back() if stack.size() > 0 else 0.0)
+				args.reverse()
+				stack.append(_eval_call(int(instruction.get("id", 0)), args))
+			"object":
+				stack.append(_eval_object_expression(instruction, selected, current_state, current_target))
+			"global":
+				var global_index := int(instruction.get("index", 0))
+				stack.append(float(_globals_values[global_index]) if global_index >= 0 and global_index < _globals_values.size() else 0.0)
+			"globalString":
+				var string_index := int(instruction.get("index", 0))
+				stack.append(str(_globals_strings[string_index]) if string_index >= 0 and string_index < _globals_strings.size() else "")
+			"system":
+				var system_id := int(instruction.get("id", 0))
+				if system_id == 11:
+					stack.append(float(_frame_data.get("width", 0.0)))
+				elif system_id == 12:
+					stack.append(float(_frame_data.get("height", 0.0)))
+				else:
+					stack.append(0.0)
+			_:
+				stack.append(0.0)
+	return stack.pop_back() if stack.size() > 0 else 0.0
+
+
+func _eval_call(id: int, args: Array) -> Variant:
+	match id:
+		1:
+			var count := int(_to_number(args[0] if args.size() > 0 else 0.0))
+			if count <= 0:
+				return 0.0
+			return float(randi() % count)
+		2:
+			var index := int(_to_number(args[0] if args.size() > 0 else 0.0)) - 1
+			if index >= 0 and index < _globals_values.size():
+				return float(_globals_values[index])
+			return 0.0
+		28:
+			return float(int(_to_number(args[0] if args.size() > 0 else 0.0)))
+		29:
+			return abs(_to_number(args[0] if args.size() > 0 else 0.0))
+		30:
+			return ceil(_to_number(args[0] if args.size() > 0 else 0.0))
+		31:
+			return floor(_to_number(args[0] if args.size() > 0 else 0.0))
+		35:
+			return 1.0 if _to_number(args[0] if args.size() > 0 else 0.0) == 0.0 else 0.0
+		40:
+			return min(_to_number(args[0] if args.size() > 0 else 0.0), _to_number(args[1] if args.size() > 1 else 0.0))
+		41:
+			return max(_to_number(args[0] if args.size() > 0 else 0.0), _to_number(args[1] if args.size() > 1 else 0.0))
+		46:
+			return float(_loop_index(str(args[0] if args.size() > 0 else "")))
+		48:
+			return round(_to_number(args[0] if args.size() > 0 else 0.0))
+		49:
+			var index := int(_to_number(args[0] if args.size() > 0 else 0.0)) - 1
+			if index >= 0 and index < _globals_strings.size():
+				return str(_globals_strings[index])
+			return ""
+		59:
+			var y := _to_number(args[0] if args.size() > 0 else 0.0)
+			var x := _to_number(args[1] if args.size() > 1 else 0.0)
+			var angle := rad_to_deg(atan2(y, x))
+			if angle < 0.0:
+				angle += 360.0
+			return angle
+		65:
+			var low := int(_to_number(args[0] if args.size() > 0 else 0.0))
+			var high := int(_to_number(args[1] if args.size() > 1 else 0.0))
+			if high < low:
+				var swap := low
+				low = high
+				high = swap
+			return float(randi_range(low, high))
+		69:
+			var sign_value := _to_number(args[0] if args.size() > 0 else 0.0)
+			if sign_value > 0.0:
+				return 1.0
+			if sign_value < 0.0:
+				return -1.0
+			return 0.0
+	return 0.0
+
+
+func _first_alive_state(target: String) -> Dictionary:
+	for instance_id in _all_alive(target):
+		var state: Dictionary = _instances.get(instance_id, {})
+		if not state.is_empty():
+			return state
+	return {}
+
+
+func _eval_object_expression(instruction: Dictionary, selected: Dictionary, current_state: Dictionary, current_target: String) -> float:
+	var target := str(instruction.get("target", ""))
+	var expression_id := int(instruction.get("id", 0))
+	var object_type := int(instruction.get("objectType", 0))
+	if expression_id == 15:
+		if selected.has(target):
+			return float(_count_alive(selected[target]))
+		return float(_all_alive(target).size())
+	var target_state: Dictionary = {}
+	if not current_state.is_empty() and current_target == target:
+		target_state = current_state
+	else:
+		if selected.has(target):
+			for instance_id in selected[target]:
+				var candidate: Dictionary = _instances.get(instance_id, {})
+				if not candidate.is_empty() and bool(candidate.get("alive", false)):
+					target_state = candidate
+					break
+		if target_state.is_empty():
+			target_state = _first_alive_state(target)
+	if target_state.is_empty():
+		return 0.0
+	var definition: Dictionary = _definitions.get(str(target_state.get("definitionId", "")), {})
+	var node = target_state.get("node")
+	if object_type == 7:
+		match expression_id:
+			80:
+				return float(target_state.get("counter", 0.0))
+			81:
+				return float(target_state.get("counterMinimum", 0.0))
+			82:
+				return float(target_state.get("counterMaximum", 0.0))
+	match expression_id:
+		1:
+			if node is Node2D:
+				return (node as Node2D).position.y
+			return 0.0
+		2:
+			return 1.0 if str(definition.get("kind", "")) == "active" else 0.0
+		3:
+			return float(target_state.get("speed", 0.0))
+		4:
+			return float(target_state.get("acceleration", 0.0))
+		5:
+			return float(target_state.get("deceleration", 0.0))
+		6:
+			return float(target_state.get("direction", 0))
+		7:
+			if node is Node2D:
+				return (node as Node2D).position.x
+			return 0.0
+		8:
+			if node is Node2D:
+				return (node as Node2D).position.x + float(definition.get("width", 0.0))
+			return 0.0
+		9:
+			if node is Node2D:
+				return (node as Node2D).position.y
+			return 0.0
+		10:
+			if node is Node2D:
+				return (node as Node2D).position.y + float(definition.get("height", 0.0))
+			return 0.0
+		11:
+			if node is Node2D:
+				return (node as Node2D).position.x
+			return 0.0
+		12:
+			return float(target_state.get("fixed", 0.0))
+		13:
+			var flag_index := int(instruction.get("index", 0))
+			return 1.0 if (int(target_state.get("flags", 0)) & (1 << flag_index)) != 0 else 0.0
+		14:
+			var animations = definition.get("animations", [])
+			if typeof(animations) == TYPE_ARRAY:
+				return float(animations.size())
+			return 0.0
+		16:
+			var vars: Dictionary = target_state.get("vars", {})
+			return float(vars.get(int(instruction.get("index", 0)), 0.0))
+		25:
+			return _action_point_position(target_state, definition, true)
+		26:
+			return _action_point_position(target_state, definition, false)
+		40:
+			return float(definition.get("width", 0.0))
+		41:
+			return float(definition.get("height", 0.0))
+	return 0.0
+
+
+func _action_point_position(state: Dictionary, definition: Dictionary, horizontal: bool) -> float:
+	var node = state.get("node")
+	if not (node is Node2D):
+		return 0.0
+	var action_point = definition.get("actionPoint", [0, 0])
+	var origin = definition.get("origin", [0, 0])
+	if horizontal:
+		return (node as Node2D).position.x + float(action_point[0]) - float(origin[0])
+	return (node as Node2D).position.y + float(action_point[1]) - float(origin[1])
+
+
+# ---------------------------------------------------------------------------
+# Actions
+# ---------------------------------------------------------------------------
+
+
+func _execute_actions(actions: Variant, selected: Dictionary) -> void:
+	if typeof(actions) != TYPE_ARRAY:
 		return
-	if kind == "groupActivate" or kind == "groupDeactivate":
-		_group_active[int(action.get("groupId", 0))] = kind == "groupActivate"
-		return
-	var target := str(action.get("target", ""))
+	for action in actions:
+		if typeof(action) != TYPE_DICTIONARY:
+			continue
+		var kind := str(action.get("kind", ""))
+		if kind == "playSample" or kind == "stopSample" or kind == "playMusic" or kind == "stopMusic":
+			_execute_audio_action(kind, action)
+			continue
+		if kind == "groupActivate" or kind == "groupDeactivate":
+			_group_active[int(action.get("groupId", 0))] = kind == "groupActivate"
+			continue
+		if kind == "startLoop":
+			_start_loop_action(action, selected)
+			continue
+		if kind == "stopLoop":
+			_stop_loop_action(action, selected)
+			continue
+		if kind == "create":
+			_create_action(action, selected)
+			continue
+		if kind == "goToFrame":
+			_go_to_frame_action(action, selected)
+			continue
+		if kind == "restartFrame":
+			_request_frame_change(int(_frame_data.get("frameIndex", frame_index)))
+			continue
+		if kind == "centerDisplay":
+			_center_display_action(action, selected)
+			continue
+		var target := str(action.get("target", ""))
+		var ids: Array
+		if selected.has(target):
+			ids = selected[target]
+		else:
+			ids = _all_alive(target)
+		for instance_id in ids:
+			var state: Dictionary = _instances.get(instance_id, {})
+			if state.is_empty() or not bool(state.get("alive", false)):
+				continue
+			_apply_action(kind, action, instance_id, state, selected, target)
+
+
+func _action_value(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> float:
+	if action.has("expression"):
+		return float(_eval_expression(action["expression"], selected, state, target))
+	return float(action.get("value", 0.0))
+
+
+func _action_index(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if action.has("indexExpression"):
+		return int(round(float(_eval_expression(action["indexExpression"], selected, state, target))))
+	return int(action.get("valueIndex", action.get("flagIndex", 0)))
+
+
+func _action_animation(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if action.has("animationExpression"):
+		return int(round(float(_eval_expression(action["animationExpression"], selected, state, target))))
+	return int(action.get("animationIndex", 0))
+
+
+func _action_frame(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if action.has("frameExpression"):
+		return int(round(float(_eval_expression(action["frameExpression"], selected, state, target))))
+	return int(action.get("frame", 0))
+
+
+func _action_direction(action: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	var choices = action.get("directions", [])
+	if typeof(choices) == TYPE_ARRAY and choices.size() > 0:
+		return int(choices[randi() % choices.size()])
+	if action.has("directionExpression"):
+		return int(round(float(_eval_expression(action["directionExpression"], selected, state, target))))
+	return int(action.get("direction", 0))
+
+
+func _apply_action(kind: String, action: Dictionary, instance_id: String, state: Dictionary, selected: Dictionary, target: String) -> void:
+	match kind:
+		"setVar", "addVar", "subVar", "dispatchVar":
+			var values: Dictionary = state.get("vars", {})
+			var index := _action_index(action, selected, state, target)
+			var current := float(values.get(index, 0.0))
+			var value := _action_value(action, selected, state, target)
+			if kind == "addVar":
+				current += value
+			elif kind == "subVar":
+				current -= value
+			else:
+				current = value
+			values[index] = current
+			state["vars"] = values
+		"setFlag":
+			state["flags"] = int(state.get("flags", 0)) | (1 << _action_index(action, selected, state, target))
+		"clrFlag":
+			state["flags"] = int(state.get("flags", 0)) & ~(1 << _action_index(action, selected, state, target))
+		"setDirection":
+			var new_direction := posmod(_action_direction(action, selected, state, target), 32)
+			if int(state.get("direction", 0)) != new_direction:
+				state["direction"] = new_direction
+				_refresh_animation(state, false)
+		"forceDirection":
+			state["forcedDirection"] = posmod(_action_direction(action, selected, state, target), 32)
+			_refresh_animation(state, false)
+		"setAnimation":
+			state["animation"] = _action_animation(action, selected, state, target)
+			state["animationForced"] = true
+			state["animationStopped"] = false
+			_refresh_animation(state, true)
+		"restoreAnimation":
+			var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
+			state["animation"] = int(definition.get("initialAnimation", 0))
+			state["animationForced"] = false
+			state["animationStopped"] = false
+			_refresh_animation(state, true)
+		"stopAnimation":
+			state["animationStopped"] = true
+			var stop_sprite := _animated_sprite(state)
+			if stop_sprite != null:
+				stop_sprite.stop()
+		"startAnimation":
+			state["animationStopped"] = false
+			var start_sprite := _animated_sprite(state)
+			if start_sprite != null:
+				start_sprite.play()
+		"setAnimationSpeed":
+			var forced_speed := _action_value(action, selected, state, target)
+			state["animationSpeedForced"] = forced_speed
+			var speed_sprite := _animated_sprite(state)
+			if speed_sprite != null:
+				speed_sprite.speed_scale = max(0.0, forced_speed / 100.0)
+		"restoreAnimationSpeed":
+			state["animationSpeedForced"] = 0.0
+			var restore_speed_sprite := _animated_sprite(state)
+			if restore_speed_sprite != null:
+				restore_speed_sprite.speed_scale = 1.0
+		"restoreDirection":
+			state["forcedDirection"] = -1
+			_refresh_animation(state, false)
+		"setFrame":
+			_set_animation_frame(state, _action_frame(action, selected, state, target))
+		"restoreFrame":
+			state["animationStopped"] = false
+			_set_animation_frame(state, 0)
+		"setX":
+			var x_node = state.get("node")
+			if x_node is Node2D:
+				(x_node as Node2D).position.x = _action_value(action, selected, state, target)
+		"setY":
+			var y_node = state.get("node")
+			if y_node is Node2D:
+				(y_node as Node2D).position.y = _action_value(action, selected, state, target)
+		"setPosition":
+			var position_node = state.get("node")
+			if position_node is Node2D:
+				if action.has("position"):
+					var positions := _resolve_positions(action["position"], selected)
+					if positions.size() > 0:
+						(position_node as Node2D).position = positions[0]["position"]
+				else:
+					(position_node as Node2D).position = Vector2(
+						float(action.get("x", 0.0)),
+						float(action.get("y", 0.0))
+					)
+		"lookAt":
+			if action.has("position"):
+				var look_positions := _resolve_positions(action["position"], selected)
+				if look_positions.size() > 0:
+					var look_node = state.get("node")
+					if look_node is Node2D:
+						var delta: Vector2 = look_positions[0]["position"] - (look_node as Node2D).position
+						state["direction"] = _direction_from_delta(delta.x, delta.y) & 31
+						_refresh_animation(state, false)
+		"show":
+			var show_node = state.get("node")
+			if show_node is CanvasItem:
+				(show_node as CanvasItem).visible = true
+		"hide":
+			var hide_node = state.get("node")
+			if hide_node is CanvasItem:
+				(hide_node as CanvasItem).visible = false
+		"destroy":
+			state["alive"] = false
+			var destroy_node = state.get("node")
+			if destroy_node is CanvasItem:
+				(destroy_node as CanvasItem).visible = false
+		"moveToBack", "moveToFront":
+			var order_node = state.get("node")
+			if order_node != null:
+				var parent = order_node.get_parent()
+				if parent != null:
+					if kind == "moveToBack":
+						parent.move_child(order_node, 0)
+					else:
+						parent.move_child(order_node, parent.get_child_count() - 1)
+		"moveBefore", "moveAfter":
+			var move_node = state.get("node")
+			if move_node != null:
+				var other_state := _first_selected_state(str(action.get("target2", "")), selected)
+				if not other_state.is_empty():
+					var other_node = other_state.get("node")
+					if other_node != null and move_node.get_parent() == other_node.get_parent():
+						var parent = move_node.get_parent()
+						parent.remove_child(move_node)
+						var other_index: int = int(other_node.get_index())
+						if kind == "moveAfter":
+							other_index += 1
+						parent.add_child(move_node)
+						parent.move_child(move_node, mini(other_index, parent.get_child_count() - 1))
+		"setSpeed":
+			state["speed"] = _action_value(action, selected, state, target)
+		"setDeceleration":
+			state["deceleration"] = _action_value(action, selected, state, target)
+		"setCounter", "addCounter", "subCounter":
+			var counter := float(state.get("counter", 0.0))
+			var amount := _action_value(action, selected, state, target)
+			if kind == "setCounter":
+				counter = amount
+			elif kind == "addCounter":
+				counter += amount
+			else:
+				counter -= amount
+			var minimum := float(state.get("counterMinimum", -1.0e30))
+			var maximum := float(state.get("counterMaximum", 1.0e30))
+			if maximum >= minimum:
+				counter = clamp(counter, minimum, maximum)
+			state["counter"] = counter
+			_refresh_counter(instance_id)
+
+
+func _first_selected_state(target: String, selected: Dictionary) -> Dictionary:
 	var ids: Array
 	if selected.has(target):
 		ids = selected[target]
@@ -344,9 +1229,253 @@ func _execute_action(action: Dictionary, selected: Dictionary) -> void:
 		ids = _all_alive(target)
 	for instance_id in ids:
 		var state: Dictionary = _instances.get(instance_id, {})
+		if not state.is_empty() and bool(state.get("alive", false)):
+			return state
+	return {}
+
+
+func _resolve_positions(position: Dictionary, selected: Dictionary) -> Array:
+	var results: Array = []
+	var parent_handle := int(position.get("objectInfoParent", 65535))
+	if parent_handle == 65535 or parent_handle == -1:
+		results.append({
+			"position": Vector2(float(position.get("x", 0.0)), float(position.get("y", 0.0))),
+			"layer": int(position.get("layer", 0)),
+			"container": null,
+		})
+		return results
+	var parent_definition := str(position.get("parentDefinitionId", ""))
+	if parent_definition.is_empty():
+		return results
+	var parent_ids: Array
+	if selected.has(parent_definition):
+		parent_ids = selected[parent_definition]
+	else:
+		parent_ids = _all_alive(parent_definition)
+	if parent_ids.is_empty():
+		var first := _first_alive_state(parent_definition)
+		if not first.is_empty():
+			parent_ids = [str(_instance_id_of_state(first))]
+	for instance_id in parent_ids:
+		var state: Dictionary = _instances.get(instance_id, {})
 		if state.is_empty() or not bool(state.get("alive", false)):
 			continue
-		_apply_action(kind, action, instance_id, state)
+		var node = state.get("node")
+		if not (node is Node2D):
+			continue
+		var point := _position_from_parent(position, state)
+		results.append({
+			"position": point,
+			"layer": int(position.get("layer", 0)),
+			"container": (node as Node2D).get_parent(),
+			"parent": node,
+		})
+	return results
+
+
+func _instance_id_of_state(target_state: Dictionary) -> String:
+	for instance_id in _instances.keys():
+		if _instances[instance_id] == target_state:
+			return str(instance_id)
+	return ""
+
+
+func _position_from_parent(position: Dictionary, parent_state: Dictionary) -> Vector2:
+	var parent_node = parent_state.get("node")
+	if not (parent_node is Node2D):
+		return Vector2.ZERO
+	var point: Vector2 = (parent_node as Node2D).position
+	var flags := int(position.get("flags", 0))
+	var parent_definition: Dictionary = _definitions.get(str(parent_state.get("definitionId", "")), {})
+	if (flags & 0x0002) != 0:
+		var action_point = parent_definition.get("actionPoint", [0, 0])
+		var origin = parent_definition.get("origin", [0, 0])
+		point.x += float(action_point[0]) - float(origin[0])
+		point.y += float(action_point[1]) - float(origin[1])
+	if (flags & 0x0001) != 0:
+		var direction := (int(position.get("angle", 0)) + int(parent_state.get("direction", 0))) & 31
+		var slope := float(position.get("slope", 0.0))
+		var radians := deg_to_rad(float(direction) * 11.25)
+		point.x += slope * cos(radians)
+		point.y += slope * sin(radians)
+	else:
+		point.x += float(position.get("x", 0.0))
+		point.y += float(position.get("y", 0.0))
+	return point
+
+
+func _direction_from_delta(dx: float, dy: float) -> int:
+	if dx == 0.0 and dy == 0.0:
+		return 0
+	var angle := rad_to_deg(atan2(dy, dx))
+	if angle < 0.0:
+		angle += 360.0
+	return int(round(angle / 11.25)) & 31
+
+
+func _create_action(action: Dictionary, selected: Dictionary) -> void:
+	var target := str(action.get("createTarget", ""))
+	if target.is_empty():
+		return
+	var position: Dictionary = action.get("createPosition", {})
+	var positions := _resolve_positions(position, selected)
+	for entry in positions:
+		var instance_id := _spawn_instance(target, entry["position"], entry.get("container"))
+		if instance_id.is_empty():
+			continue
+		if not selected.has(target):
+			selected[target] = []
+		selected[target].append(instance_id)
+
+
+func _spawn_instance(definition_id: String, point: Vector2, preferred_container) -> String:
+	var definition: Dictionary = _definitions.get(definition_id, {})
+	if definition.is_empty():
+		return ""
+	var scene_path := str(definition.get("scenePath", ""))
+	if scene_path.is_empty():
+		return ""
+	var packed = load(scene_path)
+	if packed == null or not (packed is PackedScene):
+		return ""
+	var node = (packed as PackedScene).instantiate()
+	if node == null:
+		return ""
+	var container = preferred_container
+	if container == null:
+		container = _layer_container(0)
+	if container == null:
+		container = get_parent()
+	if container == null:
+		node.free()
+		return ""
+	_created_sequence += 1
+	node.name = "RuntimeCreated_%d" % _created_sequence
+	container.add_child(node)
+	if node is Node2D:
+		(node as Node2D).position = point
+	var instance_id := "runtime:created:%d" % _created_sequence
+	_register_instance(instance_id, definition_id, node)
+	return instance_id
+
+
+func _layer_container(layer_index: int) -> Node:
+	var root = get_parent()
+	if root == null:
+		return null
+	var paths = _frame_data.get("layerPaths", [])
+	if typeof(paths) == TYPE_ARRAY and layer_index >= 0 and layer_index < paths.size():
+		var node = root.get_node_or_null(NodePath(str(paths[layer_index])))
+		if node != null:
+			return node
+	return root
+
+
+func _center_display_action(action: Dictionary, selected: Dictionary) -> void:
+	var position = action.get("position", null)
+	if typeof(position) != TYPE_DICTIONARY:
+		return
+	var positions := _resolve_positions(position, selected)
+	if positions.is_empty():
+		return
+	var point: Vector2 = positions[0]["position"]
+	_display_center = point
+	if _camera == null:
+		_camera = Camera2D.new()
+		add_child(_camera)
+		_camera.make_current()
+	_camera.global_position = point
+
+
+func _go_to_frame_action(action: Dictionary, selected: Dictionary) -> void:
+	var target_index := int(action.get("frameIndex", 0))
+	if action.has("frameExpression"):
+		target_index = int(round(float(_eval_expression(action["frameExpression"], selected, {}, ""))))
+	if target_index <= 0:
+		return
+	_request_frame_change(target_index)
+
+
+func _request_frame_change(target_index: int) -> void:
+	_requested_frame = target_index
+	var path := _frame_scene_path(target_index)
+	if path.is_empty():
+		return
+	var tree = get_tree()
+	if tree == null:
+		return
+	if tree.current_scene != null:
+		if _pending_scene_path == path:
+			return
+		_pending_scene_path = path
+		tree.call_deferred("change_scene_to_file", path)
+
+
+func _frame_scene_path(target_index: int) -> String:
+	if _frame_scenes.has(target_index):
+		return str(_frame_scenes[target_index])
+	return ""
+
+
+# ---------------------------------------------------------------------------
+# Fast loops
+# ---------------------------------------------------------------------------
+
+
+func _loop_name_of(action: Dictionary, selected: Dictionary, current_state: Dictionary, target: String) -> String:
+	if action.has("loopNameExpression"):
+		return str(_eval_expression(action["loopNameExpression"], selected, current_state, target))
+	return str(action.get("loopName", ""))
+
+
+func _loop_count_of(action: Dictionary, selected: Dictionary, current_state: Dictionary, target: String) -> int:
+	if action.has("countExpression"):
+		return int(round(float(_eval_expression(action["countExpression"], selected, current_state, target))))
+	return int(action.get("value", 0))
+
+
+func _start_loop_action(action: Dictionary, selected: Dictionary) -> void:
+	var name := _loop_name_of(action, selected, {}, "")
+	if name.is_empty():
+		return
+	var count := _loop_count_of(action, selected, {}, "")
+	if count <= 0:
+		return
+	count = min(count, MAX_LOOP_ITERATIONS)
+	var key := name.to_lower()
+	if not _loops.has(key):
+		_loops[key] = []
+	var stack: Array = _loops[key]
+	stack.append({"index": 0, "stop": false})
+	for index in range(count):
+		stack[stack.size() - 1]["index"] = index
+		_run_trigger("loop", name)
+		if bool(stack[stack.size() - 1]["stop"]):
+			break
+	stack.pop_back()
+	if stack.is_empty():
+		_loops.erase(key)
+
+
+func _stop_loop_action(action: Dictionary, selected: Dictionary) -> void:
+	var name := _loop_name_of(action, selected, {}, "")
+	if name.is_empty():
+		return
+	var stack = _loops.get(name.to_lower(), null)
+	if typeof(stack) == TYPE_ARRAY and (stack as Array).size() > 0:
+		stack[stack.size() - 1]["stop"] = true
+
+
+func _loop_index(name: String) -> int:
+	var stack = _loops.get(name.to_lower(), null)
+	if typeof(stack) == TYPE_ARRAY and (stack as Array).size() > 0:
+		return int(stack[stack.size() - 1].get("index", 0))
+	return 0
+
+
+# ---------------------------------------------------------------------------
+# Audio
+# ---------------------------------------------------------------------------
 
 
 func _audio_stream(path: String) -> AudioStream:
@@ -441,11 +1570,9 @@ func _execute_audio_action(kind: String, action: Dictionary) -> void:
 	})
 
 
-func _action_direction(action: Dictionary) -> int:
-	var choices = action.get("directions", [])
-	if typeof(choices) == TYPE_ARRAY and choices.size() > 0:
-		return int(choices[randi() % choices.size()])
-	return int(action.get("direction", 0))
+# ---------------------------------------------------------------------------
+# Animation helpers
+# ---------------------------------------------------------------------------
 
 
 func _animated_sprite(state: Dictionary) -> AnimatedSprite2D:
@@ -504,18 +1631,21 @@ func _refresh_animation(state: Dictionary, reset_frame: bool) -> void:
 	)
 	if target.is_empty():
 		return
-	if str(sprite.animation) == target:
-		return
-	var previous_frame := sprite.frame
-	sprite.play(target)
-	var count := 0
-	if sprite.sprite_frames != null:
-		count = sprite.sprite_frames.get_frame_count(target)
-	var target_frame := 0
-	if not reset_frame and count > 0:
-		target_frame = clampi(previous_frame, 0, count - 1)
-	sprite.frame = target_frame
-	state["frame"] = target_frame
+	if str(sprite.animation) != target:
+		var previous_frame := sprite.frame
+		sprite.play(target)
+		var count := 0
+		if sprite.sprite_frames != null:
+			count = sprite.sprite_frames.get_frame_count(target)
+		var target_frame := 0
+		if not reset_frame and count > 0:
+			target_frame = clampi(previous_frame, 0, count - 1)
+		sprite.frame = target_frame
+		state["frame"] = target_frame
+	if bool(state.get("animationStopped", false)):
+		sprite.stop()
+	elif not sprite.is_playing():
+		sprite.play()
 
 
 func _set_animation_frame(state: Dictionary, frame: int) -> void:
@@ -531,91 +1661,6 @@ func _set_animation_frame(state: Dictionary, frame: int) -> void:
 	state["frame"] = clamped
 
 
-func _apply_action(kind: String, action: Dictionary, instance_id: String, state: Dictionary) -> void:
-	match kind:
-		"setVar", "addVar", "subVar":
-			var values: Dictionary = state.get("vars", {})
-			var index := int(action.get("valueIndex", 0))
-			var current := float(values.get(index, 0.0))
-			var value := float(action.get("value", 0.0))
-			if kind == "setVar":
-				current = value
-			elif kind == "addVar":
-				current += value
-			else:
-				current -= value
-			values[index] = current
-			state["vars"] = values
-		"setFlag":
-			state["flags"] = int(state.get("flags", 0)) | (1 << int(action.get("flagIndex", 0)))
-		"clrFlag":
-			state["flags"] = int(state.get("flags", 0)) & ~(1 << int(action.get("flagIndex", 0)))
-		"setDirection":
-			var new_direction := posmod(_action_direction(action), 32)
-			# Fusion's Set Direction is a no-op when the movement direction
-			# already has that value.
-			if int(state.get("direction", 0)) != new_direction:
-				state["direction"] = new_direction
-				_refresh_animation(state, false)
-		"forceDirection":
-			state["forcedDirection"] = posmod(_action_direction(action), 32)
-			_refresh_animation(state, false)
-		"setAnimation":
-			state["animation"] = int(action.get("animationIndex", 0))
-			_refresh_animation(state, true)
-		"setFrame":
-			_set_animation_frame(state, int(action.get("frame", 0)))
-		"setX":
-			var x_node = state.get("node")
-			if x_node is Node2D:
-				(x_node as Node2D).position.x = float(action.get("value", 0.0))
-		"setY":
-			var y_node = state.get("node")
-			if y_node is Node2D:
-				(y_node as Node2D).position.y = float(action.get("value", 0.0))
-		"setPosition":
-			var position_node = state.get("node")
-			if position_node is Node2D:
-				(position_node as Node2D).position = Vector2(
-					float(action.get("x", 0.0)),
-					float(action.get("y", 0.0))
-				)
-		"show":
-			var show_node = state.get("node")
-			if show_node is CanvasItem:
-				(show_node as CanvasItem).visible = true
-		"hide":
-			var hide_node = state.get("node")
-			if hide_node is CanvasItem:
-				(hide_node as CanvasItem).visible = false
-		"destroy":
-			state["alive"] = false
-			var destroy_node = state.get("node")
-			if destroy_node is CanvasItem:
-				(destroy_node as CanvasItem).visible = false
-		"moveToBack", "moveToFront":
-			var order_node = state.get("node")
-			if order_node != null:
-				var parent = order_node.get_parent()
-				if parent != null:
-					if kind == "moveToBack":
-						parent.move_child(order_node, 0)
-					else:
-						parent.move_child(order_node, parent.get_child_count() - 1)
-		"setCounter", "addCounter", "subCounter":
-			var counter := float(state.get("counter", 0.0))
-			var amount := float(action.get("value", 0.0))
-			if kind == "setCounter":
-				counter = amount
-			elif kind == "addCounter":
-				counter += amount
-			else:
-				counter -= amount
-			state["counter"] = counter
-			state["label"] = state.get("label")
-			_refresh_counter(instance_id)
-
-
 func _all_alive(definition_id: String) -> Array:
 	var result: Array = []
 	for instance_id in _instances_by_definition.get(definition_id, []):
@@ -625,6 +1670,15 @@ func _all_alive(definition_id: String) -> Array:
 	return result
 
 
+func _count_alive(ids: Array) -> int:
+	var count := 0
+	for instance_id in ids:
+		var state: Dictionary = _instances.get(instance_id, {})
+		if not state.is_empty() and bool(state.get("alive", false)):
+			count += 1
+	return count
+
+
 func _refresh_counter(instance_id: String) -> void:
 	var state: Dictionary = _instances.get(instance_id, {})
 	if state.is_empty():
@@ -632,6 +1686,11 @@ func _refresh_counter(instance_id: String) -> void:
 	var label = state.get("label")
 	if label != null:
 		label.text = str(int(round(float(state.get("counter", 0.0)))))
+
+
+# ---------------------------------------------------------------------------
+# Input helpers
+# ---------------------------------------------------------------------------
 
 
 func _fusion_key(code: int) -> int:
@@ -698,6 +1757,11 @@ func _update_joy_states() -> void:
 		_joy_previous[player] = current
 
 
+# ---------------------------------------------------------------------------
+# Debug hooks
+# ---------------------------------------------------------------------------
+
+
 ## Snapshot used by the acceptance harness. Manual debugging can call it too.
 func get_audio_debug_state() -> Dictionary:
 	return {
@@ -729,6 +1793,25 @@ func get_debug_state() -> Dictionary:
 			"animationName": str(sprite.animation) if sprite != null else "",
 			"frame": sprite.frame if sprite != null else int(state.get("frame", 0)),
 			"counter": float(state.get("counter", 0.0)),
+			"fixed": int(state.get("fixed", 0)),
+			"speed": float(state.get("speed", 0.0)),
+			"deceleration": float(state.get("deceleration", 0.0)),
+			"animationStopped": bool(state.get("animationStopped", false)),
+			"animationSpeedForced": float(state.get("animationSpeedForced", 0.0)),
 		}
 	return result
+
+
+func get_runtime_info() -> Dictionary:
+	return {
+		"frameIndex": int(_frame_data.get("frameIndex", frame_index)),
+		"loopCount": _loop_count,
+		"globals": {
+			"values": _globals_values.duplicate(),
+			"strings": _globals_strings.duplicate(),
+		},
+		"requestedFrame": _requested_frame,
+		"displayCenter": [_display_center.x, _display_center.y],
+		"triggers": _trigger_stack.duplicate(true),
+	}
 `;

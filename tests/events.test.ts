@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EventExpressionIR, EventIR, EventItemIR, ProjectIR } from '../src/ir/types.ts';
 import { analyzeProjectEvents, evaluateNumericExpression } from '../src/events/semantics.ts';
+import { compileNumericExpression } from '../src/events/expressions.ts';
 import { buildEventRuntimeData } from '../src/events/runtime-data.ts';
 import { eventIr } from './helpers.ts';
 
@@ -39,6 +40,76 @@ function analyzeExtraAction(
 ) {
   const analysis = analyzeProjectEvents(ir);
   return analysis.frames[0]?.lines.find((line) => line.event.id === 'frame:2/event:extra');
+}
+
+function appendCondition(condition: EventItemIR): ProjectIR {
+  const base = eventIr();
+  const line: EventIR = {
+    id: 'frame:2/event:extra',
+    index: 99,
+    flags: 0,
+    conditions: [condition],
+    actions: [],
+  };
+  return {
+    ...base,
+    frames: base.frames.map((frame) =>
+      frame.id === 'frame:2'
+        ? { ...frame, events: [...(frame.events ?? []), line] }
+        : frame,
+    ),
+  };
+}
+
+function analyzeExtraCondition(
+  condition: EventItemIR,
+  ir: ProjectIR = appendCondition(condition),
+) {
+  const analysis = analyzeProjectEvents(ir);
+  return analysis.frames[0]?.lines.find((line) => line.event.id === 'frame:2/event:extra');
+}
+
+function activeCondition(
+  id: number,
+  parameters: EventItemIR['parameters'],
+  target = 'object:8',
+): EventItemIR {
+  return {
+    objectType: 2,
+    id,
+    flags: 0,
+    parameterCount: parameters.length,
+    parameters,
+    targetDefinitionId: target,
+  };
+}
+
+function activeAction(
+  id: number,
+  parameters: EventItemIR['parameters'],
+  target = 'object:8',
+): EventItemIR {
+  return {
+    objectType: 2,
+    id,
+    flags: 0,
+    parameterCount: parameters.length,
+    parameters,
+    targetDefinitionId: target,
+  };
+}
+
+function constantExpression(value: number): EventExpressionIR {
+  return { objectType: -1, id: 0, dataSize: 10, value };
+}
+
+function objectExpression(id: number, target = 'object:8', index?: number): EventExpressionIR {
+  return {
+    objectType: 2,
+    id,
+    ...(index === undefined ? {} : { index }),
+    targetDefinitionId: target,
+  };
 }
 
 describe('Fusion expression evaluation', () => {
@@ -88,18 +159,31 @@ describe('Fusion expression evaluation', () => {
   });
 });
 
+describe('runtime expression programs', () => {
+  it('compiles frame virtual dimensions instead of folding them to zero', () => {
+    expect(compileNumericExpression([{ objectType: -3, id: 11 }], eventIr())).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'system', id: 11 }] },
+    });
+    expect(compileNumericExpression([{ objectType: -3, id: 12 }], eventIr())).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'system', id: 12 }] },
+    });
+  });
+});
+
 describe('event support analysis', () => {
   it('counts supported and executable occurrences separately', () => {
     const analysis = analyzeProjectEvents(eventIr());
     expect(analysis.totals).toEqual({
-      eventLines: 1,
-      executableLines: 1,
-      conditionOccurrences: 1,
-      actionOccurrences: 7,
-      supportedConditionOccurrences: 1,
-      supportedActionOccurrences: 7,
-      executedConditionOccurrences: 1,
-      executedActionOccurrences: 7,
+      eventLines: 12,
+      executableLines: 11,
+      conditionOccurrences: 15,
+      actionOccurrences: 19,
+      supportedConditionOccurrences: 15,
+      supportedActionOccurrences: 19,
+      executedConditionOccurrences: 14,
+      executedActionOccurrences: 19,
     });
     expect(analysis.frames[0]?.unsupported).toEqual([]);
   });
@@ -113,7 +197,7 @@ describe('event support analysis', () => {
       conditions: [
         {
           objectType: 2,
-          id: -3,
+          id: -23,
           flags: 0,
           parameterCount: 0,
           parameters: [],
@@ -145,13 +229,13 @@ describe('event support analysis', () => {
       ),
     };
     const analysis = analyzeProjectEvents(patched);
-    expect(analysis.totals.executableLines).toBe(1);
-    expect(analysis.totals.executedConditionOccurrences).toBe(1);
-    expect(analysis.totals.executedActionOccurrences).toBe(7);
+    expect(analysis.totals.executableLines).toBe(11);
+    expect(analysis.totals.executedConditionOccurrences).toBe(14);
+    expect(analysis.totals.executedActionOccurrences).toBe(19);
     const unsupported = analysis.frames[0]?.unsupported ?? [];
     expect(unsupported).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'condition', objectType: 2, id: -3, reason: 'not-implemented', count: 1 }),
+        expect.objectContaining({ kind: 'condition', objectType: 2, id: -23, reason: 'not-implemented', count: 1 }),
         expect.objectContaining({ kind: 'action', objectType: 2, id: 31, reason: 'parameters', count: 1 }),
       ]),
     );
@@ -280,11 +364,16 @@ describe('event support analysis', () => {
       reason: 'parameters',
     });
 
-    // Restore animation is a real Action id (2:20 in the reference), but its
-    // semantics need movement state we do not model yet. It must stay reported
-    // instead of being marked supported.
+    // Restore animation (2:20) is implemented as returning to the object's
+    // default animation. Shuffle (2:25) still needs frame-order playback that
+    // the Godot runtime does not model, so it stays reported.
     const restore = analyzeExtraAction(animationAction(20, []));
-    expect(restore?.actions[0]).toMatchObject({ supported: false, reason: 'not-implemented' });
+    expect(restore?.actions[0]?.compiled).toEqual({
+      kind: 'restoreAnimation',
+      target: 'object:8',
+    });
+    const shuffle = analyzeExtraAction(animationAction(25, []));
+    expect(shuffle?.actions[0]).toMatchObject({ supported: false, reason: 'not-implemented' });
 
     // Without animation data the target is an Active with a plain Sprite2D,
     // so the animation selection actions cannot be executed.
@@ -307,6 +396,402 @@ describe('event support analysis', () => {
   });
 });
 
+describe('event tree, OR and trigger structure', () => {
+  it('keeps parent/child groups, OR branches and ONLOOP triggers in the runtime tree', () => {
+    const ir = eventIr();
+    const analysis = analyzeProjectEvents(ir);
+    const frame = analysis.frames[0];
+    const orLine = frame?.lines.find((line) => line.event.index === 2);
+    expect(orLine?.conditions.map((condition) => condition.compiled?.kind)).toEqual([
+      'never',
+      'or',
+      'always',
+    ]);
+    const data = buildEventRuntimeData(ir, analysis, [
+      {
+        frameId: 'frame:2',
+        instanceNodePaths: new Map([
+          ['frame:2/instance:17', 'Layer_0001/Instance_0001'],
+          ['frame:2/instance:18', 'Layer_0001/Instance_0002'],
+        ]),
+      },
+    ]);
+    const program = data.frames[0]?.program ?? [];
+    const parent = program.find((node) => node.id === 'frame:2/event:3');
+    expect(parent?.children?.map((node) => node.id)).toEqual(['frame:2/event:4']);
+    const neverParent = program.find((node) => node.id === 'frame:2/event:5');
+    expect(neverParent?.children?.map((node) => node.id)).toEqual(['frame:2/event:6']);
+    const loopEvent = program.find((node) => node.id === 'frame:2/event:9');
+    expect(loopEvent?.triggers).toEqual(['loop:test']);
+    expect(loopEvent?.conditions?.[0]).toMatchObject({ kind: 'onLoop', loopName: 'TEST' });
+    expect(data.frameScenes).toEqual([
+      { index: 2, path: 'res://frames/f_0002.tscn' },
+      { index: 3, path: 'res://frames/f_0003.tscn' },
+    ]);
+    expect(data.frames[0]?.definitions.map((definition) => definition['id'])).toContain('object:10');
+  });
+});
+
+describe('new event semantics', () => {
+  it('compiles active animation, fixed-value and overlap conditions', () => {
+    const playing = analyzeExtraCondition(
+      activeCondition(-3, [{ code: 10, short: 0 }]),
+    );
+    expect(playing?.conditions[0]?.compiled).toEqual({
+      kind: 'animPlaying',
+      negate: false,
+      target: 'object:8',
+      animationIndex: 0,
+    });
+    const ended = analyzeExtraCondition(activeCondition(-2, [{ code: 10, short: 1 }]));
+    expect(ended?.conditions[0]?.compiled).toEqual({
+      kind: 'animEnded',
+      negate: false,
+      target: 'object:8',
+      animationIndex: 1,
+    });
+    const frame = analyzeExtraCondition(
+      activeCondition(-1, [
+        { code: 23, comparison: 3, expressions: [constantExpression(2)] },
+      ]),
+    );
+    expect(frame?.conditions[0]?.compiled).toEqual({
+      kind: 'frameCompare',
+      negate: false,
+      target: 'object:8',
+      comparison: 3,
+      value: 2,
+    });
+    const fixed = analyzeExtraCondition(
+      activeCondition(-26, [
+        { code: 23, comparison: 0, expressions: [objectExpression(12, 'object:10')] },
+      ]),
+    );
+    expect(fixed?.conditions[0]?.compiled).toMatchObject({
+      kind: 'fixedCompare',
+      negate: false,
+      target: 'object:8',
+      comparison: 0,
+      expression: {
+        program: [{ op: 'object', objectType: 2, id: 12, target: 'object:10' }],
+      },
+    });
+    const overlap = analyzeExtraCondition(
+      activeCondition(-4, [
+        {
+          code: 1,
+          object: {
+            objectInfo: 0,
+            objectInfoList: 0,
+            objectType: 2,
+            targetDefinitionId: 'object:10',
+          },
+        },
+      ]),
+    );
+    expect(overlap?.conditions[0]?.compiled).toEqual({
+      kind: 'overlap',
+      negate: false,
+      target: 'object:8',
+      target2: 'object:10',
+    });
+    const collision = analyzeExtraCondition(
+      activeCondition(-14, [{ code: 1, object: { objectInfo: 0, objectInfoList: 0, objectType: 2, targetDefinitionId: 'object:10' } }]),
+    );
+    expect(collision?.conditions[0]?.compiled).toMatchObject({ kind: 'overlap', target2: 'object:10' });
+    const background = analyzeExtraCondition(activeCondition(-23, []));
+    expect(background?.conditions[0]).toMatchObject({ supported: false, reason: 'not-implemented' });
+  });
+
+  it('compiles dynamic comparisons, loop markers and extension alterable values', () => {
+    const dynamicCompare = analyzeExtraCondition(
+      activeCondition(-27, [
+        { code: 50, short: 0 },
+        {
+          code: 23,
+          comparison: 0,
+          expressions: [objectExpression(16, 'object:8', 0)],
+        },
+      ]),
+    );
+    expect(dynamicCompare?.conditions[0]?.compiled).toMatchObject({
+      kind: 'varCompare',
+      target: 'object:8',
+      valueIndex: 0,
+      comparison: 0,
+      expression: {
+        program: [{ op: 'object', objectType: 2, id: 16, target: 'object:8', index: 0 }],
+      },
+    });
+    const onLoop = analyzeExtraCondition({
+      objectType: -1,
+      id: -16,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [
+        {
+          code: 45,
+          comparison: 0,
+          expressions: [{ objectType: -1, id: 3, dataSize: 16, value: 'TEST' }],
+        },
+      ],
+    });
+    expect(onLoop?.conditions[0]?.compiled).toEqual({
+      kind: 'onLoop',
+      negate: false,
+      loopName: 'TEST',
+    });
+    const once = analyzeExtraCondition({
+      objectType: -1,
+      id: -6,
+      flags: 0,
+      parameterCount: 0,
+      parameters: [],
+    });
+    expect(once?.conditions[0]?.compiled).toEqual({ kind: 'once', negate: false });
+    const notAlways = analyzeExtraCondition({
+      objectType: -1,
+      id: -7,
+      flags: 0,
+      parameterCount: 0,
+      parameters: [],
+    });
+    expect(notAlways?.conditions[0]?.compiled).toEqual({ kind: 'notAlways', negate: false });
+    const extensionCompare = analyzeExtraCondition({
+      objectType: 37,
+      id: -27,
+      flags: 0,
+      parameterCount: 2,
+      parameters: [
+        { code: 50, short: 0 },
+        { code: 23, comparison: 0, expressions: [constantExpression(1)] },
+      ],
+      targetDefinitionId: 'object:10',
+    });
+    expect(extensionCompare?.conditions[0]?.compiled).toMatchObject({
+      kind: 'varCompare',
+      target: 'object:10',
+      valueIndex: 0,
+      value: 1,
+    });
+  });
+
+  it('compiles the remaining common Active actions and frame transitions', () => {
+    const speed = analyzeExtraAction(activeAction(6, [{ code: 15, comparison: 0, expressions: [constantExpression(3)] }]));
+    expect(speed?.actions[0]?.compiled).toEqual({ kind: 'setSpeed', target: 'object:8', value: 3 });
+    const animationSpeed = analyzeExtraAction(
+      activeAction(19, [{ code: 15, comparison: 0, expressions: [constantExpression(200)] }]),
+    );
+    expect(animationSpeed?.actions[0]?.compiled).toEqual({
+      kind: 'setAnimationSpeed',
+      target: 'object:8',
+      value: 200,
+    });
+    for (const [id, kind] of [
+      [15, 'stopAnimation'],
+      [16, 'startAnimation'],
+      [20, 'restoreAnimation'],
+      [21, 'restoreDirection'],
+      [22, 'restoreAnimationSpeed'],
+      [41, 'restoreFrame'],
+    ] as const) {
+      const animation = analyzeExtraAction(activeAction(id, []));
+      expect(animation?.actions[0]?.compiled).toEqual({ kind, target: 'object:8' });
+    }
+    const dispatch = analyzeExtraAction(
+      activeAction(34, [
+        { code: 50, short: 1 },
+        { code: 22, comparison: 0, expressions: [constantExpression(0)] },
+        { code: 25, int: 0 },
+      ]),
+    );
+    expect(dispatch?.actions[0]?.compiled).toEqual({
+      kind: 'dispatchVar',
+      target: 'object:8',
+      valueIndex: 1,
+      value: 0,
+    });
+    const deceleration = analyzeExtraAction(
+      activeAction(43, [{ code: 15, comparison: 0, expressions: [constantExpression(30)] }]),
+    );
+    expect(deceleration?.actions[0]?.compiled).toEqual({
+      kind: 'setDeceleration',
+      target: 'object:8',
+      value: 30,
+    });
+    const moveAfter = analyzeExtraAction(
+      activeAction(60, [
+        { code: 1, object: { objectInfo: 0, objectInfoList: 0, objectType: 2, targetDefinitionId: 'object:10' } },
+      ]),
+    );
+    expect(moveAfter?.actions[0]?.compiled).toEqual({
+      kind: 'moveAfter',
+      target: 'object:8',
+      target2: 'object:10',
+    });
+    const moveBefore = analyzeExtraAction(
+      activeAction(59, [
+        { code: 1, object: { objectInfo: 0, objectInfoList: 0, objectType: 2, targetDefinitionId: 'object:10' } },
+      ]),
+    );
+    expect(moveBefore?.actions[0]?.compiled).toEqual({
+      kind: 'moveBefore',
+      target: 'object:8',
+      target2: 'object:10',
+    });
+    const lookAt = analyzeExtraAction(
+      activeAction(14, [
+        {
+          code: 16,
+          position: {
+            objectInfoParent: 65535,
+            flags: 0,
+            x: 10,
+            y: 20,
+            slope: 0,
+            angle: 0,
+            direction: 0,
+            typeParent: 0,
+            objectInfoList: 0,
+            layer: 0,
+          },
+        },
+      ]),
+    );
+    expect(lookAt?.actions[0]?.compiled).toMatchObject({ kind: 'lookAt', target: 'object:8' });
+    const parentPosition = analyzeExtraAction(
+      activeAction(1, [
+        {
+          code: 16,
+          position: {
+            objectInfoParent: 1,
+            parentDefinitionId: 'object:10',
+            flags: 8,
+            x: 0,
+            y: 0,
+            slope: 0,
+            angle: 0,
+            direction: 0,
+            typeParent: 0,
+            objectInfoList: 0,
+            layer: 0,
+          },
+        },
+      ]),
+    );
+    expect(parentPosition?.actions[0]?.compiled).toMatchObject({
+      kind: 'setPosition',
+      target: 'object:8',
+      position: { parentDefinitionId: 'object:10' },
+    });
+    const startLoop = analyzeExtraAction({
+      objectType: -1,
+      id: 14,
+      flags: 0,
+      parameterCount: 2,
+      parameters: [
+        {
+          code: 45,
+          comparison: 0,
+          expressions: [{ objectType: -1, id: 3, dataSize: 16, value: 'TEST' }],
+        },
+        { code: 22, comparison: 0, expressions: [constantExpression(3)] },
+      ],
+    });
+    expect(startLoop?.actions[0]?.compiled).toEqual({
+      kind: 'startLoop',
+      loopName: 'TEST',
+      value: 3,
+    });
+    const goToFrame = analyzeExtraAction({
+      objectType: -3,
+      id: 2,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [{ code: 26, short: 2 }],
+    });
+    expect(goToFrame?.actions[0]?.compiled).toEqual({ kind: 'goToFrame', frameIndex: 3 });
+    const restart = analyzeExtraAction({
+      objectType: -3,
+      id: 6,
+      flags: 0,
+      parameterCount: 0,
+      parameters: [],
+    });
+    expect(restart?.actions[0]?.compiled).toEqual({ kind: 'restartFrame' });
+    const display = analyzeExtraAction({
+      objectType: -3,
+      id: 7,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [
+        {
+          code: 16,
+          position: {
+            objectInfoParent: 65535,
+            flags: 0,
+            x: 100,
+            y: 200,
+            slope: 0,
+            angle: 0,
+            direction: 0,
+            typeParent: 0,
+            objectInfoList: 0,
+            layer: 0,
+          },
+        },
+      ],
+    });
+    expect(display?.actions[0]?.compiled).toMatchObject({ kind: 'centerDisplay' });
+    const create = analyzeExtraAction({
+      objectType: -5,
+      id: 0,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [
+        {
+          code: 9,
+          position: {
+            objectInfoParent: 1,
+            parentDefinitionId: 'object:8',
+            flags: 8,
+            x: 0,
+            y: 0,
+            slope: 0,
+            angle: 0,
+            direction: 0,
+            typeParent: 0,
+            objectInfoList: 0,
+            layer: 0,
+          },
+          create: {
+            position: {
+              objectInfoParent: 1,
+              parentDefinitionId: 'object:8',
+              flags: 8,
+              x: 0,
+              y: 0,
+              slope: 0,
+              angle: 0,
+              direction: 0,
+              typeParent: 0,
+              objectInfoList: 0,
+              layer: 0,
+            },
+            objectInstances: 0,
+            objectInfo: 10,
+            targetDefinitionId: 'object:10',
+          },
+        },
+      ],
+    });
+    expect(create?.actions[0]?.compiled).toMatchObject({
+      kind: 'create',
+      createTarget: 'object:10',
+    });
+  });
+});
+
 describe('runtime event data', () => {
   it('compiles executable lines into the JSON program', () => {
     const ir = eventIr();
@@ -322,7 +807,7 @@ describe('runtime event data', () => {
     ]);
     expect(data.frames).toHaveLength(1);
     const frame = data.frames[0];
-    expect(frame?.program).toHaveLength(1);
+    expect(frame?.program).toHaveLength(10);
     expect(frame?.program[0]).toMatchObject({
       kind: 'event',
       id: 'frame:2/event:1',
@@ -351,8 +836,9 @@ describe('runtime event data', () => {
       'Layer_0001/Instance_0001',
       'Layer_0001/Instance_0002',
     ]);
-    expect(frame?.definitions.map((definition) => definition['id'])).toEqual(['object:8', 'object:9']);
-    expect(frame?.definitions[0]?.['animations']).toEqual([
+    expect(frame?.definitions.map((definition) => definition['id'])).toEqual(['object:10', 'object:8', 'object:9']);
+    const playerDefinition = frame?.definitions.find((definition) => definition['id'] === 'object:8');
+    expect(playerDefinition?.['animations']).toEqual([
       {
         name: 'idle',
         directions: [
@@ -368,7 +854,7 @@ describe('runtime event data', () => {
         ],
       },
     ]);
-    expect(frame?.definitions[0]?.['initialAnimation']).toBe(0);
-    expect(frame?.definitions[0]?.['initialDirection']).toBe(0);
+    expect(playerDefinition?.['initialAnimation']).toBe(0);
+    expect(playerDefinition?.['initialDirection']).toBe(0);
   });
 });

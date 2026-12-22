@@ -118,6 +118,8 @@ export interface EventParameterRecord {
 export interface EventRecord {
   readonly size: number;
   readonly flags: number;
+  /** Editor nesting level; children of an event start at level + 1. */
+  readonly level: number;
   readonly conditions: readonly EventConditionRecord[];
   readonly actions: readonly EventActionRecord[];
 }
@@ -726,6 +728,7 @@ function readEvents(
     const conditionCount = bytes[cursor + 2] ?? 0;
     const actionCount = bytes[cursor + 3] ?? 0;
     const flags = view.getUint16(cursor + 4, true);
+    const level = view.getUint16(cursor + 8, true);
 
     let position = cursor + 14; // 2 size + 1 cond + 1 action + 2 flags + 4 unknown u16
     const conditions: EventConditionRecord[] = [];
@@ -785,7 +788,7 @@ function readEvents(
       position += dataSize;
     }
 
-    events.push({ size: eventSize, flags, conditions, actions });
+    events.push({ size: eventSize, flags, level, conditions, actions });
     cursor += eventSize;
   }
 

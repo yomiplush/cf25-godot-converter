@@ -202,6 +202,10 @@ function readEventPosition(
   const typeParent = readInt(value['typeParent'], collector, `${path}.typeParent`, -32768, 32767);
   const objectInfoList = readInt(value['objectInfoList'], collector, `${path}.objectInfoList`, -32768, 32767);
   const layer = readInt(value['layer'], collector, `${path}.layer`, -32768, 32767);
+  const parentDefinitionId =
+    value['parentDefinitionId'] === undefined
+      ? undefined
+      : readString(value['parentDefinitionId'], collector, `${path}.parentDefinitionId`, 128) ?? undefined;
   if (
     objectInfoParent === null ||
     flags === null ||
@@ -216,7 +220,19 @@ function readEventPosition(
   ) {
     return null;
   }
-  return { objectInfoParent, flags, x, y, slope, angle, direction, typeParent, objectInfoList, layer };
+  return {
+    objectInfoParent,
+    flags,
+    x,
+    y,
+    slope,
+    angle,
+    direction,
+    typeParent,
+    objectInfoList,
+    layer,
+    ...(parentDefinitionId === undefined ? {} : { parentDefinitionId }),
+  };
 }
 
 function readEventExpression(
@@ -235,6 +251,10 @@ function readEventExpression(
   const objectInfo = readOptionalInt(value['objectInfo'], collector, `${path}.objectInfo`, 0, 65535);
   const objectInfoList = readOptionalInt(value['objectInfoList'], collector, `${path}.objectInfoList`, -32768, 32767);
   const index = readOptionalInt(value['index'], collector, `${path}.index`, 0, 65535);
+  const targetDefinitionId =
+    value['targetDefinitionId'] === undefined
+      ? undefined
+      : readString(value['targetDefinitionId'], collector, `${path}.targetDefinitionId`, 128) ?? undefined;
   let literal: number | string | undefined;
   const rawValue = value['value'];
   if (rawValue !== undefined) {
@@ -252,6 +272,7 @@ function readEventExpression(
     ...(objectInfo === undefined ? {} : { objectInfo }),
     ...(objectInfoList === undefined ? {} : { objectInfoList }),
     ...(index === undefined ? {} : { index }),
+    ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
     ...(literal === undefined ? {} : { value: literal }),
   };
 }
@@ -292,8 +313,17 @@ function readEventParameter(
       const objectInfo = readInt(raw['objectInfo'], collector, `${path}.object.objectInfo`, 0, 65535);
       const objectInfoList = readInt(raw['objectInfoList'], collector, `${path}.object.objectInfoList`, -32768, 32767);
       const objectType = readInt(raw['objectType'], collector, `${path}.object.objectType`, -32768, 32767);
+      const targetDefinitionId =
+        raw['targetDefinitionId'] === undefined
+          ? undefined
+          : readString(raw['targetDefinitionId'], collector, `${path}.object.targetDefinitionId`, 128) ?? undefined;
       if (objectInfo !== null && objectInfoList !== null && objectType !== null) {
-        object = { objectInfo, objectInfoList, objectType };
+        object = {
+          objectInfo,
+          objectInfoList,
+          objectType,
+          ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+        };
       }
     }
   }
@@ -347,8 +377,19 @@ function readEventParameter(
       const createPosition = readEventPosition(raw['position'], collector, `${path}.create.position`);
       const objectInstances = readInt(raw['objectInstances'], collector, `${path}.create.objectInstances`, 0, 65535);
       const objectInfo = readInt(raw['objectInfo'], collector, `${path}.create.objectInfo`, 0, 65535);
+      const targetDefinitionId =
+        raw['targetDefinitionId'] === undefined
+          ? undefined
+          : readString(raw['targetDefinitionId'], collector, `${path}.create.targetDefinitionId`, 128) ?? undefined;
+      const targetObjectType = readOptionalInt(raw['targetObjectType'], collector, `${path}.create.targetObjectType`, -32768, 32767);
       if (createPosition !== null && objectInstances !== null && objectInfo !== null) {
-        create = { position: createPosition, objectInstances, objectInfo };
+        create = {
+          position: createPosition,
+          objectInstances,
+          objectInfo,
+          ...(targetDefinitionId === undefined ? {} : { targetDefinitionId }),
+          ...(targetObjectType === undefined ? {} : { targetObjectType }),
+        };
       }
     }
   }
@@ -463,6 +504,7 @@ function readEvents(
     const eventId = readString(entry['id'], collector, `${itemPath}.id`, 128);
     const eventIndex = readInt(entry['index'], collector, `${itemPath}.index`, 1, 65535);
     const flags = readInt(entry['flags'], collector, `${itemPath}.flags`, 0, 65535);
+    const level = readOptionalInt(entry['level'], collector, `${itemPath}.level`, 0, 65535);
     const rawConditions = readArray(entry['conditions'], collector, `${itemPath}.conditions`) ?? [];
     const rawActions = readArray(entry['actions'], collector, `${itemPath}.actions`) ?? [];
     if (eventId === null || eventIndex === null || flags === null) continue;
@@ -478,7 +520,14 @@ function readEvents(
       const parsed = readEventItem(action, collector, `${itemPath}.actions[${actionIndex}]`, definitionIds);
       if (parsed !== null) actions.push(parsed);
     }
-    events.push({ id: eventId, index: eventIndex, flags, conditions, actions });
+    events.push({
+      id: eventId,
+      index: eventIndex,
+      flags,
+      ...(level === undefined ? {} : { level }),
+      conditions,
+      actions,
+    });
   }
   return events;
 }
@@ -588,6 +637,55 @@ export function parseIrDocument(text: string): IrValidation {
   return validateIr(document);
 }
 
+function readProjectGlobals(
+  value: unknown,
+  collector: Collector,
+): ProjectIR['globals'] | undefined {
+  if (!isRecord(value)) {
+    collector.fail('E_IR_INVALID', { path: 'globals', expected: 'object' }, 'ir:globals');
+    return undefined;
+  }
+  const readList = (
+    raw: unknown,
+    path: string,
+  ): { name: string; kind: 'int' | 'float' | 'string'; value: number | string }[] | undefined => {
+    if (raw === undefined) return [];
+    const entries = readArray(raw, collector, path);
+    if (entries === null) return undefined;
+    const result: { name: string; kind: 'int' | 'float' | 'string'; value: number | string }[] = [];
+    for (const [index, entry] of entries.entries()) {
+      const entryPath = `${path}[${index}]`;
+      if (!isRecord(entry)) {
+        collector.fail('E_IR_INVALID', { path: entryPath, expected: 'object' }, `ir:${entryPath}`);
+        continue;
+      }
+      const name = readString(entry['name'], collector, `${entryPath}.name`, limitValue('maxStringBytes'));
+      const kind = entry['kind'];
+      if (kind !== 'int' && kind !== 'float' && kind !== 'string') {
+        collector.fail('E_IR_INVALID', { path: `${entryPath}.kind`, expected: 'int, float or string' }, `ir:${entryPath}`);
+        continue;
+      }
+      let initial: number | string | undefined;
+      if (kind === 'string') {
+        initial = readEventString(entry['value'], collector, `${entryPath}.value`);
+        if (initial === undefined) {
+          collector.fail('E_IR_INVALID', { path: `${entryPath}.value`, expected: 'string' }, `ir:${entryPath}`);
+        }
+      } else {
+        const parsed = readNumber(entry['value'], collector, `${entryPath}.value`);
+        initial = parsed === null ? undefined : parsed;
+      }
+      if (name === null || initial === undefined) continue;
+      result.push({ name, kind, value: initial });
+    }
+    return result;
+  };
+  const values = readList(value['values'], 'globals.values');
+  const strings = readList(value['strings'], 'globals.strings');
+  if (values === undefined || strings === undefined) return undefined;
+  return { values, strings };
+}
+
 export function validateIr(document: unknown): IrValidation {
   const collector = new Collector();
   if (!isRecord(document)) {
@@ -624,6 +722,10 @@ export function validateIr(document: unknown): IrValidation {
     : (collector.fail('E_IR_INVALID', { path: 'frameSize', expected: 'object' }, 'ir:frameSize'), null);
   const frameRate = readInt(document['frameRate'], collector, 'frameRate', 1, 240);
   const startFrame = readString(document['startFrame'], collector, 'startFrame', limitValue('maxPathBytes'));
+  const globals =
+    document['globals'] === undefined
+      ? undefined
+      : readProjectGlobals(document['globals'], collector);
 
   const assets = readArray(document['assets'], collector, 'assets') ?? [];
   const definitions = readArray(document['definitions'], collector, 'definitions') ?? [];
@@ -725,6 +827,12 @@ export function validateIr(document: unknown): IrValidation {
       }
       if (entry['initialValue'] !== undefined) {
         readNumber(entry['initialValue'], collector, `${path}.initialValue`);
+      }
+      if (entry['counterMinimum'] !== undefined) {
+        readNumber(entry['counterMinimum'], collector, `${path}.counterMinimum`);
+      }
+      if (entry['counterMaximum'] !== undefined) {
+        readNumber(entry['counterMaximum'], collector, `${path}.counterMaximum`);
       }
       if (entry['font'] !== undefined) {
         const font = entry['font'];
@@ -923,6 +1031,7 @@ export function validateIr(document: unknown): IrValidation {
     frameSize: { width: frameSize?.width ?? 1, height: frameSize?.height ?? 1 },
     frameRate: frameRate ?? 60,
     startFrame: startFrame ?? '',
+    ...(globals === undefined ? {} : { globals }),
     assets: assets.map((entry) => {
       const record = entry as Record<string, unknown>;
       if (record['kind'] === 'audio') {
@@ -1009,6 +1118,12 @@ export function validateIr(document: unknown): IrValidation {
           ...(typeof record['initialValue'] === 'number'
             ? { initialValue: record['initialValue'] }
             : {}),
+          ...(typeof record['counterMinimum'] === 'number'
+            ? { counterMinimum: record['counterMinimum'] }
+            : {}),
+          ...(typeof record['counterMaximum'] === 'number'
+            ? { counterMaximum: record['counterMaximum'] }
+            : {}),
         };
       }
       if (record['kind'] === 'empty') {
@@ -1017,6 +1132,9 @@ export function validateIr(document: unknown): IrValidation {
           kind: 'empty' as const,
           name: String(record['name']),
           sourceType: String(record['sourceType']),
+          ...(Array.isArray(record['alterableValues'])
+            ? { alterableValues: record['alterableValues'] as readonly number[] }
+            : {}),
         };
       }
       return {

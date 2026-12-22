@@ -2,7 +2,10 @@
   "schemaVersion": 1,
   "id": "project:event-demo",
   "title": "Event runtime demo",
-  "frameSize": { "width": 320, "height": 240 },
+  "frameSize": {
+    "width": 320,
+    "height": 240
+  },
   "frameRate": 60,
   "startFrame": "frame:2",
   "assets": [
@@ -15,7 +18,10 @@
         "kind": "generated",
         "generator": "checker",
         "cell": 8,
-        "colors": ["#2f6f4f", "#8fd6a8"]
+        "colors": [
+          "#2f6f4f",
+          "#8fd6a8"
+        ]
       }
     }
   ],
@@ -25,17 +31,35 @@
       "kind": "active",
       "name": "Player",
       "assetId": "image:1",
-      "origin": [8, 16],
-      "actionPoint": [22, 10],
+      "origin": [
+        8,
+        16
+      ],
+      "actionPoint": [
+        22,
+        10
+      ],
       "frameIndex": 0,
-      "alterableValues": [0, 0, 0],
+      "alterableValues": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
       "animations": [
         {
           "name": "idle",
           "directions": [
             {
               "direction": 0,
-              "frames": ["image:1", "image:1"],
+              "frames": [
+                "image:1",
+                "image:1"
+              ],
               "minSpeed": 50,
               "maxSpeed": 50,
               "repeat": 0,
@@ -43,7 +67,9 @@
             },
             {
               "direction": 5,
-              "frames": ["image:1"],
+              "frames": [
+                "image:1"
+              ],
               "minSpeed": 100,
               "maxSpeed": 100,
               "repeat": 1,
@@ -56,7 +82,11 @@
           "directions": [
             {
               "direction": 0,
-              "frames": ["image:1", "image:1", "image:1"],
+              "frames": [
+                "image:1",
+                "image:1",
+                "image:1"
+              ],
               "minSpeed": 100,
               "maxSpeed": 100,
               "repeat": 1,
@@ -64,7 +94,10 @@
             },
             {
               "direction": 5,
-              "frames": ["image:1", "image:1"],
+              "frames": [
+                "image:1",
+                "image:1"
+              ],
               "minSpeed": 50,
               "maxSpeed": 50,
               "repeat": 0,
@@ -79,11 +112,55 @@
       "kind": "text",
       "name": "Score",
       "text": "0",
-      "color": [255, 255, 255],
-      "boxSize": { "width": 120, "height": 20 },
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "boxSize": {
+        "width": 120,
+        "height": 20
+      },
       "fontSize": 14,
       "sourceType": "counter",
       "initialValue": 0
+    },
+    {
+      "id": "object:10",
+      "kind": "active",
+      "name": "Bullet",
+      "assetId": "image:1",
+      "origin": [
+        8,
+        16
+      ],
+      "actionPoint": [
+        22,
+        10
+      ],
+      "frameIndex": 0,
+      "alterableValues": [
+        0,
+        0,
+        0
+      ],
+      "animations": [
+        {
+          "name": "fly",
+          "directions": [
+            {
+              "direction": 0,
+              "frames": [
+                "image:1"
+              ],
+              "minSpeed": 100,
+              "maxSpeed": 100,
+              "repeat": 1,
+              "repeatFrom": 0
+            }
+          ]
+        }
+      ]
     }
   ],
   "frames": [
@@ -91,14 +168,21 @@
       "id": "frame:2",
       "index": 2,
       "name": "Stage",
-      "background": [24, 28, 36],
+      "background": [
+        24,
+        28,
+        36
+      ],
       "layers": [
         {
           "id": "frame:2/layer:1",
           "index": 0,
           "name": "Objects",
           "visible": true,
-          "scroll": [1, 1]
+          "scroll": [
+            1,
+            1
+          ]
         }
       ],
       "events": [
@@ -122,11 +206,21 @@
               "flags": 0,
               "parameterCount": 2,
               "parameters": [
-                { "code": 50, "short": 0 },
+                {
+                  "code": 50,
+                  "short": 0
+                },
                 {
                   "code": 22,
                   "comparison": 0,
-                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 42 }]
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 42
+                    }
+                  ]
                 }
               ],
               "targetDefinitionId": "object:8"
@@ -140,7 +234,14 @@
                 {
                   "code": 22,
                   "comparison": 0,
-                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 1 }]
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
                 }
               ],
               "targetDefinitionId": "object:8"
@@ -150,7 +251,12 @@
               "id": 23,
               "flags": 0,
               "parameterCount": 1,
-              "parameters": [{ "code": 29, "int": 32 }],
+              "parameters": [
+                {
+                  "code": 29,
+                  "int": 32
+                }
+              ],
               "targetDefinitionId": "object:8"
             },
             {
@@ -158,7 +264,12 @@
               "id": 17,
               "flags": 0,
               "parameterCount": 1,
-              "parameters": [{ "code": 10, "short": 1 }],
+              "parameters": [
+                {
+                  "code": 10,
+                  "short": 1
+                }
+              ],
               "targetDefinitionId": "object:8"
             },
             {
@@ -170,7 +281,14 @@
                 {
                   "code": 22,
                   "comparison": 0,
-                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 1 }]
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
                 }
               ],
               "targetDefinitionId": "object:8"
@@ -180,7 +298,12 @@
               "id": 18,
               "flags": 0,
               "parameterCount": 1,
-              "parameters": [{ "code": 29, "int": 1 }],
+              "parameters": [
+                {
+                  "code": 29,
+                  "int": 1
+                }
+              ],
               "targetDefinitionId": "object:8"
             },
             {
@@ -192,11 +315,588 @@
                 {
                   "code": 22,
                   "comparison": 0,
-                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 7 }]
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 7
+                    }
+                  ]
                 }
               ],
               "targetDefinitionId": "object:9"
             }
+          ],
+          "level": 0
+        },
+        {
+          "id": "frame:2/event:2",
+          "index": 2,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -2,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            },
+            {
+              "objectType": -1,
+              "id": -24,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            },
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 1
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 5
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 5
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 24,
+                      "dataSize": 12,
+                      "index": 0
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:3",
+          "index": 3,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 2
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:4",
+          "index": 4,
+          "flags": 0,
+          "level": 1,
+          "conditions": [
+            {
+              "objectType": 2,
+              "id": -27,
+              "flags": 32,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 2
+                },
+                {
+                  "code": 23,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 3
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 9
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:5",
+          "index": 5,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -2,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": []
+        },
+        {
+          "id": "frame:2/event:6",
+          "index": 6,
+          "flags": 0,
+          "level": 1,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 7
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 99
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:7",
+          "index": 7,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -6,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": -5,
+              "id": 0,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 9,
+                  "position": {
+                    "objectInfoParent": 8,
+                    "parentDefinitionId": "object:8",
+                    "flags": 8,
+                    "x": 0,
+                    "y": 0,
+                    "slope": 0,
+                    "angle": 0,
+                    "direction": 0,
+                    "typeParent": 0,
+                    "objectInfoList": 0,
+                    "layer": 0
+                  },
+                  "create": {
+                    "position": {
+                      "objectInfoParent": 8,
+                      "parentDefinitionId": "object:8",
+                      "flags": 8,
+                      "x": 0,
+                      "y": 0,
+                      "slope": 0,
+                      "angle": 0,
+                      "direction": 0,
+                      "typeParent": 0,
+                      "objectInfoList": 0,
+                      "layer": 0
+                    },
+                    "objectInstances": 0,
+                    "objectInfo": 10,
+                    "targetDefinitionId": "object:10"
+                  }
+                }
+              ]
+            },
+            {
+              "objectType": 2,
+              "id": 31,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 0
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 77
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:10"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:8",
+          "index": 8,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -6,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": -1,
+              "id": 14,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 45,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 50,
+                      "dataSize": 12,
+                      "index": 0
+                    }
+                  ]
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 3
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:9",
+          "index": 9,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -16,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 45,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 3,
+                      "dataSize": 20,
+                      "value": "TEST"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 32,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 4
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:10",
+          "index": 10,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -6,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": -3,
+              "id": 2,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 26,
+                  "short": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:11",
+          "index": 11,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -6,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": -3,
+              "id": 7,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 16,
+                  "position": {
+                    "objectInfoParent": 65535,
+                    "flags": 0,
+                    "x": 100,
+                    "y": 200,
+                    "slope": 0,
+                    "angle": 0,
+                    "direction": 0,
+                    "typeParent": 0,
+                    "objectInfoList": 0,
+                    "layer": 0
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "frame:2/event:12",
+          "index": 12,
+          "flags": 0,
+          "level": 0,
+          "conditions": [
+            {
+              "objectType": -1,
+              "id": -1,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            },
+            {
+              "objectType": -1,
+              "id": -7,
+              "flags": 0,
+              "parameterCount": 0,
+              "parameters": []
+            }
+          ],
+          "actions": [
+            {
+              "objectType": 2,
+              "id": 32,
+              "flags": 0,
+              "parameterCount": 2,
+              "parameters": [
+                {
+                  "code": 50,
+                  "short": 6
+                },
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [
+                    {
+                      "objectType": -1,
+                      "id": 0,
+                      "dataSize": 10,
+                      "value": 1
+                    }
+                  ]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frame:3",
+      "index": 3,
+      "name": "Next",
+      "background": [
+        36,
+        28,
+        24
+      ],
+      "layers": [
+        {
+          "id": "frame:3/layer:1",
+          "index": 0,
+          "name": "Objects",
+          "visible": true,
+          "scroll": [
+            1,
+            1
           ]
         }
       ]
@@ -208,7 +908,10 @@
       "definitionId": "object:8",
       "frameId": "frame:2",
       "layerId": "frame:2/layer:1",
-      "position": [120, 64],
+      "position": [
+        120,
+        64
+      ],
       "drawOrder": 0
     },
     {
@@ -216,8 +919,27 @@
       "definitionId": "object:9",
       "frameId": "frame:2",
       "layerId": "frame:2/layer:1",
-      "position": [10, 10],
+      "position": [
+        10,
+        10
+      ],
       "drawOrder": 1
     }
-  ]
+  ],
+  "globals": {
+    "values": [
+      {
+        "name": "GlobalValue",
+        "kind": "int",
+        "value": 10
+      }
+    ],
+    "strings": [
+      {
+        "name": "GlobalString",
+        "kind": "string",
+        "value": "TEST"
+      }
+    ]
+  }
 }

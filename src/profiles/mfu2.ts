@@ -186,6 +186,9 @@ export interface ObjectRecord {
   readonly textFlags?: number;
   /** Counter and lives objects: the value the object starts with. */
   readonly initialValue?: number;
+  /** Counter objects: the value range read from the object data. */
+  readonly counterMinimum?: number;
+  readonly counterMaximum?: number;
   /** Initial alterable values (numbers/strings turned into 0). */
   readonly alterableValues?: readonly number[];
 }
@@ -757,6 +760,9 @@ interface AnimationsResult {
   readonly textSize?: readonly [number, number];
   /** Counter and lives objects: the value the object starts with. */
   readonly initialValue?: number;
+  /** Counter objects: the value range read from the object data. */
+  readonly counterMinimum?: number;
+  readonly counterMaximum?: number;
   /** Initial alterable values (numbers/strings turned into 0). */
   readonly alterableValues?: readonly number[];
 }
@@ -861,6 +867,8 @@ function readObject(cursor: Cursor): ObjectRecord {
   let fontHandle: number | undefined;
   let textFlags: number | undefined;
   let initialValue: number | undefined;
+  let counterMinimum: number | undefined;
+  let counterMaximum: number | undefined;
   let alterableValues: number[] = [];
 
   if (type === 2) {
@@ -927,8 +935,8 @@ function readObject(cursor: Cursor): ObjectRecord {
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     initialValue = cursor.i32(); // value
-    cursor.i32(); // minimum
-    cursor.i32(); // maximum
+    counterMinimum = cursor.i32(); // minimum
+    counterMaximum = cursor.i32(); // maximum
     cursor.u32(); // display type
     cursor.u32(); // count flags
     const countColor = cursor.u32(); // colour 1
@@ -1048,6 +1056,8 @@ function readObject(cursor: Cursor): ObjectRecord {
     ...(fontHandle === undefined ? {} : { fontHandle }),
     ...(textFlags === undefined ? {} : { textFlags }),
     ...(initialValue === undefined ? {} : { initialValue }),
+    ...(counterMinimum === undefined ? {} : { counterMinimum }),
+    ...(counterMaximum === undefined ? {} : { counterMaximum }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),
   };
 }
