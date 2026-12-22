@@ -18,6 +18,7 @@ import type {
   ActiveAnimationDirectionIR,
   ActiveAnimationIR,
   ActiveDefinitionIR,
+  AudioAssetIR,
   AssetIR,
   DefinitionIR,
   EventIR,
@@ -25,6 +26,7 @@ import type {
   EventParameterIR,
   FrameIR,
   InstanceIR,
+  LabelFontIR,
   LayerIR,
   ProjectIR,
   TextDefinitionIR,
@@ -42,7 +44,7 @@ import type {
   EventParameterRecord,
   EventRecord,
 } from './mfu2-events.ts';
-import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
+import type { AudioRecord, FontRecord, ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
 
 export interface PreservedBlock {
   readonly path: string;
@@ -53,6 +55,8 @@ export interface PreservedBlock {
 export interface Mfu2Conversion {
   readonly ir: ProjectIR;
   readonly images: Map<string, RgbaImage>;
+  /** Sound/music file bytes keyed by AudioAssetIR.id. */
+  readonly audio: Map<string, Uint8Array>;
   readonly issues: readonly Issue[];
   /** Data that is kept verbatim because it cannot be converted yet. */
   readonly preserved: readonly PreservedBlock[];
@@ -64,13 +68,235 @@ function clampByte(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
 
+interface AudioClassification {
+  readonly format: 'wav' | 'ogg' | 'raw';
+  readonly sourceFormat: string;
+  readonly mediaType: string;
+  readonly extension: string;
+}
+
+function asciiAt(bytes: Uint8Array, offset: number, length: number): string {
+  let text = '';
+  for (let index = 0; index < length; index += 1) {
+    const byte = bytes[offset + index];
+    if (byte === undefined) return '';
+    text += String.fromCharCode(byte);
+  }
+  return text;
+}
+
+function findAscii(bytes: Uint8Array, needle: string, end: number): boolean {
+  const encoded = needle.split('').map((character) => character.charCodeAt(0));
+  const limit = Math.min(bytes.length, end) - encoded.length;
+  for (let offset = 0; offset <= limit; offset += 1) {
+    let match = true;
+    for (let index = 0; index < encoded.length; index += 1) {
+      if (bytes[offset + index] !== encoded[index]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+function describeWav(data: Uint8Array): AudioClassification | undefined {
+  if (data.length < 12) return undefined;
+  if (asciiAt(data, 0, 4) !== 'RIFF' || asciiAt(data, 8, 4) !== 'WAVE') return undefined;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let cursor = 12;
+  let formatTag: number | undefined;
+  let channels = 0;
+  let sampleRate = 0;
+  let bits = 0;
+  let dataAvailable = false;
+  while (cursor + 8 <= data.length) {
+    const id = asciiAt(data, cursor, 4);
+    const size = view.getUint32(cursor + 4, true);
+    const body = cursor + 8;
+    if (id === 'fmt ' && body + 16 <= data.length) {
+      formatTag = view.getUint16(body, true);
+      channels = view.getUint16(body + 2, true);
+      sampleRate = view.getUint32(body + 4, true);
+      bits = view.getUint16(body + 14, true);
+      // WAVE_FORMAT_EXTENSIBLE stores the real codec in the first two bytes
+      // of the SubFormat GUID.
+      if (formatTag === 0xfffe && body + 26 <= data.length) {
+        formatTag = view.getUint16(body + 24, true);
+      }
+    }
+    if (id === 'data') {
+      dataAvailable = size <= data.length - body;
+      break;
+    }
+    if (size > data.length - body) break;
+    cursor = body + size + (size % 2);
+  }
+  const layout =
+    channels === 1 ? 'mono' : channels === 2 ? 'stereo' : `${channels} channels`;
+  if (formatTag === undefined) {
+    return { format: 'raw', sourceFormat: 'RIFF/WAVE (no fmt chunk)', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  const codec =
+    formatTag === 1 ? 'PCM' : formatTag === 3 ? 'IEEE float' : `codec ${formatTag}`;
+  const description = `RIFF/WAVE ${codec} ${bits}-bit ${layout} ${sampleRate} Hz`;
+  const validBits =
+    (formatTag === 1 && [8, 16, 24, 32].includes(bits)) ||
+    (formatTag === 3 && [32, 64].includes(bits));
+  const validLayout =
+    channels >= 1 &&
+    channels <= 8 &&
+    sampleRate > 0 &&
+    sampleRate <= 192000 &&
+    dataAvailable;
+  if ((formatTag === 1 || formatTag === 3) && validBits && validLayout) {
+    return { format: 'wav', sourceFormat: description, mediaType: 'audio/wav', extension: 'wav' };
+  }
+  return { format: 'raw', sourceFormat: description, mediaType: 'application/octet-stream', extension: 'bin' };
+}
+
+/** Classifies a sound/music payload by its bytes, never by the bank flags. */
+function classifyAudio(data: Uint8Array): AudioClassification {
+  const wav = describeWav(data);
+  if (wav !== undefined) return wav;
+  if (data.length >= 4 && asciiAt(data, 0, 4) === 'OggS') {
+    if (findAscii(data, 'vorbis', 256)) {
+      return { format: 'ogg', sourceFormat: 'Ogg Vorbis', mediaType: 'audio/ogg', extension: 'ogg' };
+    }
+    if (findAscii(data, 'OpusHead', 256)) {
+      return { format: 'raw', sourceFormat: 'Ogg Opus', mediaType: 'application/octet-stream', extension: 'bin' };
+    }
+    return { format: 'raw', sourceFormat: 'Ogg (unknown codec)', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 4 && asciiAt(data, 0, 4) === 'MThd') {
+    return { format: 'raw', sourceFormat: 'MIDI', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 16 && asciiAt(data, 0, 4) === 'fLaC') {
+    return { format: 'raw', sourceFormat: 'FLAC', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 3 && asciiAt(data, 0, 3) === 'ID3') {
+    return { format: 'raw', sourceFormat: 'MP3', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 4 && asciiAt(data, 0, 4) === 'IMPM') {
+    return { format: 'raw', sourceFormat: 'Impulse Tracker (IT)', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 17 && asciiAt(data, 0, 17) === 'Extended Module: ') {
+    return { format: 'raw', sourceFormat: 'FastTracker II (XM)', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 48 && asciiAt(data, 44, 4) === 'SCRM') {
+    return { format: 'raw', sourceFormat: 'Scream Tracker 3 (S3M)', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  if (data.length >= 1084) {
+    const tracker = asciiAt(data, 1080, 4);
+    if (['M.K.', 'M!K!', 'FLT4', 'FLT8', '4CHN', '6CHN', '8CHN', 'CD81', 'OKTA', '16CN', '32CN'].includes(tracker)) {
+      return { format: 'raw', sourceFormat: 'Tracker module (MOD)', mediaType: 'application/octet-stream', extension: 'bin' };
+    }
+  }
+  if (data.length >= 4 && asciiAt(data, 0, 4) === 'FORM' && findAscii(data, 'ILBM', 16)) {
+    return { format: 'raw', sourceFormat: 'Amiga IFF sample', mediaType: 'application/octet-stream', extension: 'bin' };
+  }
+  return { format: 'raw', sourceFormat: 'unrecognized', mediaType: 'application/octet-stream', extension: 'bin' };
+}
+
+function resolveLabelFont(
+  handle: number | undefined,
+  fonts: ReadonlyMap<number, FontRecord>,
+): LabelFontIR | undefined {
+  if (handle === undefined || handle === 0xffffffff) return undefined;
+  const font = fonts.get(handle);
+  if (font === undefined) return undefined;
+  const size = Math.abs(font.height);
+  if (font.faceName.length === 0 || size <= 0 || size > 512) return undefined;
+  return {
+    face: font.faceName,
+    size,
+    weight: font.weight,
+    italic: font.italic,
+    ...(font.underline ? { underline: true } : {}),
+    ...(font.strikeOut ? { strikeout: true } : {}),
+    ...(font.charset === 0 ? {} : { charset: font.charset }),
+  };
+}
+
+function textAlignment(flags: number | undefined): {
+  alignment?: 'left' | 'center' | 'right';
+  verticalAlignment?: 'top' | 'center' | 'bottom';
+} {
+  if (flags === undefined) return {};
+  const bits = flags & 0x000f;
+  return {
+    alignment: (bits & 0x0002) !== 0 ? 'right' : (bits & 0x0001) !== 0 ? 'center' : 'left',
+    verticalAlignment:
+      (bits & 0x0008) !== 0 ? 'bottom' : (bits & 0x0004) !== 0 ? 'center' : 'top',
+  };
+}
+
+function createAudioAssets(
+  sounds: readonly AudioRecord[],
+  music: readonly AudioRecord[],
+  audio: Map<string, Uint8Array>,
+  issues: Issue[],
+): AudioAssetIR[] {
+  const assets: AudioAssetIR[] = [];
+  const rawByFormat = new Map<string, number>();
+  const ids = new Set<string>();
+  let order = 0;
+  const add = (record: AudioRecord, audioKind: 'sound' | 'music'): void => {
+    order += 1;
+    const classification = classifyAudio(record.data);
+    const decodable = classification.format !== 'raw';
+    const suffix = String(order).padStart(4, '0');
+    const fileName = decodable
+      ? `assets/audio/a_${suffix}.${classification.extension}`
+      : `custom/audio/raw_${suffix}.bin`;
+    let id = `audio:${audioKind}:${record.handle}`;
+    if (ids.has(id)) id = `${id}:${order}`;
+    ids.add(id);
+    const asset: AudioAssetIR = {
+      id,
+      kind: 'audio',
+      audioKind,
+      name: record.name.length > 0 ? record.name : `${audioKind} ${record.handle}`,
+      handle: record.handle,
+      format: classification.format,
+      sourceFormat: classification.sourceFormat,
+      mediaType: classification.mediaType,
+      fileName,
+      assetPath: `res://${fileName}`,
+      decodable,
+      byteLength: record.data.length,
+      sourceRange: record.sourceRange,
+    };
+    assets.push(asset);
+    audio.set(id, record.data);
+    if (!decodable) {
+      rawByFormat.set(classification.sourceFormat, (rawByFormat.get(classification.sourceFormat) ?? 0) + 1);
+    }
+  };
+  for (const record of sounds) add(record, 'sound');
+  for (const record of music) add(record, 'music');
+  for (const [format, count] of rawByFormat) {
+    issues.push(
+      issue(
+        'W_AUDIO_FORMAT_UNSUPPORTED',
+        { format, count },
+        { sourceId: 'mfa:audio' },
+      ),
+    );
+  }
+  return assets;
+}
+
 export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2Conversion | null {
   const first = project.frames[0];
   if (first === undefined) return null;
 
   const issues: Issue[] = [];
   const images = new Map<string, RgbaImage>();
+  const audio = new Map<string, Uint8Array>();
   const imageById = new Map(project.banks.images.map((image) => [image.handle, image]));
+  const fontsById = new Map(project.banks.fonts.map((font) => [font.handle, font]));
   const assets: AssetIR[] = [];
   const assetByImage = new Map<number, AssetIR | null>();
   const definitions: DefinitionIR[] = [];
@@ -81,6 +307,8 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   let placeholderObjects = 0;
   let placeholderInstances = 0;
   const preserved: PreservedBlock[] = [];
+  const audioAssets = createAudioAssets(project.banks.sounds, project.banks.music, audio, issues);
+  const missingFontHandles = new Set<number>();
 
   for (const [frameIndex, frame] of project.frames.entries()) {
     const frameId = `frame:${frame.handle}`;
@@ -100,7 +328,18 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     // coincide in some frames, which makes testing with one sample misleading.
     const definitionByObjectHandle = new Map<number, DefinitionIR>();
     for (const object of frame.objects) {
-      const definition = buildDefinition(object, frameId, imageById, bytes, images, assetByImage, assets, issues);
+      const definition = buildDefinition(
+        object,
+        frameId,
+        imageById,
+        fontsById,
+        bytes,
+        images,
+        assetByImage,
+        assets,
+        missingFontHandles,
+        issues,
+      );
       if (definition === null) {
         skippedObjects += 1;
         continue;
@@ -168,6 +407,32 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       layers,
       ...(events.length === 0 ? {} : { events }),
     });
+  }
+
+  // Audio assets are appended after image assets so existing image indices and
+  // generated file names stay unchanged for projects that add sounds.
+  assets.push(...audioAssets);
+
+  if (missingFontHandles.size > 0) {
+    issues.push(
+      issue(
+        'W_FONT_UNRESOLVED',
+        {
+          count: missingFontHandles.size,
+          handles: [...missingFontHandles].sort((left, right) => left - right).join(', '),
+        },
+        { sourceId: 'mfa:fonts' },
+      ),
+    );
+  }
+  const labelFontUsage = new Map<string, number>();
+  for (const definition of definitions) {
+    if (definition.kind !== 'text' || definition.font === undefined) continue;
+    const face = definition.font.face;
+    labelFontUsage.set(face, (labelFontUsage.get(face) ?? 0) + 1);
+  }
+  for (const [font, count] of labelFontUsage) {
+    issues.push(issue('W_FONT_APPROXIMATE', { font, count }, { sourceId: 'mfa:fonts' }));
   }
 
   if (skippedObjects > 0) {
@@ -313,8 +578,83 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       path: 'report/events.json',
       bytes: new TextEncoder().encode(`${JSON.stringify(eventsJson, null, 2)}\n`),
     },
+    {
+      path: 'report/audio.json',
+      bytes: new TextEncoder().encode(
+        `${JSON.stringify(
+          {
+            schemaVersion: 1,
+            note: 'Sound (APMS) and music (ASUM) bank contents. "format" is what the bytes actually are; "decodable" is false when the bytes are preserved under game/custom/audio/ instead of being converted.',
+            sounds: project.banks.sounds.map((record) => ({
+              handle: record.handle,
+              name: record.name,
+              flags: record.flags,
+              compressedRecord: record.compressedRecord,
+              byteLength: record.data.length,
+            })),
+            music: project.banks.music.map((record) => ({
+              handle: record.handle,
+              name: record.name,
+              flags: record.flags,
+              compressedRecord: record.compressedRecord,
+              byteLength: record.data.length,
+            })),
+            assets: audioAssets.map((asset) => ({
+              id: asset.id,
+              audioKind: asset.audioKind,
+              name: asset.name,
+              handle: asset.handle,
+              format: asset.format,
+              sourceFormat: asset.sourceFormat,
+              fileName: asset.fileName,
+              assetPath: asset.assetPath,
+              decodable: asset.decodable,
+              byteLength: asset.byteLength,
+            })),
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+    },
+    {
+      path: 'report/fonts.json',
+      bytes: new TextEncoder().encode(
+        `${JSON.stringify(
+          {
+            schemaVersion: 1,
+            note: 'The MFA font bank stores WinAPI LOGFONTW references, not font files. Godot uses SystemFont(font_names=[face]) as an approximation.',
+            fonts: project.banks.fonts.map((font) => ({
+              handle: font.handle,
+              face: font.faceName,
+              height: font.height,
+              weight: font.weight,
+              italic: font.italic,
+              underline: font.underline,
+              strikeOut: font.strikeOut,
+              charset: font.charset,
+            })),
+            labels: definitions
+              .filter((definition) => definition.kind === 'text')
+              .map((definition) => ({
+                id: definition.id,
+                name: definition.name,
+                sourceType: definition.sourceType,
+                fontSize: definition.fontSize,
+                ...(definition.font === undefined ? { font: null } : { font: definition.font }),
+                ...(definition.alignment === undefined ? {} : { alignment: definition.alignment }),
+                ...(definition.verticalAlignment === undefined
+                  ? {}
+                  : { verticalAlignment: definition.verticalAlignment }),
+              })),
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+    },
   ];
-  return { ir, images, issues, preserved, reports };
+  return { ir, images, audio, issues, preserved, reports };
 }
 
 function clampAnimationSpeed(value: number): number {
@@ -389,10 +729,12 @@ function buildDefinition(
   object: ObjectRecord,
   frameId: string,
   imageById: ReadonlyMap<number, ImageRecord>,
+  fontsById: ReadonlyMap<number, FontRecord>,
   bytes: Uint8Array,
   images: Map<string, RgbaImage>,
   assetByImage: Map<number, AssetIR | null>,
   assets: AssetIR[],
+  missingFontHandles: Set<number>,
   issues: Issue[],
 ): DefinitionIR | null {
   let animations: ActiveAnimationIR[] | undefined;
@@ -525,6 +867,16 @@ function buildDefinition(
       return null;
     }
     const box = object.textSize ?? [160, 24];
+    const font = resolveLabelFont(object.fontHandle, fontsById);
+    if (font === undefined && object.fontHandle !== undefined && object.fontHandle !== 0xffffffff) {
+      missingFontHandles.add(object.fontHandle);
+    }
+    const stringAlignment =
+      object.type === 3
+        ? textAlignment(object.textFlags)
+        : object.type === 7 || object.type === 5 || object.type === 6
+          ? ({ alignment: 'right', verticalAlignment: 'center' } as const)
+          : {};
     const definition: TextDefinitionIR = {
       id: definitionId,
       kind: 'text',
@@ -532,7 +884,9 @@ function buildDefinition(
       text: labelText,
       color: object.textColor ?? [255, 255, 255],
       boxSize: { width: box[0] > 0 ? box[0] : 160, height: box[1] > 0 ? box[1] : 24 },
-      fontSize: object.type === 3 ? 14 : 16,
+      fontSize: font?.size ?? (object.type === 3 ? 14 : 16),
+      ...(font === undefined ? {} : { font }),
+      ...stringAlignment,
       sourceType: object.typeName,
       ...(object.initialValue === undefined ? {} : { initialValue: object.initialValue }),
     };
@@ -589,6 +943,7 @@ function convertParameter(parameter: EventParameterRecord): EventParameterIR {
     ...(parameter.position === undefined ? {} : { position: parameter.position }),
     ...(parameter.create === undefined ? {} : { create: parameter.create }),
     ...(parameter.string === undefined ? {} : { string: parameter.string }),
+    ...(parameter.sample === undefined ? {} : { sample: parameter.sample }),
   };
 }
 

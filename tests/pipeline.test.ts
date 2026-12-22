@@ -209,7 +209,7 @@ describe('convertMfu2Document', () => {
       objectType: -2,
       id: 0,
       count: 1,
-      reason: 'not-implemented',
+      reason: 'parameters',
     });
     expect(outcome.issues.find((entry) => entry.code === 'W_EVENTS_NOT_EXECUTED')?.params).toEqual({
       count: 1,

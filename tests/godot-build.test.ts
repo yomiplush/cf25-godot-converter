@@ -206,6 +206,7 @@ describe('buildGodotProject', () => {
   it('reuses the supplied image data instead of regenerating it', () => {
     const ir = demoIr();
     const asset = ir.assets[0]!;
+    if (asset.kind !== 'image') throw new Error('expected an image asset');
     const tinted = generateImage(asset);
     tinted.data[0] = 0x11;
     const withImages = buildGodotProject(ir, new Map([[asset.id, tinted]]));

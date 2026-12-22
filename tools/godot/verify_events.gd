@@ -36,7 +36,18 @@ func _run(instance: Node) -> void:
 		result["runtimes"].append({
 			"frame": str(runtime.get_parent().name),
 			"state": runtime.get_debug_state(),
+			"audio": runtime.get_audio_debug_state() if runtime.has_method("get_audio_debug_state") else {},
 		})
+	# Stop the bundled audio players and release their streams before quitting;
+	# a playing dummy-driver stream otherwise keeps a resource alive at exit.
+	for runtime in runtimes:
+		if runtime.has_method("shutdown_audio"):
+			runtime.shutdown_audio()
+	# Give the audio thread real time to release the stopped playbacks. Frames
+	# in a headless script can advance faster than the mixer.
+	await create_timer(0.1).timeout
+	instance.queue_free()
+	await process_frame
 	_finish(result)
 
 

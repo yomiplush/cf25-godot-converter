@@ -8,7 +8,7 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 
 ## いまの状態
 
-**P0（基盤・形式判定）・P1（合成 IR → Godot）・P2（実 MFA → IR）・P3（アニメーション）・P4（イベント実行、一部）まで。P5 以降は未着手。**
+**P0（基盤・形式判定）・P1（合成 IR → Godot）・P2（実 MFA → IR）・P3（アニメーション）・P4（イベント実行、一部）と、音声・フォントの追加マイルストーンまで。P5 以降は未着手。**
 
 | 段階 | 状態 |
 |---|---|
@@ -16,7 +16,8 @@ Clickteam Fusion 2.5 の `.mfa` を、ブラウザ内だけで Godot 4 のプロ
 | P1 合成 IR → ZIP | 合格。Godot 4.5.2 で読み込み、位置・原点・描画順・画素まで一致を確認 |
 | P2 実 MFA → IR | 部分合格。フレーム・レイヤー・オブジェクト・配置・画像を変換し、Godot で 534 ノードの一致を確認 |
 | P3 アニメーション | 部分合格。Active の全アニメーション・方向・フレームを IR に載せ、`AnimatedSprite2D` + `SpriteFrames` に変換する。repeat>1・repeatFrom・速度補間・向き補間は近似、アニメーション条件は未対応 |
-| P4 イベント実行 | 部分合格。対応した条件・アクションのサブセットを `game/custom/events/events.json` と同梱 GDScript で実行する。`veterok.mfa` では条件 409/884・アクション 407/691 に意味を実装し（アニメーションの向き・アニメーション・フレーム操作を含む）、未対応は `report/issues.json` に出す |
+| P4 イベント実行 | 部分合格。対応した条件・アクションのサブセットを `game/custom/events/events.json` と同梱 GDScript で実行する。`veterok.mfa` では条件 409/884・アクション 441/691 に意味を実装し（アニメーション操作と `PLAYSAMPLE` 34 件を含む）、未対応は `report/issues.json` に出す |
+| 音声・フォント | 部分合格。`veterok.mfa` の効果音 19 件（すべて RIFF/WAVE PCM）を `.wav` として書き出し、`PLAYSAMPLE` 34 件を実行可能にした。音楽は 0 件。フォントは LOGFONTW 参照を読み、Godot では `SystemFont` で近似する（`Platformer Engine.mfa` の `Free Pixel` 1 件）。未対応形式は `game/custom/audio/` に原物保存して報告する |
 | P5 以降 | 未着手 |
 
 詳しい実行結果と未検証事項は [docs/status.md](docs/status.md) にある。数字はすべてそこで記録している。
@@ -103,5 +104,5 @@ Cloudflare Pages の Git 連携で配信する。プロジェクト側の設定�
 ## 次にやること
 
 1. P3 の近似（repeat>1 / repeatFrom / 速度補間 / 向き補間）を実サンプルで詰め、アニメーション条件（ANIMPLAYING / CMPFRAME）と復元系アクションに対応する。
-2. 移動・衝突・2.5+ のビルド差・拡張アダプター（P5）、サウンド、フレーム遷移。
+2. 移動・衝突・2.5+ のビルド差・拡張アダプター（P5）、フレーム遷移、音楽・音声の未確認形式（Ogg Vorbis・音楽バンク・MIDI 以外の再生）。
 3. 容量試験・異常系・ブラウザ差（P6）。

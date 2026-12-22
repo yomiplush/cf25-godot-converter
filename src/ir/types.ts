@@ -30,7 +30,7 @@ export interface ProjectIR {
   readonly instances: readonly InstanceIR[];
 }
 
-export type AssetIR = ImageAssetIR;
+export type AssetIR = ImageAssetIR | AudioAssetIR;
 
 export interface ImageAssetIR {
   readonly id: string;
@@ -40,6 +40,33 @@ export interface ImageAssetIR {
   readonly source: ImageSource;
   /** Fusion colour-key transparency; the exporter applies it before PNG encoding. */
   readonly transparentColor?: readonly [number, number, number];
+  readonly sourceRange?: ByteRange;
+}
+
+/**
+ * Sound (`APMS`) or music (`ASUM`) bank asset. The bytes themselves stay out
+ * of the IR, like image pixels: a reader supplies them out of band keyed by
+ * this asset's id.
+ *
+ * `format` is the playable container the converter writes. Formats Godot
+ * cannot play are preserved byte-for-byte (`format: 'raw'`) under
+ * `game/custom/audio/`, with `assetPath` pointing there and `decodable: false`.
+ * Nothing is renamed to a playable extension when the contents are unknown.
+ */
+export interface AudioAssetIR {
+  readonly id: string;
+  readonly kind: 'audio';
+  readonly audioKind: 'sound' | 'music';
+  readonly name: string;
+  readonly handle: number;
+  readonly format: 'wav' | 'ogg' | 'raw';
+  /** Detected source format, e.g. "RIFF/WAVE PCM 8-bit mono 22050 Hz". */
+  readonly sourceFormat: string;
+  readonly mediaType: string;
+  readonly fileName: string;
+  readonly assetPath: string;
+  readonly decodable: boolean;
+  readonly byteLength: number;
   readonly sourceRange?: ByteRange;
 }
 
@@ -135,10 +162,28 @@ export interface TextDefinitionIR {
   readonly color: readonly [number, number, number];
   readonly boxSize: { readonly width: number; readonly height: number };
   readonly fontSize: number;
+  /**
+   * Fusion font taken from the MFA font bank. MFA stores a Windows LOGFONTW
+   * reference, not a font file, so Godot approximates it with a SystemFont.
+   * Absent when the font bank has no record for the object's handle.
+   */
+  readonly font?: LabelFontIR;
+  readonly alignment?: 'left' | 'center' | 'right';
+  readonly verticalAlignment?: 'top' | 'center' | 'bottom';
   /** Original object type name ("counter", "score", "lives", "string"). */
   readonly sourceType?: string;
   /** Counter/lives start value when the reader decoded one. */
   readonly initialValue?: number;
+}
+
+export interface LabelFontIR {
+  readonly face: string;
+  readonly size: number;
+  readonly weight: number;
+  readonly italic: boolean;
+  readonly underline?: boolean;
+  readonly strikeout?: boolean;
+  readonly charset?: number;
 }
 
 /**
@@ -230,6 +275,11 @@ export interface EventParameterIR {
   readonly position?: EventPositionIR;
   readonly create?: EventCreateIR;
   readonly string?: string;
+  readonly sample?: {
+    readonly handle: number;
+    readonly flags: number;
+    readonly name?: string;
+  };
 }
 
 export interface EventItemIR {

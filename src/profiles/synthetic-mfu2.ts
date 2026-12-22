@@ -42,6 +42,27 @@ export interface SyntheticImage {
   readonly height?: number;
 }
 
+export interface SyntheticFont {
+  readonly handle?: number;
+  readonly faceName: string;
+  /** LOGFONT.lfHeight; defaults to -27. */
+  readonly height?: number;
+  readonly width?: number;
+  readonly weight?: number;
+  readonly italic?: boolean;
+  readonly underline?: boolean;
+  readonly strikeOut?: boolean;
+  readonly charset?: number;
+}
+
+export interface SyntheticAudio {
+  readonly handle?: number;
+  readonly name: string;
+  /** File bytes; defaults to a short generated mono WAV. */
+  readonly data?: Uint8Array;
+  readonly flags?: number;
+}
+
 export interface SyntheticInstance {
   readonly handle?: number;
   readonly objectHandle: number;
@@ -70,6 +91,8 @@ export type SyntheticObject =
       readonly kind: 'score';
       readonly handle?: number;
       readonly name?: string;
+      readonly fontHandle?: number;
+      readonly color?: readonly [number, number, number];
     }
   | {
       readonly kind: 'formatted-text';
@@ -86,6 +109,18 @@ export type SyntheticObject =
       readonly height?: number;
       readonly flags?: number;
       readonly frameHandle?: number;
+    }
+  | {
+      readonly kind: 'string';
+      readonly handle?: number;
+      readonly name?: string;
+      readonly text?: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly fontHandle?: number;
+      readonly color?: readonly [number, number, number];
+      /** COIString flags: 0x001 center, 0x002 right, 0x004 vcenter, 0x008 bottom. */
+      readonly flags?: number;
     };
 
 export interface SyntheticExtension {
@@ -115,6 +150,12 @@ export interface SyntheticOptions {
   readonly imageHeight?: number;
   /** Image bank contents. Use handles that the animations reference. */
   readonly images?: readonly SyntheticImage[];
+  /** Font bank contents (`ATNF`). */
+  readonly fonts?: readonly SyntheticFont[];
+  /** Sound bank contents (`APMS`). */
+  readonly sounds?: readonly SyntheticAudio[];
+  /** Music bank contents (`ASUM`). */
+  readonly music?: readonly SyntheticAudio[];
   readonly globalValues?: readonly { readonly name: string; readonly type: 0 | 1 | 2; readonly value: number | string }[];
   readonly extensions?: readonly SyntheticExtension[];
   /**
@@ -266,6 +307,148 @@ function writeImageBank(
   }
 }
 
+/** A small valid PCM WAV so Godot's importer has a real AudioStream to load. */
+export function syntheticTestWav(options: { readonly sampleRate?: number; readonly samples?: number } = {}): Uint8Array {
+  const sampleRate = options.sampleRate ?? 22050;
+  const samples = options.samples ?? 1102;
+  const data = new Uint8Array(samples);
+  for (let index = 0; index < samples; index += 1) {
+    data[index] = 128 + Math.round(Math.sin((index / 16) * Math.PI * 2) * 40);
+  }
+  const writer = new Writer();
+  writer.ascii('RIFF');
+  writer.u32(36 + data.length);
+  writer.ascii('WAVE');
+  writer.ascii('fmt ');
+  writer.u32(16);
+  writer.u16(1); // PCM
+  writer.u16(1); // mono
+  writer.u32(sampleRate);
+  writer.u32(sampleRate);
+  writer.u16(1);
+  writer.u16(8);
+  writer.ascii('data');
+  writer.u32(data.length);
+  writer.push(data);
+  return writer.toBytes();
+}
+
+export interface SyntheticAudioEventAction {
+  readonly objectType: number;
+  readonly id: number;
+  readonly sampleHandle: number;
+  readonly sampleName?: string;
+  readonly sampleFlags?: number;
+  /** Defaults to 7 for PLAYMUSIC/PLAYLOOPMUSIC and 6 otherwise. */
+  readonly parameterCode?: number;
+}
+
+/**
+ * Builds a frame event area with one condition-less event per action. Only
+ * PARAM_SAMPLE/PARAM_MUSIC actions are supported: this exists to exercise
+ * PLAYSAMPLE/PLAYMUSIC in the synthetic fixture, not as a general event writer.
+ */
+export function buildSyntheticAudioEventArea(
+  actions: readonly SyntheticAudioEventAction[],
+  unicode = true,
+): Uint8Array {
+  const eventsWriter = new Writer();
+  for (const action of actions) {
+    const name = action.sampleName ?? '';
+    const parameterCode =
+      action.parameterCode ?? (action.objectType === -2 && (action.id === 2 || action.id === 5) ? 7 : 6);
+    const nameLength = name.length;
+    const nameBytes = nameLength * (unicode ? 2 : 1);
+    const parameterSize = 12 + nameBytes;
+    const actionSize = 14 + parameterSize;
+    const eventSize = 14 + actionSize;
+    eventsWriter.i16(-eventSize);
+    eventsWriter.u8(0); // conditions
+    eventsWriter.u8(1); // actions
+    eventsWriter.u16(0); // flags
+    eventsWriter.u32(0).u32(0); // editor-only words
+    eventsWriter.u16(actionSize);
+    eventsWriter.i16(action.objectType);
+    eventsWriter.i16(action.id);
+    eventsWriter.u16(0); // object info
+    eventsWriter.i16(0); // object info list
+    eventsWriter.u16(0); // flags
+    eventsWriter.u8(1); // parameter count
+    eventsWriter.u8(0); // definition type
+    eventsWriter.u16(parameterSize);
+    eventsWriter.u16(parameterCode);
+    eventsWriter.i16(action.sampleHandle);
+    eventsWriter.u16(action.sampleFlags ?? 0);
+    eventsWriter.u32(nameLength);
+    for (let index = 0; index < nameLength; index += 1) {
+      if (unicode) eventsWriter.u16(name.charCodeAt(index));
+      else eventsWriter.u8(name.charCodeAt(index) & 0x7f);
+    }
+  }
+  const events = eventsWriter.toBytes();
+  const area = new Writer();
+  area.u16(1); // event area version
+  area.u16(0); // frame type
+  area.ascii('Evts');
+  area.u32(events.length);
+  area.push(events);
+  return area.toBytes();
+}
+
+function writeUtf16Fixed(writer: Writer, text: string, units: number): void {
+  for (let index = 0; index < units; index += 1) {
+    writer.u16(index < text.length ? text.charCodeAt(index) : 0);
+  }
+}
+
+function writeFontBank(writer: Writer, fonts: readonly SyntheticFont[]): void {
+  writer.ascii('ATNF');
+  writer.u32(fonts.length);
+  for (const [index, font] of fonts.entries()) {
+    const height = font.height ?? -27;
+    writer.u32(font.handle ?? index + 1);
+    writer.u32(0); // checksum
+    writer.u32(1); // references
+    writer.u32(0); // unused size
+    writer.i32(height);
+    writer.i32(font.width ?? 0);
+    writer.i32(0); // escapement
+    writer.i32(0); // orientation
+    writer.i32(font.weight ?? 400);
+    writer.u8(font.italic === true ? 1 : 0);
+    writer.u8(font.underline === true ? 1 : 0);
+    writer.u8(font.strikeOut === true ? 1 : 0);
+    writer.u8(font.charset ?? 0);
+    writer.u8(0); // out precision
+    writer.u8(0); // clip precision
+    writer.u8(0); // quality
+    writer.u8(0); // pitch and family
+    writeUtf16Fixed(writer, font.faceName, 32);
+  }
+}
+
+function writeAudioBank(writer: Writer, header: string, records: readonly SyntheticAudio[]): void {
+  writer.ascii(header);
+  writer.u32(records.length);
+  for (const [index, record] of records.entries()) {
+    const data = record.data ?? syntheticTestWav();
+    const name = record.name;
+    const flags = record.flags ?? 0x0001;
+    writer.u32(record.handle ?? index);
+    writer.u32(0); // checksum
+    writer.u32(1); // references
+    // With "Play from disk" (0x20) the name sits outside the data-size count.
+    writer.u32((flags & 0x20) !== 0 ? data.length : name.length * 2 + data.length);
+    writer.u32(flags);
+    writer.u32(0); // frequency
+    writer.i32(name.length);
+    for (let charIndex = 0; charIndex < name.length; charIndex += 1) {
+      writer.u16(name.charCodeAt(charIndex));
+    }
+    writer.push(data);
+  }
+}
+
 /** COICommon: flags, background, qualifiers, alterable lists, movements/behaviours, fades. */
 function writeObjectCommon(writer: Writer): void {
   writer.u32(0).u32(0).u32(0); // object flags, new object flags, background colour
@@ -336,11 +519,25 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
     writeObjectCommon(writer);
     writer.u32(0); // player
     writer.u32(0); // image count
-    writer.u32(0); // display type
-    writer.u32(0); // flags
-    writer.u32(0xffffffff); // font
+    writer.u32(1); // flags ("use text")
+    const [r = 255, g = 255, b = 255] = object.color ?? [];
+    writer.u32((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | 0xff000000);
+    writer.u32(object.fontHandle ?? 0xffffffff); // font
     writer.i32(96); // width
     writer.i32(32); // height
+  } else if (object.kind === 'string') {
+    writeObjectHeader(writer, 3, handle, object.name ?? 'String', unicode);
+    writeObjectCommon(writer);
+    writer.u32(object.width ?? 160);
+    writer.u32(object.height ?? 24);
+    writer.u32(object.fontHandle ?? 0xffffffff);
+    const [r = 255, g = 255, b = 255] = object.color ?? [];
+    writer.u32((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | 0xff000000);
+    writer.u32(object.flags ?? 0);
+    writer.u32(0); // reserved
+    writer.u32(1); // paragraph count
+    writer.cstring(object.text ?? '<Text>', unicode);
+    writer.u32(0); // paragraph flags
   } else if (object.kind === 'formatted-text') {
     writeObjectHeader(writer, 8, handle, object.name ?? 'Formatted Text', unicode);
     writeObjectCommon(writer);
@@ -460,9 +657,9 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writer.u16(1).u16(32).u32(0); // planes, bit count, compression
   writer.u32(0).i32(0).i32(0).u32(0).i32(0); // remaining BITMAPINFOHEADER fields
 
-  writer.ascii('ATNF').u32(0); // fonts
-  writer.ascii('APMS').u32(0); // sounds
-  writer.ascii('ASUM').u32(0); // music
+  writeFontBank(writer, options.fonts ?? []);
+  writeAudioBank(writer, 'APMS', options.sounds ?? []);
+  writeAudioBank(writer, 'ASUM', options.music ?? []);
   writer.ascii('AGMI').i32(0); // icons
   writePalette(writer);
   writer.u32(0);

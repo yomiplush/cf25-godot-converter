@@ -111,7 +111,7 @@ ObjectInfoList Int16、フラグ UInt8/UInt8、パラメータ数 UInt8、定義
 | 38 | グループ | `group: { flags, id }` |
 | 39 | グループ参照 | `groupPointer` |
 | 40,41,63 | 文字列 | `string` |
-| 6,7,35,36 | サンプル | 未復号 |
+| 6,7,35,36 | サンプル/音楽 | `sample: { handle, flags, name? }`。Int16 handle、UInt16 flags、長さ付き名前（MFA では UTF-16LE） |
 | 37 | リマーク（リッチテキスト） | 未復号 |
 
 Active のアニメーション・方向アクションでは、code 10（PARAM_ANIMATION）の `short` が
@@ -151,6 +151,12 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 |---|---|
 | -1:0 | SKIP（何もしない） |
 | -1:6 / -1:7 | GRPACTIVATE / GRPDEACTIVATE |
+| -2:0 | PLAYSAMPLE。code 6 などのサンプルハンドルを音声バンクの sound に解決し、`AudioStreamPlayer` プールで再生する。解決できない・原物保存の形式なら未対応 |
+| -2:1 | STOPSAMPLE。同じサンプルの再生を止める |
+| -2:2 | PLAYMUSIC。音楽バンクの music に解決して専用プレイヤーで再生する |
+| -2:3 | STOPMUSIC（ハンドル不要） |
+| -2:4 | PLAYLOOPSAMPLE。WAV は `loop_mode = LOOP_FORWARD`、Ogg は `loop = true` にする |
+| -2:5 | PLAYLOOPMUSIC |
 | 2:1 | SETPOS（親が無い絶対座標のみ。親付きは未対応） |
 | 2:2 / 2:3 | SETX / SETY（定数式のみ） |
 | 2:23 | SETDIRECTION。code 29 の方向ビットマスクを解釈する。対象の AnimatedSprite2D のアニメーションも切り替える |
@@ -210,12 +216,13 @@ Counter の初期値はカウンターオブジェクトの値。アルテラブ
 
 ## 実測（veterok.mfa, 342 イベント行 / 884 条件 / 691 アクション）
 
-- イベント行: 342 行のうち SKIP だけのコメント・グループ行が 90 行、実行可能行が **38 行**（11.1%）。
-  アクションのある 252 行に対する割合は 15.1%。
+- イベント行: 342 行のうち SKIP だけのコメント・グループ行が 90 行、実行可能行が **40 行**（11.7%）。
+  アクションのある 252 行に対する割合は 15.9%。
 - 条件: 意味を理解/実装した出現が **409 / 884（46.3%）**。このうち REMARK 58 と GROUP/ENDGROUP 32 は構造・コメント用で、
   挙動を持つ条件は 319 / 884（36.1%）。実行された行に含まれる条件出現は 55 / 884（6.2%）。
-- アクション: 意味を理解/実装した出現が **407 / 691（58.9%）**。このうち SKIP 90 は行のプレースホルダーで、
-  挙動を持つアクションは 317 / 691（45.9%）。実行された行に含まれるアクション出現は 53 / 691（7.7%）。
+- アクション: 意味を理解/実装した出現が **441 / 691（63.8%）**。このうち SKIP 90 は行のプレースホルダーで、
+  挙動を持つアクションは 351 / 691（50.8%）。実行された行に含まれるアクション出現は 57 / 691（8.2%）。
+  `PLAYSAMPLE` は 34 件すべてがサンプルを解決するが、同じ行の他の未対応要素のため行全体が実行可能なのは 2 行。
 - すべてのフレームで `eventsRead=true`。実行可能行が 1 つ以上あるため `W_EVENTS_NOT_EXECUTED` は出ない。
   未対応の条件・アクションはフレームごとに `W_EVENT_CONDITION_UNSUPPORTED` /
   `W_EVENT_ACTION_UNSUPPORTED` として出る。
@@ -223,7 +230,7 @@ Counter の初期値はカウンターオブジェクトの値。アルテラブ
 未対応の多いもの（出現数）: ANIMPLAYING 104、式が定数でないアルテラブル値比較 61、
 ISCOLLIDING 55、オーバーラップする背景 42、NOTALWAYS 36、ONLOOP 31、ORLOGICAL 29、
 COLLISION 26、CMPFRAME 16、固定値比較 13、拡張 37 の条件 26。アクションでは
-CREATE 58、PLAYSAMPLE 32、SPEED 20、STARTLOOP 16、RESTANIM 13、
+CREATE 58、SPEED 20、STARTLOOP 16、RESTANIM 13、
 SETPOS（親付き）12、FORCESPEED 10、RESTFRAME 10、方向パラメータが非定数の SETDIR 10、
 拡張 37 のアクション 23。FORCEANIM は 77 件中 75 件を実行可能にした。
 
@@ -236,7 +243,7 @@ SETPOS（親付き）12、FORCESPEED 10、RESTFRAME 10、方向パラメータ�
 2. 衝突・背景判定（2:-4 / 2:-14 / 2:-23 / 2:-13）は形状・背景データが未変換。
 3. CREATE / DESTROY の完全な選択リスト、生成位置の親オブジェクト、グループ（qualifier）参照。
 4. 高速ループ（STARTLOOP / ONLOOP）、OR / ORLOGICAL、NOTALWAYS、固定値（CMPVARFIXED）、
-   拡張 37 の条件・アクション、サウンド、フレーム遷移（GOLEVEL / RESTARTLEVEL）。
+   拡張 37 の条件・アクション、フレーム遷移（GOLEVEL / RESTARTLEVEL）。
 5. 定数でない式の実行時評価（オブジェクト式・グローバル値・文字列式）。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。

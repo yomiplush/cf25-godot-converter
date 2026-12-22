@@ -63,8 +63,21 @@ export interface ExpectedNode {
   readonly spriteFrames?: ExpectedSpriteFrames;
   /** Sprite2D/AnimatedSprite2D `centered`, when the expectation knows it. */
   readonly centered?: boolean;
+  /** Label facts expected from a text definition's generated scene. */
+  readonly label?: ExpectedLabel;
   /** 0-based index among siblings; draw order is tree order. */
   readonly siblingIndex: number;
+}
+
+export interface ExpectedLabel {
+  readonly text: string;
+  readonly fontSize: number;
+  readonly color: readonly [number, number, number];
+  readonly horizontalAlignment: number;
+  readonly verticalAlignment: number;
+  readonly fontFace?: string;
+  readonly fontWeight?: number;
+  readonly fontItalic?: boolean;
 }
 
 export interface ExpectedSpriteAnimation {
@@ -124,6 +137,16 @@ function definitionNodeName(position: number): string {
   return `O_${String(position + 1).padStart(4, '0')}`;
 }
 
+function horizontalAlignmentValue(alignment: 'left' | 'center' | 'right' | undefined): number {
+  return alignment === 'center' ? 1 : alignment === 'right' ? 2 : 0;
+}
+
+function verticalAlignmentValue(
+  alignment: 'top' | 'center' | 'bottom' | undefined,
+): number {
+  return alignment === 'center' ? 1 : alignment === 'bottom' ? 2 : 0;
+}
+
 function toColorChannel(value: number): number {
   return Math.round((value / 255) * 1000) / 1000;
 }
@@ -163,6 +186,7 @@ export function frameSceneName(frame: FrameIR): string {
 export function buildGodotProject(
   ir: ProjectIR,
   images?: ReadonlyMap<string, RgbaImage>,
+  audio?: ReadonlyMap<string, Uint8Array>,
 ): ProjectBuild {
   const issues: Issue[] = [];
   const files: GeneratedFile[] = [];
@@ -180,6 +204,7 @@ export function buildGodotProject(
   let transparentPixels = 0;
 
   for (const [index, asset] of ir.assets.entries()) {
+    if (asset.kind !== 'image') continue;
     assetOrder.set(asset.id, index);
     let image = images?.get(asset.id) ?? generateImage(asset);
     if (asset.transparentColor !== undefined) {
@@ -198,6 +223,21 @@ export function buildGodotProject(
     });
   }
 
+  for (const asset of ir.assets) {
+    if (asset.kind !== 'audio') continue;
+    const bytes = audio?.get(asset.id);
+    if (bytes === undefined) {
+      throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: asset.id });
+    }
+    files.push({
+      path: `game/${asset.fileName}`,
+      bytes,
+      mediaType: asset.mediaType,
+      sourceIds: [asset.id],
+      state: asset.decodable ? 'native' : 'preserved',
+    });
+  }
+
   const definitionSceneById = new Map<string, string>();
   const definitionById = new Map(ir.definitions.map((definition) => [definition.id, definition]));
 
@@ -207,23 +247,47 @@ export function buildGodotProject(
       const scenePath = `res://objects/${definitionFileName(index)}`;
       const rootName = definitionNodeName(index);
       definitionSceneById.set(definition.id, scenePath);
+      const horizontalAlignment = horizontalAlignmentValue(definition.alignment);
+      const verticalAlignment = verticalAlignmentValue(definition.verticalAlignment);
+      const labelProps: (readonly [string, PropValue])[] = [
+        ['offset_left', num(0)],
+        ['offset_top', num(0)],
+        ['offset_right', num(definition.boxSize.width)],
+        ['offset_bottom', num(definition.boxSize.height)],
+        ['text', str(definition.text)],
+        ['theme_override_colors/font_color', color(...definition.color.map((c) => c / 255) as [number, number, number], 1)],
+        ['theme_override_font_sizes/font_size', num(definition.fontSize)],
+      ];
+      if (horizontalAlignment !== 0) {
+        labelProps.push(['horizontal_alignment', num(horizontalAlignment)]);
+      }
+      if (verticalAlignment !== 0) {
+        labelProps.push(['vertical_alignment', num(verticalAlignment)]);
+      }
+      const subResources: { type: string; id: string; props: (readonly [string, PropValue])[] }[] = [];
+      if (definition.font !== undefined) {
+        const fontId = resourceId('SystemFont', definition.id, used);
+        subResources.push({
+          type: 'SystemFont',
+          id: fontId,
+          props: [
+            ['font_names', raw(`PackedStringArray(${quote(definition.font.face)})`)],
+            ['font_weight', num(definition.font.weight)],
+            ['font_italic', bool(definition.font.italic)],
+          ],
+        });
+        labelProps.push(['theme_override_fonts/font', subResource(fontId)]);
+      }
       const textScene = serializeScene({
         extResources: [],
+        ...(subResources.length === 0 ? {} : { subResources }),
         nodes: [
           { name: rootName, type: 'Node2D' },
           {
             name: 'Label',
             type: 'Label',
             parent: '.',
-            props: [
-              ['offset_left', num(0)],
-              ['offset_top', num(0)],
-              ['offset_right', num(definition.boxSize.width)],
-              ['offset_bottom', num(definition.boxSize.height)],
-              ['text', str(definition.text)],
-              ['theme_override_colors/font_color', color(...definition.color.map((c) => c / 255) as [number, number, number], 1)],
-              ['theme_override_font_sizes/font_size', num(definition.fontSize)],
-            ],
+            props: labelProps,
           },
         ],
       });
@@ -238,10 +302,27 @@ export function buildGodotProject(
         scenePath,
         nodes: [
           { path: rootName, type: 'Node2D', siblingIndex: 0 },
-          { path: `${rootName}/Label`, type: 'Label', siblingIndex: 0 },
+          {
+            path: `${rootName}/Label`,
+            type: 'Label',
+            siblingIndex: 0,
+            label: {
+              text: definition.text,
+              fontSize: definition.fontSize,
+              color: definition.color,
+              horizontalAlignment,
+              verticalAlignment,
+              ...(definition.font === undefined
+                ? {}
+                : {
+                    fontFace: definition.font.face,
+                    fontWeight: definition.font.weight,
+                    fontItalic: definition.font.italic,
+                  }),
+            },
+          },
         ],
       });
-      void used;
       continue;
     }
     if (definition.kind === 'empty') {

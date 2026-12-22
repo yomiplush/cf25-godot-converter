@@ -20,7 +20,7 @@
 |---|---|---|
 | header | `MFU2` / Version / Sub-Version / Editor Version / Editor Build / LCID / 名前・説明・保存パス（CString） | 読む |
 | preview | CPreviewImage（サイズ指定のビットマップ。寸法だけ取得） | 読む |
-| banks | フォント `ATNF` / サウンド `APMS` / 音楽 `ASUM` / アイコン・画像 `AGMI` | 読む |
+| banks | フォント `ATNF` / サウンド `APMS` / 音楽 `ASUM` / アイコン・画像 `AGMI` | 読む（フォント・音声・音楽はレコードとペイロードまで読む） |
 | project | 著者・版・会社・著作権、画面サイズ、フラグ、初期スコア・ライフ、フレームレート、ビルド種別、各種パス | 読む |
 | installer | サイズ指定の不透明ブロック | スキップ |
 | globals | グローバル値・文字列（CValue） | 読む |
@@ -57,10 +57,10 @@ editor build 284 の実ファイル `veterok.mfa` を読む過程で、次の差
 | 0 | クイック背景 | 角丸・塗り・画像ハンドル |
 | 1 | 背景 | 障害物種別・画像ハンドル |
 | 2 | アクティブ | COICommon + CAnimations（アニメーション→方向→速度・ループ・フレームの画像ハンドル）。全アニメーションを IR に保持し、最初にフレームを持つ (アニメーション, 方向) を初期表示に使う |
-| 3 | 文字列 | COICommon + ボックス・フォント・段落（本文と色を取り出し、Godot では Label にする） |
-| 5 | スコア | COICommon + プレイヤー・画像・表示設定（Godot では未表現） |
-| 6 | ライフ | COICommon + 画像・表示設定（初期値を Label にする） |
-| 7 | カウンター | COICommon + 範囲・表示設定・画像（初期値を Label にする） |
+| 3 | 文字列 | COICommon + ボックス・フォントハンドル・色・配置フラグ・段落（本文を Label にする） |
+| 5 | スコア | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（Label 近似） |
+| 6 | ライフ | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（初期値を Label にする） |
+| 7 | カウンター | COICommon + 範囲・表示設定・色 1/2・画像・フォントハンドル・幅・高さ（初期値を Label にする） |
 | 8 | フォーマット済みテキスト | COICommon + ボックス・色・RTF 本文（Godot では未表現） |
 | 9 | サブアプリ | COICommon + パス・サイズ・フラグ（Internal ならフレームハンドル）・末尾の語（Godot では未表現） |
 | 32 以上 | 拡張 | COICommon + 任意の CAnimations + 拡張の同一性 + 長さ付きデータ（中身は保持しない）。画像があればスプライト、なければ空プレースホルダー |
@@ -107,24 +107,116 @@ Godot では描画可能な (アニメーション, 方向) ごとに SpriteFram
 4. フラグ `0x10`（Alpha）のとき、画素データの後ろに 1 バイト/画素のアルファ面が続く。
 5. RLE / RLET / RLEW、パレット形式、JPEG は未対応として理由付きで報告する。
 
+### 音声バンク（APMS / ASUM）
+
+どちらも `ASCII 4 バイト + UInt32 件数` の後ろに固定形式のレコードが続く。
+
+| フィールド | 型 | 内容 |
+|---|---|---|
+| Handle | UInt32 | サウンド/音楽のハンドル。`veterok.mfa` では 0 始まり（0..18） |
+| Checksum | UInt32 | 内容のチェックサムとされるが未使用 |
+| References | UInt32 | 参照数 |
+| Data Size | UInt32 | データ長。通常は名前のバイト数を含む |
+| Flags | UInt32 | 下記。`veterok.mfa` の 19 件はすべて `0x0001` |
+| Frequency | UInt32 | 常に 0 のサンプルだけを確認 |
+| Name Length | Int32 | 名前の UTF-16 コード単位数 |
+| Name | UTF-16LE | 名前。固定長の余りは NUL |
+| Data | UInt8[] | ファイル本体（名前を除く） |
+
+フラグ（公開仕様）: `0x0001` WAVE、`0x0002` MIDI、`0x0010` Load on Call、
+`0x0020` Play from Disk。0x20 が立つ場合は名前が Data Size に含まれない形なので、
+名前を先に読んでから Data Size バイトを読む。それ以外は Data Size 全体を読み、先頭の
+`Name Length * 2` バイトを名前として分離する。名前の末尾の NUL は取り除く。
+
+**実測**: `veterok.mfa` の 19 件はすべて `APMS` の平文レコードで、Data は無圧縮の
+RIFF/WAVE PCM だった。サウンドバンクを zlib で包む例は今回のサンプルには無い。
+`Template.mfa` / `Platformer Engine.mfa` はサウンド 0 件、3 サンプルとも音楽 0 件。
+
+音楽バンクは公開仕様ではサウンドと同じ平文レイアウト。ただし CTFAK の音楽読み取りは
+ハンドルの後に「展開後サイズ UInt32 + 圧縮後サイズ UInt32 + zlib」を読む実装になっており、
+書き込み側は平文を書いている。本リーダーは公開仕様どおり平文を既定とし、ハンドルの後ろが
+実際に zlib として展開できるレコードだけを圧縮形として受け付ける。実ファイルでの確認は
+音楽 0 件のため未実施で、合成テストは平文レコードだけを使っている。
+
+イベントからの参照は `PARAM_SAMPLE` / `PARAM_MUSIC`（パラメータ code 6 / 7 / 35 / 36）。
+中身は `Int16 handle, UInt16 flags, 名前` で、名前は長さ UInt32 の後に UTF-16LE
+（この用途では長さ語の Unicode ビットが立たない実ファイルがあるため、MFA では UTF-16 として読む）。
+`veterok.mfa` の `PLAYSAMPLE` 34 件は、それぞれこのハンドルでサウンドを指していた。
+
+形式の判定はバンクのフラグではなく先頭バイトで行う。
+
+| 判定 | 出力 |
+|---|---|
+| `RIFF` + `WAVE`、fmt の形式コード 1（PCM）または 3（IEEE float） | `.wav` のまま `game/assets/audio/` |
+| `OggS` で先頭 256 バイトに `vorbis` | `.ogg` のまま `game/assets/audio/` |
+| 非 PCM の WAV（ADPCM など）、Ogg Opus / 不明コーデック、MIDI、FLAC、MP3、MOD/XM/IT/S3M、Amiga IFF、未判別 | 変換せず `game/custom/audio/raw_NNNN.bin` に原物保存し、`W_AUDIO_FORMAT_UNSUPPORTED` を形式別件数付きで出す |
+
+WAV のチャンネル・サンプルレート・ビット数はヘッダから読み、`report/audio.json` に記録する。
+Godot のインポーターが扱えない形式を拡張子だけ変えて通すことはしない。
+
+### フォントバンク（ATNF）とテキスト
+
+`ATNF` の後ろは `UInt32 件数`、その後に 108 バイト固定のレコードが続く。
+
+| フィールド | 型 |
+|---|---|
+| Handle | UInt32 |
+| Checksum / References / 未使用サイズ | UInt32 × 3 |
+| LOGFONTW | 92 バイト（下記） |
+
+LOGFONTW は `height, width, escapement, orientation, weight` の Int32 × 5、
+`italic, underline, strikeOut, charset, outPrecision, clipPrecision, quality, pitchAndFamily` の
+UInt8 × 8、フェイス名 32 個の UTF-16 コード単位（64 バイト）。
+
+**バンクにフォントファイルやビットマップ字形は無い**。`ATNF` はフェイス名と属性の参照だけで、
+フォントの実体は実行環境（Windows）のフォントに依存する。フォントバンクの外にある埋め込み
+フォント（TrueType 等）は探索しておらず、実装も未対応。Godot では `SystemFont` の `font_names` にフェイス名を入れ、
+`font_weight` / `font_italic` を設定する近似にしている。フェイスが無い環境では Godot の
+システムフォールバックになる。
+
+オブジェクトからの参照:
+
+| オブジェクト | フォントの位置 | 追加で読むもの |
+|---|---|---|
+| 文字列（型 3） | COICommon + 幅・高さの直後の UInt32 | 色（RGBA）、配置フラグ（0x001 中央、0x002 右、0x004 上下中央、0x008 下、0x200 レリーフなど）、段落 |
+| カウンター（型 7） | 画像配列の後ろの UInt32 | 色 1 / 色 2、幅・高さ |
+| スコア（型 5）/ ライフ（型 6） | テキストフラグ・色の後ろの UInt32 | プレイヤー、画像、テキストフラグ、色、幅・高さ |
+
+`0xFFFFFFFF` のフォントハンドルは「フォント未指定」で、その場合は Godot の既定フォントになる。
+実ファイルの `Platformer Engine.mfa` はフォント 1 件（ハンドル 1、フェイス `Free Pixel`、
+高さ −27、ウェイト 400）で、文字列のフォントハンドルは 1 だった。`veterok.mfa` は
+フォントバンク 0 件で、カウンターのフォントハンドルはすべて `0xFFFFFFFF`。
+
+Godot の Label には `SystemFont` のサブリソース、`theme_override_font_sizes/font_size`、
+テキスト色、`horizontal_alignment` / `vertical_alignment` を設定する。サイズは LOGFONT の
+高さの絶対値（−27 なら 27）。カウンター・スコア・ライフは Fusion のテキスト表示に合わせて
+右寄せ・上下中央、文字列は配置フラグから決める。フォントを参照しているのに解決できない場合は
+`W_FONT_UNRESOLVED`、解決できた参照は `W_FONT_APPROXIMATE` として報告する。
+
+未対応: 下線・打ち消し線・文字集合の Label への反映、行間、複数段落のレイアウト、
+文字列のビットマップフォント、埋め込み TrueType の取り出し。カウンターの数字画像表示も
+Label 1 つに近似している。
+
 ## 実ファイルでの確認
 
 | ファイル | SHA-256 | 結果 |
 |---|---|---|
-| `Template.mfa`（ctf-examples） | `8c9caae5…` | 1 フレーム / 0 オブジェクト / 15 画像、`complete` |
-| `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像、`complete` |
-| `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張、`complete` |
+| `Template.mfa`（ctf-examples） | `8c9caae5…` | 1 フレーム / 0 オブジェクト / 15 画像 / フォント・音声 0、`complete` |
+| `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像 / フォント 1 / 音声 0、`complete` |
+| `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張 / 効果音 19（すべて WAV PCM）/ フォント 0、`complete` |
 
-`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・534 ノード**の位置と描画順が期待値と一致した（ZIP 221,683 バイト。イベントは 7 行すべて未実行なので `EventRuntime` は付かない）。`Template.mfa` は 2 シーン・7 ノード。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1112 ノード**が一致し、ZIP は 428,734 バイト。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、38 イベント行が実行される。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
+`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・534 ノード**の位置と描画順が期待値と一致した（ZIP 222,994 バイト。イベントは 7 行すべて未実行なので `EventRuntime` は付かない。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 6,259 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1112 ノード**が一致し、ZIP は 897,802 バイト（効果音 19 件の `.wav` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
 
 旧 `MMF2`（`mfaBuild` 4 / editor build 257）の手元サンプル 8 件も `complete` まで読めた。`mfaBuild >= 5` は実ファイル未確認。
 
 ## 未実装と次の一手
 
 - **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけを評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
-- **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォント、サウンド、フレーム遷移は未対応。
+- **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォント、フレーム遷移は未対応。
+- **音声の未対応形式**: 非 PCM WAV（ADPCM など）、MIDI、Ogg Opus、FLAC、MP3、トラッカー形式、Amiga IFF、未判別のバイト列は原物保存。Ogg Vorbis は実装したが実ファイル未確認。音楽バンクは 3 サンプルとも 0 件で、実データでの再生は未確認。
+- **フォントの近似**: `ATNF` は LOGFONTW 参照のみで、埋め込みフォントとビットマップフォントは未対応。Label では下線・打ち消し線・文字集合・行間・複数段落を扱わず、`SystemFont` が実行環境に無い場合はフォールバックする。
 - **インスタンスごとの原点・透明度・サイズ変更**: インスタンスチャンクに格納されている可能性が高い。
-- **テキストの見た目**: Label で近似する（フォント・行間・色は Fusion と一致しない）。
+- **テキストの見た目**: Label で近似する（フォントは `SystemFont`、行間・折返しは未対応で Fusion と一致しない）。
 - **RLE 画像**と**パレット画像**。
 - **空プレースホルダーの中身**: 拡張オブジェクトの内部処理と、画像のない Active の動作は持たない。配置と描画順だけを保持する。
 - 読むだけのオブジェクト: Q&A（型 4）、スコア（型 5）、フォーマット済みテキスト（型 8）、サブアプリ（型 9）。

@@ -20,6 +20,7 @@ import { Cursor } from '../core/bytes.ts';
 import { readEventBlock, type EventObjectRecord, type EventRecord } from './mfu2-events.ts';
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
+import { unzlibSync } from 'fflate';
 
 export const MFU2_MAGIC = 'MFU2';
 export const MMF2_MAGIC = 'MMF2';
@@ -66,6 +67,56 @@ export interface ImageRecord {
   readonly dataLength: number;
   readonly decodable: boolean;
   readonly blockedReason?: string;
+}
+
+/**
+ * A WinAPI LOGFONTW from the font bank (`ATNF`). MFA stores font *references*
+ * only: the face name plus attributes, never the font file itself. Godot
+ * therefore has to resolve the face from its own font database.
+ */
+export interface FontRecord {
+  readonly handle: number;
+  readonly checksum: number;
+  readonly references: number;
+  /**
+   * LOGFONT.lfHeight: negative values mean the requested character height in
+   * pixels, positive values are the cell height. The sign is preserved and the
+   * converter uses abs(height) as the Label font size.
+   */
+  readonly height: number;
+  readonly width: number;
+  readonly weight: number;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly strikeOut: boolean;
+  readonly charset: number;
+  readonly faceName: string;
+  readonly sourceRange: { readonly offset: number; readonly length: number };
+}
+
+/**
+ * A sound or music bank record (`APMS` / `ASUM`). Both banks use the same
+ * CSound/CMusic layout: handle, checksum, references, data size, flags,
+ * frequency, name, then the raw file bytes. The bytes are normally a plain
+ * WAV/OGG/MIDI file; the converter classifies the format later instead of
+ * trusting the bank flags.
+ *
+ * The MFA music bank has been reported as zlib-compressed in some Fusion
+ * builds. `compressedRecord` records whether the two-size zlib prefix seen by
+ * those builds was actually present; the reader only takes that path when the
+ * decompression succeeds, and otherwise follows the documented plain layout.
+ */
+export interface AudioRecord {
+  readonly handle: number;
+  readonly checksum: number;
+  readonly references: number;
+  readonly flags: number;
+  readonly frequency: number;
+  readonly name: string;
+  /** File bytes after the name (decompressed when `compressedRecord` is set). */
+  readonly data: Uint8Array;
+  readonly compressedRecord: boolean;
+  readonly sourceRange: { readonly offset: number; readonly length: number };
 }
 
 export interface LayerRecord {
@@ -129,6 +180,10 @@ export interface ObjectRecord {
   readonly text?: string;
   readonly textColor?: readonly [number, number, number];
   readonly textSize?: readonly [number, number];
+  /** COIString / COICounter / COILives / COIScore font bank handle. */
+  readonly fontHandle?: number;
+  /** COIString flags: 0x001 center, 0x002 right, 0x004 vcenter, 0x008 bottom. */
+  readonly textFlags?: number;
   /** Counter and lives objects: the value the object starts with. */
   readonly initialValue?: number;
   /** Initial alterable values (numbers/strings turned into 0). */
@@ -178,9 +233,9 @@ export interface Mfu2Project {
   readonly header: Mfu2Header;
   readonly preview: { readonly width: number; readonly height: number } | null;
   readonly banks: {
-    readonly fonts: number;
-    readonly sounds: number;
-    readonly music: number;
+    readonly fonts: readonly FontRecord[];
+    readonly sounds: readonly AudioRecord[];
+    readonly music: readonly AudioRecord[];
     readonly icons: number;
     readonly images: readonly ImageRecord[];
   };
@@ -311,7 +366,188 @@ function readImageBank(cursor: Cursor): ImageRecord[] {
   return images;
 }
 
-function readSoundLike(cursor: Cursor, expected: string): number {
+function decodeUtf16Le(bytes: Uint8Array): string {
+  let text = '';
+  for (let index = 0; index + 1 < bytes.length; index += 2) {
+    const unit = (bytes[index] ?? 0) | ((bytes[index + 1] ?? 0) << 8);
+    text += String.fromCharCode(unit);
+  }
+  return text;
+}
+
+/**
+ * CFont is a fixed 108-byte record: handle, checksum, references, an unused
+ * size word, and a 92-byte LOGFONTW (five Int32s, eight bytes, 32 UTF-16
+ * code units of face name).
+ */
+function readFontBank(cursor: Cursor): FontRecord[] {
+  const header = cursor.ascii(4);
+  if (header !== 'ATNF') {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `font bank header ${header}` });
+  }
+  const count = cursor.u32();
+  if (count > limitValue('maxCollectionCount')) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
+  }
+  const fonts: FontRecord[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const start = cursor.position;
+    const handle = cursor.u32();
+    const checksum = cursor.u32();
+    const references = cursor.u32();
+    cursor.u32(); // unused size word
+    const height = cursor.i32();
+    const width = cursor.i32();
+    cursor.i32(); // escapement
+    cursor.i32(); // orientation
+    const weight = cursor.i32();
+    const italic = cursor.u8() !== 0;
+    const underline = cursor.u8() !== 0;
+    const strikeOut = cursor.u8() !== 0;
+    const charset = cursor.u8();
+    cursor.u8(); // out precision
+    cursor.u8(); // clip precision
+    cursor.u8(); // quality
+    cursor.u8(); // pitch and family
+    const faceName = decodeUtf16Le(cursor.take(64)).replace(/\0+$/u, '');
+    fonts.push({
+      handle,
+      checksum,
+      references,
+      height,
+      width,
+      weight,
+      italic,
+      underline,
+      strikeOut,
+      charset,
+      faceName,
+      sourceRange: { offset: start, length: cursor.position - start },
+    });
+  }
+  return fonts;
+}
+
+function trimAudioName(name: string): string {
+  return name.replace(/\0+$/u, '').replace(/^\0+/u, '');
+}
+
+/**
+ * Parses one APMS/ASUM record after its handle has been read.
+ *
+ * The documented MFA layout is plain: checksum, references, data size, flags,
+ * frequency, name length, name, data. `dataSize` includes the name unless the
+ * "play from disk" flag (0x20) is set, in which case the name sits between the
+ * header and the data. Music records in some Fusion builds wrap this body in a
+ * decompressed-size/compressed-size/zlib prefix; `allowCompressedRecord` tries
+ * that shape only when the bytes really are a zlib stream.
+ */
+function readAudioRecordBody(
+  cursor: Cursor,
+  recordStart: number,
+  allowCompressedRecord: boolean,
+): { record: AudioRecord; consumed: number } {
+  if (allowCompressedRecord) {
+    const offset = cursor.position - cursor.base;
+    const view = new DataView(cursor.bytes.buffer, cursor.bytes.byteOffset, cursor.bytes.byteLength);
+    if (offset + 8 <= cursor.bytes.length) {
+      const decompressedSize = view.getUint32(offset, true);
+      const compressedSize = view.getUint32(offset + 4, true);
+      const plausible =
+        decompressedSize > 0 &&
+        decompressedSize <= limitValue('maxStringBytes') * 16 &&
+        compressedSize > 0 &&
+        offset + 8 + compressedSize <= cursor.bytes.length;
+      if (plausible) {
+        const compressed = cursor.bytes.subarray(offset + 8, offset + 8 + compressedSize);
+        if (compressed[0] === 0x78) {
+          try {
+            const inflated = unzlibSync(compressed);
+            if (inflated.length >= decompressedSize) {
+              const block = new Cursor(
+                inflated.subarray(0, decompressedSize),
+                cursor.position + 8,
+                'audio-block',
+              );
+              const inner = readAudioRecordBodyPlain(block, recordStart, true);
+              const consumed = 8 + compressedSize;
+              cursor.skip(consumed);
+              return { record: inner, consumed };
+            }
+          } catch {
+            // Not a zlib-wrapped record; fall through to the documented layout.
+          }
+        }
+      }
+    }
+  }
+  return { record: readAudioRecordBodyPlain(cursor, recordStart, false), consumed: 0 };
+}
+
+function readAudioRecordBodyPlain(
+  cursor: Cursor,
+  recordStart: number,
+  compressedRecord: boolean,
+): AudioRecord {
+  const checksum = cursor.u32();
+  const references = cursor.u32();
+  const dataSize = cursor.u32();
+  const flags = cursor.u32();
+  const frequency = cursor.u32();
+  const nameLength = cursor.i32();
+  if (nameLength < 0) {
+    throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'audio name length' });
+  }
+  const nameBytes = nameLength * 2;
+  if (nameBytes > limitValue('maxStringBytes') * 2) {
+    throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxStringBytes', value: nameLength });
+  }
+  let name: string;
+  let data: Uint8Array;
+  if ((flags & 0x20) !== 0) {
+    // "Play from disk": the name is outside the data-size count.
+    name = decodeUtf16Le(cursor.take(nameBytes));
+    if (dataSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: dataSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    data = cursor.take(dataSize);
+  } else {
+    if (dataSize > cursor.remaining) {
+      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
+        offset: cursor.position,
+        length: dataSize,
+        size: cursor.base + cursor.length,
+      });
+    }
+    if (nameBytes > dataSize) {
+      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'audio name exceeds record' });
+    }
+    const block = cursor.take(dataSize);
+    name = decodeUtf16Le(block.subarray(0, nameBytes));
+    data = block.subarray(nameBytes);
+  }
+  return {
+    handle: 0, // filled in by the caller after the record is complete
+    checksum,
+    references,
+    flags,
+    frequency,
+    name: trimAudioName(name),
+    data,
+    compressedRecord,
+    sourceRange: { offset: recordStart, length: cursor.position - recordStart },
+  };
+}
+
+function readAudioBank(
+  cursor: Cursor,
+  expected: string,
+  allowCompressedRecord: boolean,
+): AudioRecord[] {
   const header = cursor.ascii(4);
   if (header !== expected) {
     throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `bank header ${header}` });
@@ -320,29 +556,18 @@ function readSoundLike(cursor: Cursor, expected: string): number {
   if (count > limitValue('maxCollectionCount')) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
   }
+  const records: AudioRecord[] = [];
   for (let index = 0; index < count; index += 1) {
-    cursor.u32(); // handle
-    cursor.u32(); // checksum
-    cursor.u32(); // references
-    const dataSize = cursor.u32();
-    const flags = cursor.u32();
-    cursor.u32(); // frequency
-    const nameLength = cursor.i32();
-    if (nameLength < 0 || nameLength * 2 > dataSize && (flags & 0x20) === 0) {
-      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'sound name length' });
-    }
-    cursor.skip(nameLength * 2);
-    const payload = (flags & 0x20) !== 0 ? dataSize : dataSize - nameLength * 2;
-    if (payload < 0 || payload > cursor.remaining) {
-      throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
-        offset: cursor.position,
-        length: payload,
-        size: cursor.base + cursor.length,
-      });
-    }
-    cursor.skip(payload);
+    const recordStart = cursor.position;
+    const handle = cursor.u32();
+    const body = readAudioRecordBody(cursor, recordStart, allowCompressedRecord);
+    records.push({
+      ...body.record,
+      handle,
+      sourceRange: { offset: recordStart, length: cursor.position - recordStart },
+    });
   }
-  return count;
+  return records;
 }
 
 function readValue(cursor: Cursor): ValueRecord {
@@ -633,6 +858,8 @@ function readObject(cursor: Cursor): ObjectRecord {
   let text: string | undefined;
   let textColor: [number, number, number] | undefined;
   let textSize: [number, number] | undefined;
+  let fontHandle: number | undefined;
+  let textFlags: number | undefined;
   let initialValue: number | undefined;
   let alterableValues: number[] = [];
 
@@ -676,9 +903,9 @@ function readObject(cursor: Cursor): ObjectRecord {
     alterableValues = common.alterableValues;
     const boxWidth = cursor.u32();
     const boxHeight = cursor.u32();
-    cursor.u32(); // font handle
+    fontHandle = cursor.u32();
     const textRgba = cursor.u32();
-    cursor.u32(); // flags
+    textFlags = cursor.u32();
     cursor.u32(); // reserved
     const paragraphs = cursor.u32();
     let collected = '';
@@ -704,18 +931,20 @@ function readObject(cursor: Cursor): ObjectRecord {
     cursor.i32(); // maximum
     cursor.u32(); // display type
     cursor.u32(); // count flags
-    cursor.u32(); // colour 1
+    const countColor = cursor.u32(); // colour 1
     cursor.u32(); // colour 2
     cursor.u32(); // vertical gradient
     cursor.i32(); // count type
-    cursor.i32(); // width
-    cursor.i32(); // height
+    const countWidth = cursor.i32();
+    const countHeight = cursor.i32();
     const imageCount = cursor.u32();
     if (imageCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
     }
     for (let index = 0; index < imageCount; index += 1) cursor.u32();
-    cursor.u32(); // font
+    fontHandle = cursor.u32();
+    textColor = [countColor & 0xff, (countColor >> 8) & 0xff, (countColor >> 16) & 0xff];
+    textSize = [countWidth, countHeight];
   } else if (type === 5 || type === 6) {
     // Score and Lives share one layout: common, player, images, display and
     // box settings. Lives is rendered as a Label with its initial value; Score
@@ -732,11 +961,13 @@ function readObject(cursor: Cursor): ObjectRecord {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
     }
     for (let index = 0; index < imageCount; index += 1) cursor.u32();
-    cursor.u32(); // display type
-    cursor.u32(); // flags
-    cursor.u32(); // font
-    cursor.i32(); // width
-    cursor.i32(); // height
+    cursor.u32(); // flags ("use text" bit)
+    const scoreColor = cursor.u32(); // RGBA colour of the score/lives text
+    fontHandle = cursor.u32();
+    const scoreWidth = cursor.i32();
+    const scoreHeight = cursor.i32();
+    textSize = [scoreWidth, scoreHeight];
+    textColor = [scoreColor & 0xff, (scoreColor >> 8) & 0xff, (scoreColor >> 16) & 0xff];
   } else if (type === 8) {
     // Formatted text: common, box, flags, colour, then the (RTF) body. The
     // body is kept out of the IR because Godot Labels do not render RTF.
@@ -814,6 +1045,8 @@ function readObject(cursor: Cursor): ObjectRecord {
     directionCount,
     animations,
     ...(text === undefined ? {} : { text, textColor, textSize }),
+    ...(fontHandle === undefined ? {} : { fontHandle }),
+    ...(textFlags === undefined ? {} : { textFlags }),
     ...(initialValue === undefined ? {} : { initialValue }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),
   };
@@ -1025,18 +1258,9 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     (partial as { preview: Mfu2Project['preview'] }).preview = preview;
     stage = 'banks';
 
-    const fontsHeader = cursor.ascii(4);
-    if (fontsHeader !== 'ATNF') {
-      throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `font bank header ${fontsHeader}` });
-    }
-    const fontCount = cursor.u32();
-    if (fontCount > limitValue('maxCollectionCount')) {
-      throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: fontCount });
-    }
-    cursor.skip(fontCount * 108);
-
-    const soundCount = readSoundLike(cursor, 'APMS');
-    const musicCount = readSoundLike(cursor, 'ASUM');
+    const fonts = readFontBank(cursor);
+    const sounds = readAudioBank(cursor, 'APMS', false);
+    const music = readAudioBank(cursor, 'ASUM', true);
 
     const iconsHeader = cursor.ascii(4);
     if (iconsHeader !== 'AGMI') {
@@ -1052,9 +1276,9 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
 
     const images = readImageBank(cursor);
     (partial as { banks: Mfu2Project['banks'] }).banks = {
-      fonts: fontCount,
-      sounds: soundCount,
-      music: musicCount,
+      fonts,
+      sounds,
+      music,
       icons: iconCount,
       images,
     };
@@ -1302,7 +1526,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
     project = {
       header: partial.header,
       preview: partial.preview ?? null,
-      banks: partial.banks ?? { fonts: 0, sounds: 0, music: 0, icons: 0, images: [] },
+      banks: partial.banks ?? { fonts: [], sounds: [], music: [], icons: 0, images: [] },
       app: partial.app ?? {
         width: 0,
         height: 0,

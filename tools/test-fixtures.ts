@@ -23,7 +23,11 @@ import { generateImage } from '../src/convert/png.ts';
 import type { SceneExpectation } from '../src/godot/build.ts';
 import { validateIr } from '../src/ir/validate.ts';
 import type { ProjectIR } from '../src/ir/types.ts';
-import { buildSyntheticMfu2 } from '../src/profiles/synthetic-mfu2.ts';
+import {
+  buildSyntheticAudioEventArea,
+  buildSyntheticMfu2,
+  syntheticTestWav,
+} from '../src/profiles/synthetic-mfu2.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const FIXTURE_JSON = join(ROOT, 'fixtures', 'demo-project.json');
@@ -59,11 +63,23 @@ interface GodotNode {
       readonly textures: readonly string[];
     }[];
   };
+  readonly label?: {
+    readonly text: string;
+    readonly fontSize: number;
+    readonly horizontalAlignment: number;
+    readonly verticalAlignment: number;
+    readonly color: readonly [number, number, number];
+    readonly fontClass: string;
+    readonly fontNames?: readonly string[];
+    readonly fontItalic?: boolean;
+    readonly fontWeight?: number;
+  };
 }
 
 interface GodotDump {
   readonly scenes: Record<string, GodotNode[]>;
   readonly textures: Record<string, { width: number; height: number; samples: number[][] }>;
+  readonly audio: Record<string, { class: string; length: number }>;
   readonly errors: string[];
 }
 
@@ -155,6 +171,56 @@ function compareScene(
     if (expected.texturePath !== undefined && actual.texture !== expected.texturePath) {
       problems.push(`${path}: expected texture ${expected.texturePath} but Godot loaded ${actual.texture ?? 'none'}`);
     }
+    if (expected.label !== undefined) {
+      const label = actual.label;
+      if (label === undefined) {
+        problems.push(`${path}: expected Label facts but Godot reported none`);
+      } else {
+        if (label.text !== expected.label.text) {
+          problems.push(`${path}: expected Label text ${JSON.stringify(expected.label.text)} but Godot has ${JSON.stringify(label.text)}`);
+        }
+        if (label.fontSize !== expected.label.fontSize) {
+          problems.push(`${path}: expected Label font size ${expected.label.fontSize} but Godot reports ${label.fontSize}`);
+        }
+        if (label.horizontalAlignment !== expected.label.horizontalAlignment) {
+          problems.push(
+            `${path}: expected horizontal_alignment ${expected.label.horizontalAlignment} but Godot reports ${label.horizontalAlignment}`,
+          );
+        }
+        if (label.verticalAlignment !== expected.label.verticalAlignment) {
+          problems.push(
+            `${path}: expected vertical_alignment ${expected.label.verticalAlignment} but Godot reports ${label.verticalAlignment}`,
+          );
+        }
+        for (const [channel, name] of ['r', 'g', 'b'].entries()) {
+          if (Math.abs(label.color[channel]! - expected.label.color[channel]!) > 0.01) {
+            problems.push(
+              `${path}: expected Label colour ${name}=${expected.label.color[channel]} but Godot reports ${label.color[channel]}`,
+            );
+          }
+        }
+        if (expected.label.fontFace !== undefined) {
+          if (label.fontClass !== 'SystemFont') {
+            problems.push(`${path}: expected a SystemFont but Godot loaded ${label.fontClass}`);
+          }
+          if ((label.fontNames ?? []).join(',') !== expected.label.fontFace) {
+            problems.push(
+              `${path}: expected font_names=[${expected.label.fontFace}] but Godot reports [${(label.fontNames ?? []).join(', ')}]`,
+            );
+          }
+          if (expected.label.fontWeight !== undefined && label.fontWeight !== expected.label.fontWeight) {
+            problems.push(
+              `${path}: expected font weight ${expected.label.fontWeight} but Godot reports ${String(label.fontWeight)}`,
+            );
+          }
+          if (expected.label.fontItalic !== undefined && label.fontItalic !== expected.label.fontItalic) {
+            problems.push(
+              `${path}: expected font italic=${String(expected.label.fontItalic)} but Godot reports ${String(label.fontItalic)}`,
+            );
+          }
+        }
+      }
+    }
     if (expected.spriteFrames !== undefined) {
       const frames = actual.spriteFrames;
       if (frames === undefined) {
@@ -227,6 +293,7 @@ interface AcceptanceCase {
   readonly outcome: Extract<ConversionOutcome, { ok: true }>;
   readonly pixelReference?: { readonly ir: ProjectIR; readonly assetIndex: number };
   readonly runtimeExpectation?: readonly RuntimeStateExpectation[];
+  readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
 }
 
 async function accept(testCase: AcceptanceCase): Promise<string> {
@@ -248,10 +315,13 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
   const textures = outcome.files
     .filter((file) => file.path.endsWith('.png'))
     .map((file) => `res://${file.path.replace(/^game\//, '')}`);
+  const audio = outcome.files
+    .filter((file) => file.path.endsWith('.wav') || file.path.endsWith('.ogg'))
+    .map((file) => `res://${file.path.replace(/^game\//, '')}`);
 
   writeFileSync(
     join(projectDir, 'verify-manifest.json'),
-    `${JSON.stringify({ scenes, textures, samplePoints: SAMPLE_POINTS }, null, 2)}\n`,
+    `${JSON.stringify({ scenes, textures, audio, samplePoints: SAMPLE_POINTS }, null, 2)}\n`,
   );
 
   const imported = runGodot(['--headless', '--path', projectDir, '--import'], `${label}: godot import`);
@@ -288,7 +358,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
 
   if (testCase.pixelReference !== undefined) {
     const asset = testCase.pixelReference.ir.assets[testCase.pixelReference.assetIndex];
-    if (asset !== undefined) {
+    if (asset !== undefined && asset.kind === 'image') {
       const image = generateImage(asset);
       for (const texturePath of textures) {
         const texture = dump.textures[texturePath];
@@ -314,6 +384,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
   const eventData = outcome.files.find((file) => file.path === 'game/custom/events/events.json');
   const runtimeScript = outcome.files.find((file) => file.path === 'game/runtime/event_runtime.gd');
   let runtimeSummary = 'events=0';
+  let runtimeChecked = false;
   if (eventData !== undefined) {
     if (runtimeScript === undefined) {
       problems.push('events.json was emitted without runtime/event_runtime.gd');
@@ -340,15 +411,51 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     }
     const eventDump = JSON.parse(eventMarker.slice('EVENT_VERIFY_JSON:'.length)) as {
       errors: string[];
-      runtimes: { frame: string; state: Record<string, Record<string, unknown>> }[];
+      runtimes: {
+        frame: string;
+        state: Record<string, Record<string, unknown>>;
+        audio?: {
+          plays?: { kind?: string; audioPath?: string; started?: boolean; error?: string }[];
+          errors?: string[];
+        };
+      }[];
     };
     if (eventDump.errors.length > 0) {
       fail(`${label}: event runtime reported: ${eventDump.errors.join('; ')}`);
     }
     const states = new Map<string, Record<string, unknown>>();
+    const audioPlays: { kind: string; path: string; started: boolean }[] = [];
     for (const runtime of eventDump.runtimes) {
       for (const [instanceId, state] of Object.entries(runtime.state)) {
         states.set(instanceId, state);
+      }
+      for (const audioError of runtime.audio?.errors ?? []) {
+        problems.push(`runtime audio error: ${audioError}`);
+      }
+      for (const play of runtime.audio?.plays ?? []) {
+        if (play.error !== undefined) {
+          problems.push(`runtime audio play failed: ${play.error}`);
+          continue;
+        }
+        audioPlays.push({
+          kind: String(play.kind ?? ''),
+          path: String(play.audioPath ?? ''),
+          started: play.started === true,
+        });
+      }
+    }
+    for (const expectedAudio of testCase.audioExpectation ?? []) {
+      const match = audioPlays.find(
+        (play) => play.kind === expectedAudio.kind && play.path === expectedAudio.path,
+      );
+      if (match === undefined) {
+        problems.push(
+          `runtime did not play ${expectedAudio.kind} for ${expectedAudio.path} (observed: ${audioPlays
+            .map((play) => `${play.kind}:${play.path}`)
+            .join(', ') || 'none'})`,
+        );
+      } else if (!match.started) {
+        problems.push(`runtime ${expectedAudio.kind} for ${expectedAudio.path} did not start`);
       }
     }
     for (const expected of testCase.runtimeExpectation ?? []) {
@@ -398,15 +505,22 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
       }
     }
     runtimeSummary = `events=${frames.length} runtimes=${eventDump.runtimes.length}`;
+    runtimeChecked = true;
     rmSync(join(projectDir, 'verify_events.gd'), { force: true });
   }
 
-  const started = runGodot(['--headless', '--path', projectDir, '--quit-after', '5'], `${label}: godot run`);
-  const runtimeProblems = `${started.stdout}${started.stderr}`
-    .split('\n')
-    .filter((line) => /ERROR|SCRIPT ERROR|Failed to load/.test(line));
-  if (runtimeProblems.length > 0) {
-    fail(`${label}: starting the project reported problems:\n${runtimeProblems.slice(0, 10).join('\n')}`);
+  if (!runtimeChecked) {
+    // With an event runtime, verify_events.gd already started main.tscn and
+    // stopped the generated audio before quitting. An abrupt `--quit-after`
+    // would trip Godot's headless dummy-driver "resources still in use"
+    // teardown error whenever a sample was playing.
+    const started = runGodot(['--headless', '--path', projectDir, '--quit-after', '5'], `${label}: godot run`);
+    const runtimeProblems = `${started.stdout}${started.stderr}`
+      .split('\n')
+      .filter((line) => /ERROR|SCRIPT ERROR|Failed to load/.test(line));
+    if (runtimeProblems.length > 0) {
+      fail(`${label}: starting the project reported problems:\n${runtimeProblems.slice(0, 10).join('\n')}`);
+    }
   }
 
   rmSync(join(projectDir, 'verify.gd'), { force: true });
@@ -461,6 +575,16 @@ async function main(): Promise<void> {
         { handle: 1, width: 16, height: 16 },
         { handle: 2, width: 8, height: 8 },
       ],
+      fonts: [{ handle: 1, faceName: 'Free Pixel', height: -27, weight: 400 }],
+      sounds: [{ handle: 0, name: 'Blip', data: syntheticTestWav() }],
+      music: [
+        {
+          handle: 0,
+          name: 'Theme',
+          data: new Uint8Array([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 1, 1, 0xe0]),
+          flags: 2,
+        },
+      ],
       frames: [
         {
           name: 'Animated stage',
@@ -514,15 +638,36 @@ async function main(): Promise<void> {
                 },
               ],
             },
+            {
+              kind: 'string',
+              handle: 20,
+              name: 'Label',
+              text: 'Hello Fusion',
+              width: 150,
+              height: 30,
+              fontHandle: 1,
+              color: [255, 200, 0],
+              flags: 0x0001 | 0x0004,
+            },
           ],
-          instances: [{ objectHandle: 10, x: 100, y: 80 }],
+          instances: [
+            { objectHandle: 10, x: 100, y: 80 },
+            { objectHandle: 20, x: 10, y: 20 },
+          ],
+          eventsBytes: buildSyntheticAudioEventArea([
+            { objectType: -2, id: 0, sampleHandle: 0, sampleName: 'Blip' },
+          ]),
         },
       ],
     }),
     { demo: false },
   );
   if (!synthetic.ok) fail(`synthetic MFU2 failed: ${JSON.stringify(synthetic.issues)}`);
-  cases.push({ label: 'synthetic-mfu2', outcome: synthetic });
+  cases.push({
+    label: 'synthetic-mfu2',
+    outcome: synthetic,
+    audioExpectation: [{ kind: 'playSample', path: 'res://assets/audio/a_0001.wav' }],
+  });
 
   const realArg = process.argv.find((argument) => argument.startsWith('--real='));
   const realPath = realArg?.slice('--real='.length) ?? process.env['CF25_REAL_MFA'];

@@ -353,6 +353,24 @@ function readEventParameter(
     }
   }
   const string = readEventString(value['string'], collector, `${path}.string`);
+  let sample: EventParameterIR['sample'];
+  if (value['sample'] !== undefined) {
+    const raw = value['sample'];
+    if (!isRecord(raw)) {
+      collector.fail('E_IR_INVALID', { path: `${path}.sample`, expected: 'object' }, `ir:${path}`);
+    } else {
+      const handle = readInt(raw['handle'], collector, `${path}.sample.handle`, -32768, 32767);
+      const flags = readInt(raw['flags'], collector, `${path}.sample.flags`, 0, 65535);
+      const name = readEventString(raw['name'], collector, `${path}.sample.name`);
+      if (handle !== null && flags !== null) {
+        sample = {
+          handle,
+          flags,
+          ...(name === undefined || name.length === 0 ? {} : { name }),
+        };
+      }
+    }
+  }
   return {
     code,
     ...(comparison === undefined ? {} : { comparison }),
@@ -368,6 +386,7 @@ function readEventParameter(
     ...(position === undefined ? {} : { position }),
     ...(create === undefined ? {} : { create }),
     ...(string === undefined ? {} : { string }),
+    ...(sample === undefined ? {} : { sample }),
   };
 }
 
@@ -612,6 +631,7 @@ export function validateIr(document: unknown): IrValidation {
   const instances = readArray(document['instances'], collector, 'instances') ?? [];
 
   const assetIds: string[] = [];
+  const imageAssetIds: string[] = [];
   for (const [index, entry] of assets.entries()) {
     const path = `assets[${index}]`;
     if (!isRecord(entry)) {
@@ -620,8 +640,30 @@ export function validateIr(document: unknown): IrValidation {
     }
     const assetId = readString(entry['id'], collector, `${path}.id`, 128);
     const kind = entry['kind'];
+    if (kind === 'audio') {
+      const audioKind = entry['audioKind'];
+      if (audioKind !== 'sound' && audioKind !== 'music') {
+        collector.fail('E_IR_INVALID', { path: `${path}.audioKind`, expected: 'sound or music' }, `ir:${path}`);
+      }
+      readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
+      readInt(entry['handle'], collector, `${path}.handle`, 0, 4294967295);
+      const format = entry['format'];
+      if (format !== 'wav' && format !== 'ogg' && format !== 'raw') {
+        collector.fail('E_IR_INVALID', { path: `${path}.format`, expected: 'wav, ogg or raw' }, `ir:${path}`);
+      }
+      readString(entry['sourceFormat'], collector, `${path}.sourceFormat`, limitValue('maxPathBytes'));
+      readString(entry['mediaType'], collector, `${path}.mediaType`, 128);
+      readString(entry['fileName'], collector, `${path}.fileName`, 256);
+      readString(entry['assetPath'], collector, `${path}.assetPath`, limitValue('maxPathBytes'));
+      if (typeof entry['decodable'] !== 'boolean') {
+        collector.fail('E_IR_INVALID', { path: `${path}.decodable`, expected: 'boolean' }, `ir:${path}`);
+      }
+      readInt(entry['byteLength'], collector, `${path}.byteLength`, 0, 4294967295);
+      if (assetId !== null) assetIds.push(assetId);
+      continue;
+    }
     if (kind !== 'image') {
-      collector.fail('E_IR_INVALID', { path: `${path}.kind`, expected: 'image' }, `ir:${path}`);
+      collector.fail('E_IR_INVALID', { path: `${path}.kind`, expected: 'image or audio' }, `ir:${path}`);
       continue;
     }
     const width = readInt(entry['width'], collector, `${path}.width`, 1, 4096);
@@ -658,12 +700,15 @@ export function validateIr(document: unknown): IrValidation {
     }
     const transparentColor = entry['transparentColor'];
     if (transparentColor !== undefined) readRgb(transparentColor, collector, `${path}.transparentColor`);
-    if (assetId !== null) assetIds.push(assetId);
+    if (assetId !== null) {
+      assetIds.push(assetId);
+      imageAssetIds.push(assetId);
+    }
   }
 
   const definitionIds: string[] = [];
   const animationsByDefinition = new Map<number, ActiveAnimationIR[]>();
-  const assetIdSet = new Set(assetIds);
+  const assetIdSet = new Set(imageAssetIds);
   for (const [index, entry] of definitions.entries()) {
     const path = `definitions[${index}]`;
     if (!isRecord(entry)) {
@@ -681,6 +726,48 @@ export function validateIr(document: unknown): IrValidation {
       if (entry['initialValue'] !== undefined) {
         readNumber(entry['initialValue'], collector, `${path}.initialValue`);
       }
+      if (entry['font'] !== undefined) {
+        const font = entry['font'];
+        if (!isRecord(font)) {
+          collector.fail('E_IR_INVALID', { path: `${path}.font`, expected: 'object' }, `ir:${path}`);
+        } else {
+          readString(font['face'], collector, `${path}.font.face`, 256);
+          readInt(font['size'], collector, `${path}.font.size`, 1, 512);
+          readInt(font['weight'], collector, `${path}.font.weight`, 0, 1000);
+          if (typeof font['italic'] !== 'boolean') {
+            collector.fail('E_IR_INVALID', { path: `${path}.font.italic`, expected: 'boolean' }, `ir:${path}`);
+          }
+          if (font['underline'] !== undefined && typeof font['underline'] !== 'boolean') {
+            collector.fail('E_IR_INVALID', { path: `${path}.font.underline`, expected: 'boolean' }, `ir:${path}`);
+          }
+          if (font['strikeout'] !== undefined && typeof font['strikeout'] !== 'boolean') {
+            collector.fail('E_IR_INVALID', { path: `${path}.font.strikeout`, expected: 'boolean' }, `ir:${path}`);
+          }
+          if (font['charset'] !== undefined) {
+            readInt(font['charset'], collector, `${path}.font.charset`, 0, 255);
+          }
+        }
+      }
+      if (
+        entry['alignment'] !== undefined &&
+        entry['alignment'] !== 'left' &&
+        entry['alignment'] !== 'center' &&
+        entry['alignment'] !== 'right'
+      ) {
+        collector.fail('E_IR_INVALID', { path: `${path}.alignment`, expected: 'left, center or right' }, `ir:${path}`);
+      }
+      if (
+        entry['verticalAlignment'] !== undefined &&
+        entry['verticalAlignment'] !== 'top' &&
+        entry['verticalAlignment'] !== 'center' &&
+        entry['verticalAlignment'] !== 'bottom'
+      ) {
+        collector.fail(
+          'E_IR_INVALID',
+          { path: `${path}.verticalAlignment`, expected: 'top, center or bottom' },
+          `ir:${path}`,
+        );
+      }
       if (definitionId !== null) definitionIds.push(definitionId);
       continue;
     }
@@ -696,7 +783,7 @@ export function validateIr(document: unknown): IrValidation {
     }
     readString(entry['name'], collector, `${path}.name`, limitValue('maxPathBytes'));
     const assetId = readString(entry['assetId'], collector, `${path}.assetId`, 128);
-    if (assetId !== null && !assetIds.includes(assetId)) {
+    if (assetId !== null && !imageAssetIds.includes(assetId)) {
       collector.fail('E_UNRESOLVED_REFERENCE', { path: `${path}.assetId`, target: assetId }, `ir:${path}`);
     }
     readVec2(entry['origin'], collector, `${path}.origin`);
@@ -838,6 +925,25 @@ export function validateIr(document: unknown): IrValidation {
     startFrame: startFrame ?? '',
     assets: assets.map((entry) => {
       const record = entry as Record<string, unknown>;
+      if (record['kind'] === 'audio') {
+        return {
+          id: String(record['id']),
+          kind: 'audio' as const,
+          audioKind: record['audioKind'] === 'music' ? ('music' as const) : ('sound' as const),
+          name: String(record['name']),
+          handle: Number(record['handle']),
+          format:
+            record['format'] === 'wav' || record['format'] === 'ogg'
+              ? (record['format'] as 'wav' | 'ogg')
+              : ('raw' as const),
+          sourceFormat: String(record['sourceFormat']),
+          mediaType: String(record['mediaType']),
+          fileName: String(record['fileName']),
+          assetPath: String(record['assetPath']),
+          decodable: Boolean(record['decodable']),
+          byteLength: Number(record['byteLength']),
+        };
+      }
       const source = record['source'] as Record<string, unknown>;
       const colors = source['colors'] as readonly string[];
       return {
@@ -872,6 +978,31 @@ export function validateIr(document: unknown): IrValidation {
             height: Number(box?.['height'] ?? 24),
           },
           fontSize: Number(record['fontSize']),
+          ...(isRecord(record['font'])
+            ? {
+                font: {
+                  face: String(record['font']['face']),
+                  size: Number(record['font']['size']),
+                  weight: Number(record['font']['weight']),
+                  italic: Boolean(record['font']['italic']),
+                  ...(record['font']['underline'] === true ? { underline: true } : {}),
+                  ...(record['font']['strikeout'] === true ? { strikeout: true } : {}),
+                  ...(typeof record['font']['charset'] === 'number'
+                    ? { charset: record['font']['charset'] }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(record['alignment'] === 'left' ||
+          record['alignment'] === 'center' ||
+          record['alignment'] === 'right'
+            ? { alignment: record['alignment'] }
+            : {}),
+          ...(record['verticalAlignment'] === 'top' ||
+          record['verticalAlignment'] === 'center' ||
+          record['verticalAlignment'] === 'bottom'
+            ? { verticalAlignment: record['verticalAlignment'] }
+            : {}),
           ...(typeof record['sourceType'] === 'string'
             ? { sourceType: record['sourceType'] }
             : {}),

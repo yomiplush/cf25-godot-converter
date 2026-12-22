@@ -121,7 +121,13 @@ export async function buildReportFiles(input: ReportInput): Promise<{ files: Gen
     schemaVersion: 1,
     entries: hashed.map(({ file }) => ({
       output: file.path,
-      rule: `rule:${file.mediaType === 'image/png' ? 'image' : 'scene'}`,
+      rule: `rule:${
+        file.mediaType === 'image/png'
+          ? 'image'
+          : file.mediaType.startsWith('audio/')
+            ? 'audio'
+            : 'scene'
+      }`,
       sources: file.sourceIds.map((id) => ({ kind: sourceKind(id), id })),
     })),
   };
@@ -182,6 +188,23 @@ function renderSummary(
   const partial = issues.some((entry) => entry.severity !== 'info');
   lines.push(`- 変換の範囲: ${partial ? '部分変換（未対応または近似の要素があります。下の警告を確認してください）' : '標準'} `);
   lines.push(`- 場面: ${build.counts.frames} 件 / オブジェクト定義: ${build.counts.definitions} 件 / 配置: ${build.counts.instances} 件 / 素材: ${build.counts.assets} 件`);
+  const audioAssets = ir.assets.filter((asset) => asset.kind === 'audio');
+  if (audioAssets.length > 0) {
+    const sounds = audioAssets.filter((asset) => asset.audioKind === 'sound').length;
+    const music = audioAssets.filter((asset) => asset.audioKind === 'music').length;
+    const raw = audioAssets.filter((asset) => !asset.decodable).length;
+    lines.push(
+      `- 音声: 効果音 ${sounds} 件 / 音楽 ${music} 件（再生可能へ変換 ${audioAssets.length - raw} 件、形式未対応で保持 ${raw} 件）`,
+    );
+  }
+  const fontFaces = new Set(
+    ir.definitions.flatMap((definition) =>
+      definition.kind === 'text' && definition.font !== undefined ? [definition.font.face] : [],
+    ),
+  );
+  if (fontFaces.size > 0) {
+    lines.push(`- フォント: ${fontFaces.size} 種（${[...fontFaces].join(', ')}）。MFA は LOGFONTW 参照のみで、Godot では SystemFont による近似です。`);
+  }
   const eventAnalysis = analyzeProjectEvents(ir);
   if (eventAnalysis.totals.eventLines > 0) {
     lines.push(

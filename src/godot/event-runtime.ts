@@ -23,6 +23,7 @@ export const EVENT_RUNTIME_GD = `extends Node
 @export var frame_index: int = 0
 
 const EVENTS_PATH := "res://custom/events/events.json"
+const AUDIO_POOL_LIMIT := 16
 
 var _frame_data: Dictionary = {}
 var _program: Array = []
@@ -35,6 +36,12 @@ var _delta_ms: float = 0.0
 var _joy_current: Array = [0, 0, 0, 0]
 var _joy_edge: Array = [0, 0, 0, 0]
 var _joy_previous: Array = [0, 0, 0, 0]
+var _audio_pool: Array = []
+var _audio_music: AudioStreamPlayer = null
+var _audio_streams: Dictionary = {}
+var _audio_debug: Array = []
+var _audio_errors: Array = []
+var _audio_next: int = 0
 var _loaded: bool = false
 
 
@@ -56,6 +63,26 @@ func _ready() -> void:
 	_program = _frame_data.get("program", [])
 	_collect_groups(_program)
 	_loaded = true
+
+
+func _exit_tree() -> void:
+	shutdown_audio()
+
+
+## Stops every pooled player and releases the streams. The acceptance harness
+## calls this before quitting because the headless dummy audio driver otherwise
+## keeps playback objects alive until process exit.
+func shutdown_audio() -> void:
+	_loaded = false
+	for player in _audio_pool:
+		if is_instance_valid(player) and player is AudioStreamPlayer:
+			(player as AudioStreamPlayer).stop()
+			(player as AudioStreamPlayer).stream = null
+	_audio_pool.clear()
+	if _audio_music != null:
+		_audio_music.stop()
+		_audio_music.stream = null
+	_audio_streams.clear()
 
 
 func _process(delta: float) -> void:
@@ -303,6 +330,9 @@ func _compare(left: float, right: float, comparison: int) -> bool:
 
 func _execute_action(action: Dictionary, selected: Dictionary) -> void:
 	var kind := str(action.get("kind", ""))
+	if kind == "playSample" or kind == "stopSample" or kind == "playMusic" or kind == "stopMusic":
+		_execute_audio_action(kind, action)
+		return
 	if kind == "groupActivate" or kind == "groupDeactivate":
 		_group_active[int(action.get("groupId", 0))] = kind == "groupActivate"
 		return
@@ -317,6 +347,98 @@ func _execute_action(action: Dictionary, selected: Dictionary) -> void:
 		if state.is_empty() or not bool(state.get("alive", false)):
 			continue
 		_apply_action(kind, action, instance_id, state)
+
+
+func _audio_stream(path: String) -> AudioStream:
+	if path.is_empty():
+		return null
+	if _audio_streams.has(path):
+		var cached = _audio_streams[path]
+		if cached is AudioStream:
+			return cached as AudioStream
+		return null
+	var resource = load(path)
+	if resource == null or not (resource is AudioStream):
+		var message := "audio stream did not load: " + path
+		_audio_errors.append(message)
+		_audio_streams[path] = null
+		return null
+	_audio_streams[path] = resource
+	return resource as AudioStream
+
+
+func _audio_player() -> AudioStreamPlayer:
+	for player in _audio_pool:
+		if player is AudioStreamPlayer and not (player as AudioStreamPlayer).playing:
+			return player as AudioStreamPlayer
+	if _audio_pool.size() >= AUDIO_POOL_LIMIT:
+		_audio_next = (_audio_next + 1) % _audio_pool.size()
+		return _audio_pool[_audio_next] as AudioStreamPlayer
+	var created := AudioStreamPlayer.new()
+	add_child(created)
+	_audio_pool.append(created)
+	return created
+
+
+func _execute_audio_action(kind: String, action: Dictionary) -> void:
+	var path := str(action.get("audioPath", ""))
+	var loop := bool(action.get("loop", false))
+	if kind == "stopMusic":
+		if _audio_music != null:
+			_audio_music.stop()
+		_audio_debug.append({"kind": kind, "audioPath": "", "loop": false, "started": true})
+		return
+	var stream := _audio_stream(path)
+	if stream == null:
+		_audio_debug.append({
+			"kind": kind,
+			"audioPath": path,
+			"loop": loop,
+			"started": false,
+			"error": "stream did not load",
+		})
+		return
+	if kind == "stopSample":
+		for player in _audio_pool:
+			if player is AudioStreamPlayer and (player as AudioStreamPlayer).stream == stream:
+				(player as AudioStreamPlayer).stop()
+		_audio_debug.append({"kind": kind, "audioPath": path, "loop": false, "started": true})
+		return
+	var playback_stream: AudioStream = stream
+	if loop:
+		var duplicated: Resource = stream.duplicate()
+		if duplicated is AudioStream:
+			playback_stream = duplicated as AudioStream
+			if playback_stream is AudioStreamWAV:
+				var wav := playback_stream as AudioStreamWAV
+				wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+				wav.loop_begin = 0
+				wav.loop_end = maxi(1, int(round(wav.get_length() * float(wav.mix_rate))))
+			elif playback_stream is AudioStreamOggVorbis:
+				(playback_stream as AudioStreamOggVorbis).loop = true
+	if kind == "playMusic":
+		if _audio_music == null:
+			_audio_music = AudioStreamPlayer.new()
+			add_child(_audio_music)
+		_audio_music.stop()
+		_audio_music.stream = playback_stream
+		_audio_music.play()
+		_audio_debug.append({
+			"kind": kind,
+			"audioPath": path,
+			"loop": loop,
+			"started": _audio_music.playing,
+		})
+		return
+	var player := _audio_player()
+	player.stream = playback_stream
+	player.play()
+	_audio_debug.append({
+		"kind": kind,
+		"audioPath": path,
+		"loop": loop,
+		"started": player.playing,
+	})
 
 
 func _action_direction(action: Dictionary) -> int:
@@ -577,6 +699,15 @@ func _update_joy_states() -> void:
 
 
 ## Snapshot used by the acceptance harness. Manual debugging can call it too.
+func get_audio_debug_state() -> Dictionary:
+	return {
+		"plays": _audio_debug.duplicate(true),
+		"errors": _audio_errors.duplicate(),
+		"poolSize": _audio_pool.size(),
+		"musicPlaying": _audio_music.playing if _audio_music != null else false,
+	}
+
+
 func get_debug_state() -> Dictionary:
 	var result: Dictionary = {}
 	for instance_id in _instances.keys():

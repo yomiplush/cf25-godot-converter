@@ -76,7 +76,11 @@ export interface RuntimeAction {
     | 'addCounter'
     | 'subCounter'
     | 'groupActivate'
-    | 'groupDeactivate';
+    | 'groupDeactivate'
+    | 'playSample'
+    | 'stopSample'
+    | 'playMusic'
+    | 'stopMusic';
   readonly target?: string;
   readonly valueIndex?: number;
   readonly flagIndex?: number;
@@ -89,6 +93,11 @@ export interface RuntimeAction {
   readonly x?: number;
   readonly y?: number;
   readonly groupId?: number;
+  /** res:// path of a converted WAV/Ogg whose AudioStream Godot can load. */
+  readonly audioPath?: string;
+  readonly audioId?: string;
+  /** PLAYLOOPSAMPLE / PLAYLOOPMUSIC. */
+  readonly loop?: boolean;
 }
 
 export interface OccurrenceAnalysis {
@@ -175,6 +184,12 @@ const ACTION_HANDLERS = new Set([
   '-1:0', // SKIP (no-op)
   '-1:6', // GRPACTIVATE
   '-1:7', // GRPDEACTIVATE
+  '-2:0', // PLAY SAMPLE
+  '-2:1', // STOP SAMPLE
+  '-2:2', // PLAY MUSIC
+  '-2:3', // STOP MUSIC
+  '-2:4', // PLAY LOOP SAMPLE
+  '-2:5', // PLAY LOOP MUSIC
   '7:80', // Set counter
   '7:81', // Add counter
   '7:82', // Subtract counter
@@ -412,6 +427,36 @@ function targetAny(item: EventItemIR, ir: ProjectIR): string | undefined {
     : undefined;
 }
 
+type AudioSupport =
+  | { readonly ok: true; readonly assetPath: string; readonly assetId: string; readonly loop: boolean }
+  | { readonly ok: false; readonly reason: SupportReason };
+
+/**
+ * Resolves PARAM_SAMPLE / PARAM_MUSIC (codes 6, 7, 35, 36) to a converted
+ * audio asset. A sample action is executable only when the bank handle exists
+ * and the bytes were actually converted to a Godot-playable format.
+ */
+function resolveAudioAction(
+  item: EventItemIR,
+  ir: ProjectIR,
+  audioKind: 'sound' | 'music',
+  loop: boolean,
+): AudioSupport {
+  const parameter = findParameter(item, 6, 7, 35, 36);
+  if (parameter?.sample === undefined) return { ok: false, reason: 'parameters' };
+  const handle = parameter.sample.handle;
+  const asset = ir.assets.find(
+    (candidate) =>
+      candidate.kind === 'audio' &&
+      candidate.audioKind === audioKind &&
+      candidate.handle === handle,
+  );
+  if (asset === undefined || asset.kind !== 'audio' || !asset.decodable) {
+    return { ok: false, reason: 'target' };
+  }
+  return { ok: true, assetPath: asset.assetPath, assetId: asset.id, loop };
+}
+
 function conditionSupport(
   condition: EventItemIR,
   ir: ProjectIR,
@@ -576,6 +621,53 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   const unsupported = (reason: SupportReason): OccurrenceAnalysis => ({ supported: false, reason });
 
   if (key === '-1:0') return { supported: true };
+
+  if (key === '-2:0' || key === '-2:4') {
+    const audio = resolveAudioAction(action, ir, 'sound', key === '-2:4');
+    if (!audio.ok) return unsupported(audio.reason);
+    return {
+      supported: true,
+      compiled: {
+        kind: 'playSample',
+        audioPath: audio.assetPath,
+        audioId: audio.assetId,
+        loop: audio.loop,
+      },
+    };
+  }
+
+  if (key === '-2:1') {
+    const audio = resolveAudioAction(action, ir, 'sound', false);
+    if (!audio.ok) return unsupported(audio.reason);
+    return {
+      supported: true,
+      compiled: {
+        kind: 'stopSample',
+        audioPath: audio.assetPath,
+        audioId: audio.assetId,
+      },
+    };
+  }
+
+  if (key === '-2:2' || key === '-2:5') {
+    const audio = resolveAudioAction(action, ir, 'music', key === '-2:5');
+    if (!audio.ok) return unsupported(audio.reason);
+    return {
+      supported: true,
+      compiled: {
+        kind: 'playMusic',
+        audioPath: audio.assetPath,
+        audioId: audio.assetId,
+        loop: audio.loop,
+      },
+    };
+  }
+
+  if (key === '-2:3') {
+    // Stop Music stops whatever the music channel is playing; it needs no
+    // sample/music handle.
+    return { supported: true, compiled: { kind: 'stopMusic' } };
+  }
 
   if (key === '-1:6' || key === '-1:7') {
     const parameter = findParameter(action, 39);

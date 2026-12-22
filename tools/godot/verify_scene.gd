@@ -27,7 +27,7 @@ func _initialize() -> void:
 		return
 	var manifest: Dictionary = parsed
 
-	var result := {"scenes": {}, "textures": {}, "errors": []}
+	var result := {"scenes": {}, "textures": {}, "audio": {}, "errors": []}
 
 	for scene_path in manifest.get("scenes", []):
 		if typeof(scene_path) != TYPE_STRING:
@@ -80,6 +80,18 @@ func _initialize() -> void:
 			"samples": samples,
 		}
 
+	for audio_path in manifest.get("audio", []):
+		if typeof(audio_path) != TYPE_STRING:
+			continue
+		var stream: Variant = load(audio_path)
+		if stream == null or not (stream is AudioStream):
+			result["errors"].append("audio did not load as AudioStream: " + str(audio_path))
+			continue
+		result["audio"][audio_path] = {
+			"class": (stream as AudioStream).get_class(),
+			"length": _round((stream as AudioStream).get_length()),
+		}
+
 	_finish(result, 0)
 
 
@@ -111,6 +123,8 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 		var control := node as Control
 		entry["offsetRight"] = _round(control.offset_right)
 		entry["offsetBottom"] = _round(control.offset_bottom)
+	if node is Label:
+		entry["label"] = _dump_label(node as Label)
 	if node is ColorRect:
 		var rect_color := (node as ColorRect).color
 		entry["color"] = [
@@ -122,6 +136,29 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 	out.append(entry)
 	for child in node.get_children():
 		_dump(child, node_path, out)
+
+
+func _dump_label(label: Label) -> Dictionary:
+	var font := label.get_theme_font("font")
+	var font_color := label.get_theme_color("font_color")
+	var info := {
+		"text": label.text,
+		"fontSize": label.get_theme_font_size("font_size"),
+		"horizontalAlignment": int(label.horizontal_alignment),
+		"verticalAlignment": int(label.vertical_alignment),
+		"color": [
+			_round(font_color.r * 255.0),
+			_round(font_color.g * 255.0),
+			_round(font_color.b * 255.0),
+		],
+		"fontClass": font.get_class() if font != null else "",
+	}
+	if font is SystemFont:
+		var system_font := font as SystemFont
+		info["fontNames"] = Array(system_font.font_names)
+		info["fontItalic"] = system_font.font_italic
+		info["fontWeight"] = system_font.font_weight
+	return info
 
 
 func _dump_sprite_frames(animated: AnimatedSprite2D) -> Dictionary:

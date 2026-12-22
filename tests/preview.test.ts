@@ -4,7 +4,11 @@ import { generateImage } from '../src/convert/png.ts';
 import { demoIr } from './helpers.ts';
 
 function imageMap(ir: ReturnType<typeof demoIr>): Map<string, ReturnType<typeof generateImage>> {
-  return new Map(ir.assets.map((asset) => [asset.id, generateImage(asset)]));
+  return new Map(
+    ir.assets
+      .filter((asset) => asset.kind === 'image')
+      .map((asset) => [asset.id, generateImage(asset)]),
+  );
 }
 
 function pixel(image: { width: number; data: Uint8Array }, x: number, y: number): number[] {

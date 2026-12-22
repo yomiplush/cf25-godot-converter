@@ -97,6 +97,18 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     ja: '未対応のアクション {objectType}:{id} が {count} 件あり、そのアクションを含む行（{sourceId}）は実行しません（理由: {reason}）。',
     en: 'Action {objectType}:{id} occurs {count} time(s) and is not executed in {sourceId} (reason: {reason}).',
   },
+  W_AUDIO_FORMAT_UNSUPPORTED: {
+    ja: '音声形式 {format} が {count} 件あり、Godot で再生できる形式へ変換できないため、元のバイト列を game/custom/audio/ にそのまま保存しました。',
+    en: '{count} audio item(s) use the unsupported format {format}; the original bytes were preserved under game/custom/audio/ instead of being converted.',
+  },
+  W_FONT_APPROXIMATE: {
+    ja: 'フォント「{font}」は MFA に埋め込まれていない参照（LOGFONTW）なので、Godot の SystemFont で近似しました（{count} か所）。',
+    en: 'Font "{font}" is a reference (LOGFONTW), not embedded in the MFA; Godot approximates it with SystemFont ({count} label(s)).',
+  },
+  W_FONT_UNRESOLVED: {
+    ja: 'フォントハンドル {handles} をフォント銀行で解決できず（{count} 種類）、Godot の既定フォントにしました。',
+    en: 'Font handle(s) {handles} could not be resolved in the font bank ({count} distinct); Godot\'s default font was used.',
+  },
   I_UNCHECKED_IN_GODOT: {
     ja: 'Godot での実行はまだ確認していません（構造と参照のみ検査済み）。',
     en: 'Not yet observed running in Godot; only structure and references were checked.',

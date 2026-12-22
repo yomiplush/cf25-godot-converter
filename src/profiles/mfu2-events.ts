@@ -108,6 +108,11 @@ export interface EventParameterRecord {
   readonly position?: EventPositionRecord;
   readonly create?: EventCreateRecord;
   readonly string?: string;
+  /**
+   * PARAM_SAMPLE / PARAM_MUSIC (codes 6, 7, 35, 36): the bank handle, the
+   * per-parameter flags, and the name stored next to them in MFA files.
+   */
+  readonly sample?: { readonly handle: number; readonly flags: number; readonly name?: string };
 }
 
 export interface EventRecord {
@@ -360,6 +365,44 @@ function decodePayload(
     }
     case 13:
       return available >= 8 ? { every: { delay: int32(0), counter: int32(4) } } : {};
+    case 6:
+    case 7:
+    case 35:
+    case 36: {
+      if (available < 4) return {};
+      // The MFA sample parameter stores its name with a UInt32 length that
+      // lacks the usual Unicode high bit, followed by UTF-16LE code units
+      // (legacy MMF2 uses ANSI). The handle and flags are what the runtime
+      // needs; the name is kept for reports only.
+      const rawLength = view.getUint32(start + 4, true);
+      const characters = rawLength & 0x7fffffff;
+      const byteLength = characters * (unicode ? 2 : 1);
+      let name: string | undefined;
+      if (
+        characters > 0 &&
+        characters <= limitValue('maxStringBytes') &&
+        start + 8 + byteLength <= end
+      ) {
+        if (unicode) {
+          let text = '';
+          for (let index = 0; index < characters; index += 1) {
+            text += String.fromCharCode(view.getUint16(start + 8 + index * 2, true));
+          }
+          name = text.replace(/\0+$/u, '');
+        } else {
+          name = new TextDecoder('windows-1252', { fatal: false })
+            .decode(bytes.subarray(start + 8, start + 8 + byteLength))
+            .replace(/\0+$/u, '');
+        }
+      }
+      return {
+        sample: {
+          handle: short(0),
+          flags: uint16(2),
+          ...(name === undefined || name.length === 0 ? {} : { name }),
+        },
+      };
+    }
     case 14:
     case 44:
       return available >= 2 ? { key: uint16(0) } : {};

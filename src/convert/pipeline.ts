@@ -172,6 +172,7 @@ export async function convertMfu2Project(
       [...read.issues, ...conversion.issues],
       inventory,
       conversion.images,
+      conversion.audio,
       conversion.preserved,
       conversion.reports,
     );
@@ -189,22 +190,24 @@ async function executeIr(
   initialIssues: readonly Issue[],
   inventory: Inventory,
   prebuiltImages?: ReadonlyMap<string, RgbaImage>,
+  prebuiltAudio?: ReadonlyMap<string, Uint8Array>,
   preserved: readonly { path: string; bytes: Uint8Array; sourceId: string }[] = [],
   reports: readonly { path: string; bytes: Uint8Array }[] = [],
 ): Promise<ConversionOutcome> {
   checkAbort(options.signal);
 
-  report(options, 'assets', 0, ir.assets.length);
+  const imageAssets = ir.assets.filter((asset) => asset.kind === 'image');
+  report(options, 'assets', 0, imageAssets.length);
   const images = new Map<string, RgbaImage>();
-  for (const [index, asset] of ir.assets.entries()) {
+  for (const [index, asset] of imageAssets.entries()) {
     checkAbort(options.signal);
     const prebuilt = prebuiltImages?.get(asset.id);
     images.set(asset.id, prebuilt ?? generateImage(asset));
-    report(options, 'assets', index + 1, ir.assets.length);
+    report(options, 'assets', index + 1, imageAssets.length);
   }
 
   report(options, 'scenes', 0, ir.frames.length + ir.definitions.length);
-  const build = buildGodotProject(ir, images);
+  const build = buildGodotProject(ir, images, prebuiltAudio);
   report(options, 'scenes', ir.frames.length + ir.definitions.length, ir.frames.length + ir.definitions.length);
   checkAbort(options.signal);
 

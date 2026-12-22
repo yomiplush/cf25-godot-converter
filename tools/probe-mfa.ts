@@ -42,7 +42,21 @@ if (project !== null) {
   console.log(`  frames        = ${project.frames.length}`);
   console.log(`  layers        = ${project.frames.reduce((sum, frame) => sum + frame.layers.length, 0)}`);
   console.log(`  images        = ${project.banks.images.length}`);
-  console.log(`  sounds/music  = ${project.banks.sounds}/${project.banks.music}`);
+  console.log(`  sounds/music  = ${project.banks.sounds.length}/${project.banks.music.length}`);
+  console.log(`  fonts         = ${project.banks.fonts.length}`);
+  for (const font of project.banks.fonts) {
+    console.log(`    font ${font.handle}: "${font.faceName}" height ${font.height} weight ${font.weight}`);
+  }
+  for (const sound of project.banks.sounds) {
+    console.log(
+      `    sound ${sound.handle}: "${sound.name}" ${sound.data.length} bytes (flags ${sound.flags}${sound.compressedRecord ? ', zlib record' : ''})`,
+    );
+  }
+  for (const music of project.banks.music) {
+    console.log(
+      `    music ${music.handle}: "${music.name}" ${music.data.length} bytes (flags ${music.flags}${music.compressedRecord ? ', zlib record' : ''})`,
+    );
+  }
   console.log(`  extensions    = ${project.extensions.length}`);
   console.log(`  globals       = ${project.globals.values.length} values, ${project.globals.strings.length} strings`);
   if (project.unparsed !== null) {

@@ -6,6 +6,7 @@ import { demoIr } from './helpers.ts';
 const asset = demoIr().assets[0];
 
 if (asset === undefined) throw new Error('demo fixture has no asset');
+if (asset.kind !== 'image') throw new Error('demo fixture asset is not an image');
 
 describe('encodePng', () => {
   it('writes a PNG that decodes back to the same RGBA pixels', () => {
