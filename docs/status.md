@@ -32,7 +32,7 @@ Godot は開発機と CI の検査にだけ使い、変換時に呼ばない。
 ```sh
 npm ci
 npm run typecheck   # 成功（アプリ・ツールの 2 プロジェクト）
-npm run test        # 87 tests passed
+npm run test        # 92 tests passed
 npm run build       # 成功。dist の最大ファイルは worker チャンク 208 KiB
 npx playwright test # 8 passed (Chromium 4 + Firefox 4)
 ```
