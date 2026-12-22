@@ -141,6 +141,9 @@ export function App() {
 
   const handleFile = useCallback(
     async (file: File) => {
+      // A programmatic file input can deliver a file before the runner exists
+      // (the picker is disabled, but automation and drag-and-drop are not).
+      if (runner.current === null) return;
       if (file.size === 0) {
         failLocally(issue('E_INPUT_EMPTY'));
         setSourceName(file.name);
