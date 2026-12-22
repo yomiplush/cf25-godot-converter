@@ -70,21 +70,6 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       stage: project.stage,
       unparsedBytes: project.unparsed?.length ?? 0,
     };
-    post({
-      type: 'inventory',
-      schemaVersion: MESSAGE_SCHEMA_VERSION,
-      jobId,
-      demo: false,
-      partial: true,
-      title: project.header.name,
-      counts: {
-        frames: project.frames.length,
-        definitions: 0,
-        instances: 0,
-        assets: project.banks.images.length,
-      },
-      profile,
-    });
     if (project.frames.length === 0) {
       fail(jobId, read.issues);
       return;
@@ -113,6 +98,18 @@ async function handleStart(message: Extract<UiToWorker, { type: 'start' }>): Pro
       fail(jobId, outcome.issues);
       return;
     }
+    // The first inventory reports what the reader found; this one reports what
+    // was actually converted (objects and placements only exist after this step).
+    post({
+      type: 'inventory',
+      schemaVersion: MESSAGE_SCHEMA_VERSION,
+      jobId,
+      demo: false,
+      partial: outcome.partial,
+      title: project.header.name,
+      counts: outcome.counts,
+      profile,
+    });
     postConverted(jobId, outcome, false);
     return;
   }
