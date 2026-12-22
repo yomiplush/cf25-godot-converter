@@ -22,6 +22,7 @@ import type {
   TextDefinitionIR,
 } from '../ir/types.ts';
 import { decodeMfaImage } from './mfu2-images.ts';
+import { actionName, conditionName } from './mfu2-event-names.ts';
 import type { ImageRecord, Mfu2Project, ObjectRecord } from './mfu2.ts';
 
 export interface PreservedBlock {
@@ -161,7 +162,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       eventCount: frame.events.length,
       conditionCount: frame.events.reduce((sum, event) => sum + event.conditions.length, 0),
       actionCount: frame.events.reduce((sum, event) => sum + event.actions.length, 0),
-      events: frame.events,
+      events: frame.events.map((event) => ({
+        ...event,
+        conditions: event.conditions.map((condition) => ({
+          ...condition,
+          name: conditionName(condition.objectType, condition.id),
+        })),
+        actions: event.actions.map((action) => ({
+          ...action,
+          name: actionName(action.objectType, action.id),
+        })),
+      })),
     })),
   };
   const reports = [

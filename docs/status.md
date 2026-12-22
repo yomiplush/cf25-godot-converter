@@ -66,7 +66,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 - 根拠: 公開仕様（mfa.ilikefemboys.com）、CTFAK（AGPL・参照のみ）、Anaconda（GPL・参照のみ）。**コードは複製していない**。詳細は `docs/formats/mfu2.md`。
 - 変換できるもの: 場面名・サイズ・背景色、レイヤー（可視・スクロール係数）、アクティブ/背景/クイック背景/文字列/カウンター/ライフ/拡張の定義、配置（座標・レイヤー）、画像（zlib + RGB/RGBA/16bit、アルファ面、色キー）。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似。位置と大きさは合わせるが、フォントは Godot 既定）。
-- イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグを `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション）。**パラメータの復号と実行は未実装**。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。
+- イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件と ALWAYS→CDISPLAY が 1 件で、ゲームロジックの検証には別サンプルが必要）。**パラメータの復号と実行は未実装**。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。
 - 変換しないもの: イベントの実行、RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
 
 実行した検証:
