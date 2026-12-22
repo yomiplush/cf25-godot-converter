@@ -114,10 +114,20 @@ ObjectInfoList Int16、フラグ UInt8/UInt8、パラメータ数 UInt8、定義
 | 6,7,35,36 | サンプル | 未復号 |
 | 37 | リマーク（リッチテキスト） | 未復号 |
 
+Active のアニメーション・方向アクションでは、code 10（PARAM_ANIMATION）の `short` が
+0 始まりのアニメーション index、code 29（PARAM_NEWDIRECTION）の `int` が 32 方向の
+ビットマスク、code 22（PARAM_EXPRESSION）の定数式が方向・アニメーション index・フレームの値になる。
+code 26（PARAM_FRAME）の `short` は SETFRAME のフォールバックとしても読む。
+ビットマスクは 1 bit ならその方向、0 または -1 なら 32 方向、複数 bit なら該当方向からの
+乱択になる（Fusion の `get_Direction` と同じ）。
+
 ## 実行する条件・アクション（veterok で発生したもの）
 
 オブジェクト指向の条件は、そのオブジェクトのインスタンスを選択して絞り込む。
 条件の NOT は選択結果を反転する。`EvOb` でフレームオブジェクトに解決できない参照は実行しない。
+Active（型 2）のアクション id は CTFAK の XNA ランタイム
+（`RuntimeData/xnaruntime/.../Actions/CAct.cs`）で確認した。公開仕様の名前表に無い
+オブジェクト固有 id も、`report/events.json` では確認できたものだけ名前を付ける。
 
 対応した条件:
 
@@ -143,13 +153,29 @@ ObjectInfoList Int16、フラグ UInt8/UInt8、パラメータ数 UInt8、定義
 | -1:6 / -1:7 | GRPACTIVATE / GRPDEACTIVATE |
 | 2:1 | SETPOS（親が無い絶対座標のみ。親付きは未対応） |
 | 2:2 / 2:3 | SETX / SETY（定数式のみ） |
-| 2:23 | SETDIRECTION |
+| 2:23 | SETDIRECTION。code 29 の方向ビットマスクを解釈する。対象の AnimatedSprite2D のアニメーションも切り替える |
+| 2:17 | SETANIMATION（アニメーション index。code 10 の short または定数式。フレームを持つアニメーションのみ） |
+| 2:18 | FORCEDIRECTION（表示方向だけを強制。向きの状態は変えない） |
+| 2:40 | SETFRAME（現在のアニメーションのフレーム index、定数式のみ、フレーム数に clamp） |
 | 2:24 | DESTROY（非表示にして選択から外す。ノードは解放しない） |
 | 2:26 / 2:27 | HIDE / SHOW |
 | 2:31 / 2:32 / 2:33 | アルテラブル値の設定・加算・減算（定数式のみ） |
 | 2:35 / 2:36 | アルテラブルフラグのセット/クリア |
 | 2:58 / 2:59 | 奥へ / 手前へ（レイヤー内の順序） |
 | 7:80 / 7:81 / 7:82 | Counter の設定・加算・減算（定数式のみ） |
+
+Active のアニメーション状態:
+
+- シーン側は (アニメーション, 方向) ごとの SpriteFrames アニメーションを持つ。イベント側の定義データには
+  `animations`（アニメーション index → 方向スロット → Godot のアニメーション名）、`initialAnimation`、
+  `initialDirection`、`initialFrame` を入れる。初期 animation index は最初にフレームを持つ
+  アニメーション、初期 `direction` は Fusion の移動方向どおり 0、`forcedDirection` は -1（未設定）。
+- `2:17` は `state.animation` を変え、`state.direction`（または `forcedDirection`）に合う
+  アニメーション名を選ぶ。`2:23` は `state.direction` を変える（同じ値なら何もしない）。
+  `2:18` は `forcedDirection` だけを変える。`2:40` は現在の SpriteFrames アニメーションの
+  フレーム index を clamp して設定する。
+- 要求された方向にフレームが無い場合は、円順で最も近い方向のアニメーションにフォールバックする。
+  Fusion の三角関数テーブルによる厳密な近似ではない。
 
 状態の初期値: Active のアルテラブル値は COICommon の値リストから読む（数値のみ）。
 Counter の初期値はカウンターオブジェクトの値。アルテラブルフラグの初期値は未読のため 0。
@@ -184,12 +210,12 @@ Counter の初期値はカウンターオブジェクトの値。アルテラブ
 
 ## 実測（veterok.mfa, 342 イベント行 / 884 条件 / 691 アクション）
 
-- イベント行: 342 行のうち SKIP だけのコメント・グループ行が 90 行、実行可能行が **36 行**（10.5%）。
-  アクションのある 252 行に対する割合は 14.3%。
+- イベント行: 342 行のうち SKIP だけのコメント・グループ行が 90 行、実行可能行が **38 行**（11.1%）。
+  アクションのある 252 行に対する割合は 15.1%。
 - 条件: 意味を理解/実装した出現が **409 / 884（46.3%）**。このうち REMARK 58 と GROUP/ENDGROUP 32 は構造・コメント用で、
-  挙動を持つ条件は 319 / 884（36.1%）。実行された行に含まれる条件出現は 51 / 884（5.8%）。
-- アクション: 意味を理解/実装した出現が **332 / 691（48.0%）**。このうち SKIP 90 は行のプレースホルダーで、
-  挙動を持つアクションは 242 / 691（35.0%）。実行された行に含まれるアクション出現は 51 / 691（7.4%）。
+  挙動を持つ条件は 319 / 884（36.1%）。実行された行に含まれる条件出現は 55 / 884（6.2%）。
+- アクション: 意味を理解/実装した出現が **407 / 691（58.9%）**。このうち SKIP 90 は行のプレースホルダーで、
+  挙動を持つアクションは 317 / 691（45.9%）。実行された行に含まれるアクション出現は 53 / 691（7.7%）。
 - すべてのフレームで `eventsRead=true`。実行可能行が 1 つ以上あるため `W_EVENTS_NOT_EXECUTED` は出ない。
   未対応の条件・アクションはフレームごとに `W_EVENT_CONDITION_UNSUPPORTED` /
   `W_EVENT_ACTION_UNSUPPORTED` として出る。
@@ -197,15 +223,16 @@ Counter の初期値はカウンターオブジェクトの値。アルテラブ
 未対応の多いもの（出現数）: ANIMPLAYING 104、式が定数でないアルテラブル値比較 61、
 ISCOLLIDING 55、オーバーラップする背景 42、NOTALWAYS 36、ONLOOP 31、ORLOGICAL 29、
 COLLISION 26、CMPFRAME 16、固定値比較 13、拡張 37 の条件 26。アクションでは
-FORCEANIM 77、CREATE 58、PLAYSAMPLE 34、SPEED 20、STARTLOOP 16、RESTANIM 13、
-SETPOS（親付き）12、FORCESPEED 10、RESTFRAME 10、拡張 37 のアクション 23。
+CREATE 58、PLAYSAMPLE 32、SPEED 20、STARTLOOP 16、RESTANIM 13、
+SETPOS（親付き）12、FORCESPEED 10、RESTFRAME 10、方向パラメータが非定数の SETDIR 10、
+拡張 37 のアクション 23。FORCEANIM は 77 件中 75 件を実行可能にした。
 
 `Platformer Engine.mfa` は 7 イベント行すべてが未実行（CDISPLAY、式付き SETX、REMARK など）。
 `Template.mfa` にはイベントが無い。
 
 ## 残っている作業
 
-1. アニメーション状態（ANIMPLAYING / CMPFRAME / FORCEANIM など）は P3 のアニメーション IR が必要。
+1. アニメーション条件（ANIMPLAYING / CMPFRAME / ANIMENDED など）は未対応。Active アニメーションの復元系（2:20 / 2:21 / 2:22 / 2:41）、開始/停止（2:15 / 2:16）、速度上書き（2:19）、シャッフル（2:25）も未対応。
 2. 衝突・背景判定（2:-4 / 2:-14 / 2:-23 / 2:-13）は形状・背景データが未変換。
 3. CREATE / DESTROY の完全な選択リスト、生成位置の親オブジェクト、グループ（qualifier）参照。
 4. 高速ループ（STARTLOOP / ONLOOP）、OR / ORLOGICAL、NOTALWAYS、固定値（CMPVARFIXED）、

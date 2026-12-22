@@ -2,9 +2,10 @@
  * Names for the built-in conditions and actions (object type < 0).
  *
  * Generated from the tables in mfa.ilikefemboys.com (EventPrograms/CCondition.md
- * and CAction.md, fetched 2026-12-22). The reference marks both lists as
- * incomplete: object-specific entries are not documented. Unknown ids stay
- * numeric in the report instead of being guessed.
+ * and CAction.md, fetched 2026-12-22). Those tables do not document
+ * object-specific ids. A separate table below adds the Active (type 2) action
+ * ids verified in CTFAK's XNA runtime; everything else stays numeric in the
+ * report instead of being guessed.
  */
 
 export const CONDITION_NAMES: Readonly<Record<string, string>> = {
@@ -264,10 +265,45 @@ export const ACTION_NAMES: Readonly<Record<string, string>> = {
   '-1:44': 'BREAK',
 };
 
+/**
+ * Active object (type 2) actions from CTFAK's XNA runtime
+ * (`RuntimeData/xnaruntime/.../Actions/CAct.cs`). The public condition/action
+ * tables do not list object-specific ids; these names make the unsupported
+ * report readable while the numeric id remains authoritative.
+ */
+const ACTIVE_ACTION_NAMES: Readonly<Record<string, string>> = {
+  '2:1': 'EXTSETPOS',
+  '2:2': 'EXTSETX',
+  '2:3': 'EXTSETY',
+  '2:15': 'EXTSTOPANIM',
+  '2:16': 'EXTSTARTANIM',
+  '2:17': 'EXTFORCEANIM',
+  '2:18': 'EXTFORCEDIR',
+  '2:19': 'EXTFORCESPEED',
+  '2:20': 'EXTRESTANIM',
+  '2:21': 'EXTRESTDIR',
+  '2:22': 'EXTRESTSPEED',
+  '2:23': 'EXTSETDIR',
+  '2:24': 'EXTDESTROY',
+  '2:25': 'EXTSHUFFLE',
+  '2:26': 'EXTHIDE',
+  '2:27': 'EXTSHOW',
+  '2:31': 'EXTSETVAR',
+  '2:32': 'EXTADDVAR',
+  '2:33': 'EXTSUBVAR',
+  '2:35': 'EXTSETFLAG',
+  '2:36': 'EXTCLRFLAG',
+  '2:40': 'EXTFORCEFRAME',
+  '2:41': 'EXTRESTFRAME',
+  '2:58': 'EXTSPRBACK',
+  '2:59': 'EXTMOVEBEFORE',
+};
+
 export function conditionName(objectType: number, id: number): string | null {
   return CONDITION_NAMES[`${objectType}:${id}`] ?? null;
 }
 
 export function actionName(objectType: number, id: number): string | null {
-  return ACTION_NAMES[`${objectType}:${id}`] ?? null;
+  const key = `${objectType}:${id}`;
+  return ACTION_NAMES[key] ?? ACTIVE_ACTION_NAMES[key] ?? null;
 }

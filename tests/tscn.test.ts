@@ -8,6 +8,9 @@ import {
   vec2,
   num,
   bool,
+  raw,
+  stringName,
+  subResource,
 } from '../src/godot/tscn.ts';
 
 describe('quote', () => {
@@ -109,6 +112,38 @@ describe('serializeScene', () => {
     });
     expect(text).toContain('[node name="Sprite" parent="Instance_0001" index="0"]');
     expect(text).toContain('offset = Vector2(-8, -16)');
+  });
+
+  it('writes sub-resources, StringName properties and pre-serialized values', () => {
+    const text = serializeScene({
+      extResources: [{ type: 'Texture2D', path: 'res://assets/images/a_0001.png', id: '1_a' }],
+      subResources: [
+        {
+          type: 'SpriteFrames',
+          id: '1_sf',
+          props: [['animations', raw('[{"name": "x"}]')]],
+        },
+      ],
+      nodes: [
+        { name: 'Root', type: 'Node2D' },
+        {
+          name: 'Sprite',
+          type: 'AnimatedSprite2D',
+          parent: '.',
+          props: [
+            ['sprite_frames', subResource('1_sf')],
+            ['animation', stringName('x')],
+            ['autoplay', stringName('x')],
+          ],
+        },
+      ],
+    });
+    expect(text).toContain('[gd_scene load_steps=3 format=3]');
+    expect(text).toContain('[sub_resource type="SpriteFrames" id="1_sf"]');
+    expect(text).toContain('animations = [{"name": "x"}]');
+    expect(text).toContain('sprite_frames = SubResource("1_sf")');
+    expect(text).toContain('animation = &"x"');
+    expect(text).toContain('autoplay = &"x"');
   });
 });
 

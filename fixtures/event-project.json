@@ -28,7 +28,51 @@
       "origin": [8, 16],
       "actionPoint": [22, 10],
       "frameIndex": 0,
-      "alterableValues": [0, 0, 0]
+      "alterableValues": [0, 0, 0],
+      "animations": [
+        {
+          "name": "idle",
+          "directions": [
+            {
+              "direction": 0,
+              "frames": ["image:1", "image:1"],
+              "minSpeed": 50,
+              "maxSpeed": 50,
+              "repeat": 0,
+              "repeatFrom": 0
+            },
+            {
+              "direction": 5,
+              "frames": ["image:1"],
+              "minSpeed": 100,
+              "maxSpeed": 100,
+              "repeat": 1,
+              "repeatFrom": 0
+            }
+          ]
+        },
+        {
+          "name": "run",
+          "directions": [
+            {
+              "direction": 0,
+              "frames": ["image:1", "image:1", "image:1"],
+              "minSpeed": 100,
+              "maxSpeed": 100,
+              "repeat": 1,
+              "repeatFrom": 0
+            },
+            {
+              "direction": 5,
+              "frames": ["image:1", "image:1"],
+              "minSpeed": 50,
+              "maxSpeed": 50,
+              "repeat": 0,
+              "repeatFrom": 0
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "object:9",
@@ -106,7 +150,37 @@
               "id": 23,
               "flags": 0,
               "parameterCount": 1,
-              "parameters": [{ "code": 29, "int": 5 }],
+              "parameters": [{ "code": 29, "int": 32 }],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 17,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [{ "code": 10, "short": 1 }],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 40,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [
+                {
+                  "code": 22,
+                  "comparison": 0,
+                  "expressions": [{ "objectType": -1, "id": 0, "dataSize": 10, "value": 1 }]
+                }
+              ],
+              "targetDefinitionId": "object:8"
+            },
+            {
+              "objectType": 2,
+              "id": 18,
+              "flags": 0,
+              "parameterCount": 1,
+              "parameters": [{ "code": 29, "int": 1 }],
               "targetDefinitionId": "object:8"
             },
             {

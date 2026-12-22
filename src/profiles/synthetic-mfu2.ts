@@ -23,7 +23,23 @@ export interface SyntheticFrame {
 
 export interface SyntheticAnimation {
   readonly name: string;
-  readonly directions: readonly { readonly images: readonly number[] }[];
+  readonly directions: readonly SyntheticAnimationDirection[];
+}
+
+export interface SyntheticAnimationDirection {
+  readonly images: readonly number[];
+  /** Direction slot recorded in the file; defaults to the array position. */
+  readonly direction?: number;
+  readonly minSpeed?: number;
+  readonly maxSpeed?: number;
+  readonly repeat?: number;
+  readonly repeatFrom?: number;
+}
+
+export interface SyntheticImage {
+  readonly handle?: number;
+  readonly width?: number;
+  readonly height?: number;
 }
 
 export interface SyntheticInstance {
@@ -97,6 +113,8 @@ export interface SyntheticOptions {
   readonly frames?: readonly SyntheticFrame[];
   readonly imageWidth?: number;
   readonly imageHeight?: number;
+  /** Image bank contents. Use handles that the animations reference. */
+  readonly images?: readonly SyntheticImage[];
   readonly globalValues?: readonly { readonly name: string; readonly type: 0 | 1 | 2; readonly value: number | string }[];
   readonly extensions?: readonly SyntheticExtension[];
   /**
@@ -197,24 +215,14 @@ function writePalette(writer: Writer): void {
   writer.u16(0); // no entries
 }
 
-function writeImageBank(writer: Writer, options: { width: number; height: number }): void {
-  writer.ascii('AGMI');
-  writer.i32(0);
-  writePalette(writer);
-
-  if (options.width <= 0 || options.height <= 0) {
-    writer.u32(0);
-    return;
-  }
-
-  writer.u32(1);
-  const dataSize = options.width * options.height * 4;
-  writer.u32(1); // handle
+function writeImage(writer: Writer, handle: number, width: number, height: number): void {
+  const dataSize = width * height * 4;
+  writer.u32(handle);
   writer.u32(0); // checksum
   writer.u32(1); // references
   writer.u32(dataSize);
-  writer.i16(options.width);
-  writer.i16(options.height);
+  writer.i16(width);
+  writer.i16(height);
   writer.u8(8); // RGBA8888
   writer.u8(0); // flags
   writer.u16(0); // padding
@@ -225,9 +233,9 @@ function writeImageBank(writer: Writer, options: { width: number; height: number
   writer.u8(0).u8(0).u8(0).u8(0); // transparent colour
 
   const pixels = new Uint8Array(dataSize);
-  for (let y = 0; y < options.height; y += 1) {
-    for (let x = 0; x < options.width; x += 1) {
-      const offset = (y * options.width + x) * 4;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
       const checker = (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0;
       pixels[offset] = checker ? 0x2f : 0x8f;
       pixels[offset + 1] = checker ? 0x6f : 0xd6;
@@ -236,6 +244,26 @@ function writeImageBank(writer: Writer, options: { width: number; height: number
     }
   }
   writer.push(pixels);
+}
+
+function writeImageBank(
+  writer: Writer,
+  images: readonly SyntheticImage[],
+  defaultWidth: number,
+  defaultHeight: number,
+): void {
+  writer.ascii('AGMI');
+  writer.i32(0);
+  writePalette(writer);
+  writer.u32(images.length);
+  for (const [index, image] of images.entries()) {
+    writeImage(
+      writer,
+      image.handle ?? index + 1,
+      image.width ?? defaultWidth,
+      image.height ?? defaultHeight,
+    );
+  }
 }
 
 /** COICommon: flags, background, qualifiers, alterable lists, movements/behaviours, fades. */
@@ -272,13 +300,13 @@ function writeAnimations(writer: Writer, animations: readonly SyntheticAnimation
     writer.cstring(animation.name, unicode);
     writer.u32(animation.directions.length);
     for (const [directionIndex, direction] of animation.directions.entries()) {
-      writer.u32(directionIndex); // direction
-      writer.u32(0); // minimum speed
-      writer.u32(0); // maximum speed
-      writer.u32(0); // repeat
-      writer.u32(0); // repeat from
+      writer.i32(direction.direction ?? directionIndex);
+      writer.i32(direction.minSpeed ?? 0);
+      writer.i32(direction.maxSpeed ?? 0);
+      writer.i32(direction.repeat ?? 0);
+      writer.i32(direction.repeatFrom ?? 0);
       writer.u32(direction.images.length);
-      for (const image of direction.images) writer.u32(image);
+      for (const image of direction.images) writer.i32(image);
     }
   }
 }
@@ -438,7 +466,14 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   writer.ascii('AGMI').i32(0); // icons
   writePalette(writer);
   writer.u32(0);
-  writeImageBank(writer, { width: options.imageWidth ?? 16, height: options.imageHeight ?? 16 });
+  const defaultWidth = options.imageWidth ?? 16;
+  const defaultHeight = options.imageHeight ?? 16;
+  const images =
+    options.images ??
+    (defaultWidth > 0 && defaultHeight > 0
+      ? [{ handle: 1, width: defaultWidth, height: defaultHeight }]
+      : []);
+  writeImageBank(writer, images, defaultWidth, defaultHeight);
 
   // Duplicate name, author, duplicate description, copyright, company, version.
   writer.cstring(name, unicode);

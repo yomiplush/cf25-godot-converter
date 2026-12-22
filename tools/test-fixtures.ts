@@ -48,6 +48,17 @@ interface GodotNode {
   readonly markerPosition?: readonly [number, number];
   readonly centered?: boolean;
   readonly texture?: string;
+  readonly spriteFrames?: {
+    readonly animation: string;
+    readonly frame: number;
+    readonly animations: readonly {
+      readonly name: string;
+      readonly frameCount: number;
+      readonly speed: number;
+      readonly loop: boolean;
+      readonly textures: readonly string[];
+    }[];
+  };
 }
 
 interface GodotDump {
@@ -138,8 +149,63 @@ function compareScene(
     }
     compareVector(problems, `${path} position`, expected.position, actual.position);
     compareVector(problems, `${path} offset`, expected.offset, actual.offset);
+    if (expected.centered !== undefined && actual.centered !== expected.centered) {
+      problems.push(`${path}: expected centered=${String(expected.centered)} but Godot reports ${String(actual.centered)}`);
+    }
     if (expected.texturePath !== undefined && actual.texture !== expected.texturePath) {
       problems.push(`${path}: expected texture ${expected.texturePath} but Godot loaded ${actual.texture ?? 'none'}`);
+    }
+    if (expected.spriteFrames !== undefined) {
+      const frames = actual.spriteFrames;
+      if (frames === undefined) {
+        problems.push(`${path}: expected AnimatedSprite2D/SpriteFrames data but Godot reported none`);
+        continue;
+      }
+      if (frames.animation !== expected.spriteFrames.initialAnimation) {
+        problems.push(
+          `${path}: expected initial animation ${expected.spriteFrames.initialAnimation} but Godot reports ${frames.animation}`,
+        );
+      }
+      if (frames.frame !== expected.spriteFrames.initialFrame) {
+        problems.push(
+          `${path}: expected initial frame ${expected.spriteFrames.initialFrame} but Godot reports ${frames.frame}`,
+        );
+      }
+      // Godot stores SpriteFrames animations in a name-sorted map, so only the
+      // set of names is stable; frame order inside each animation is not.
+      const expectedNames = expected.spriteFrames.animations
+        .map((animation) => animation.name)
+        .sort();
+      const actualNames = frames.animations.map((animation) => animation.name).sort();
+      if (expectedNames.join('\n') !== actualNames.join('\n')) {
+        problems.push(
+          `${path}: expected SpriteFrames animations [${expectedNames.join(', ')}] but Godot loaded [${actualNames.join(', ')}]`,
+        );
+      }
+      for (const expectedAnimation of expected.spriteFrames.animations) {
+        const actualAnimation = frames.animations.find((animation) => animation.name === expectedAnimation.name);
+        if (actualAnimation === undefined) continue;
+        if (actualAnimation.frameCount !== expectedAnimation.textures.length) {
+          problems.push(
+            `${path}/${expectedAnimation.name}: expected ${expectedAnimation.textures.length} frame(s) but Godot reports ${actualAnimation.frameCount}`,
+          );
+        }
+        if (Math.abs(actualAnimation.speed - expectedAnimation.fps) > 0.001) {
+          problems.push(
+            `${path}/${expectedAnimation.name}: expected speed ${expectedAnimation.fps} but Godot reports ${actualAnimation.speed}`,
+          );
+        }
+        if (actualAnimation.loop !== expectedAnimation.loop) {
+          problems.push(
+            `${path}/${expectedAnimation.name}: expected loop=${String(expectedAnimation.loop)} but Godot reports ${String(actualAnimation.loop)}`,
+          );
+        }
+        if (actualAnimation.textures.join('\n') !== expectedAnimation.textures.join('\n')) {
+          problems.push(
+            `${path}/${expectedAnimation.name}: textures ${actualAnimation.textures.join(', ')} do not match the IR order`,
+          );
+        }
+      }
     }
   }
 }
@@ -149,6 +215,10 @@ interface RuntimeStateExpectation {
   readonly vars?: Readonly<Record<string, number>>;
   readonly flags?: number;
   readonly direction?: number;
+  readonly forcedDirection?: number;
+  readonly animation?: number;
+  readonly animationName?: string;
+  readonly frame?: number;
   readonly counter?: number;
 }
 
@@ -299,6 +369,30 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
       if (expected.direction !== undefined && Number(actual['direction']) !== expected.direction) {
         problems.push(`${expected.instanceId} direction: expected ${expected.direction}, got ${String(actual['direction'])}`);
       }
+      if (
+        expected.forcedDirection !== undefined &&
+        Number(actual['forcedDirection']) !== expected.forcedDirection
+      ) {
+        problems.push(
+          `${expected.instanceId} forcedDirection: expected ${expected.forcedDirection}, got ${String(actual['forcedDirection'])}`,
+        );
+      }
+      if (expected.animation !== undefined && Number(actual['animation']) !== expected.animation) {
+        problems.push(
+          `${expected.instanceId} animation: expected ${expected.animation}, got ${String(actual['animation'])}`,
+        );
+      }
+      if (
+        expected.animationName !== undefined &&
+        String(actual['animationName']) !== expected.animationName
+      ) {
+        problems.push(
+          `${expected.instanceId} animationName: expected ${expected.animationName}, got ${String(actual['animationName'])}`,
+        );
+      }
+      if (expected.frame !== undefined && Number(actual['frame']) !== expected.frame) {
+        problems.push(`${expected.instanceId} frame: expected ${expected.frame}, got ${String(actual['frame'])}`);
+      }
       if (expected.counter !== undefined && Number(actual['counter']) !== expected.counter) {
         problems.push(`${expected.instanceId} counter: expected ${expected.counter}, got ${String(actual['counter'])}`);
       }
@@ -347,12 +441,86 @@ async function main(): Promise<void> {
     label: 'event-ir',
     outcome: eventDemo,
     runtimeExpectation: [
-      { instanceId: 'frame:2/instance:17', vars: { '0': 42 }, flags: 2, direction: 5 },
+      {
+        instanceId: 'frame:2/instance:17',
+        vars: { '0': 42 },
+        flags: 2,
+        direction: 5,
+        forcedDirection: 0,
+        animation: 1,
+        animationName: 'anim_1_run_dir_0',
+        frame: 1,
+      },
       { instanceId: 'frame:2/instance:18', counter: 7 },
     ],
   });
 
-  const synthetic = await convertMfu2Document(buildSyntheticMfu2(), { demo: false });
+  const synthetic = await convertMfu2Document(
+    buildSyntheticMfu2({
+      images: [
+        { handle: 1, width: 16, height: 16 },
+        { handle: 2, width: 8, height: 8 },
+      ],
+      frames: [
+        {
+          name: 'Animated stage',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 10,
+              name: 'Animated',
+              animations: [
+                {
+                  name: 'idle',
+                  directions: [
+                    {
+                      direction: 0,
+                      images: [1, 2, 1],
+                      minSpeed: 50,
+                      maxSpeed: 50,
+                      repeat: 0,
+                    },
+                    {
+                      direction: 3,
+                      images: [2],
+                      minSpeed: 0,
+                      maxSpeed: 0,
+                      repeat: 1,
+                    },
+                  ],
+                },
+                {
+                  name: 'shoot',
+                  directions: [
+                    {
+                      direction: 0,
+                      images: [2, 1],
+                      minSpeed: 100,
+                      maxSpeed: 100,
+                      repeat: 1,
+                    },
+                    {
+                      direction: 16,
+                      images: [1, 1, 2],
+                      minSpeed: 20,
+                      maxSpeed: 20,
+                      repeat: 2,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          instances: [{ objectHandle: 10, x: 100, y: 80 }],
+        },
+      ],
+    }),
+    { demo: false },
+  );
   if (!synthetic.ok) fail(`synthetic MFU2 failed: ${JSON.stringify(synthetic.issues)}`);
   cases.push({ label: 'synthetic-mfu2', outcome: synthetic });
 

@@ -99,6 +99,11 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 		entry["offset"] = [_round(sprite.offset.x), _round(sprite.offset.y)]
 		entry["centered"] = sprite.centered
 		entry["texture"] = sprite.texture.resource_path if sprite.texture != null else ""
+	if node is AnimatedSprite2D:
+		var animated := node as AnimatedSprite2D
+		entry["offset"] = [_round(animated.offset.x), _round(animated.offset.y)]
+		entry["centered"] = animated.centered
+		entry["spriteFrames"] = _dump_sprite_frames(animated)
 	if node is Marker2D:
 		var marker := node as Marker2D
 		entry["markerPosition"] = [_round(marker.position.x), _round(marker.position.y)]
@@ -117,6 +122,28 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 	out.append(entry)
 	for child in node.get_children():
 		_dump(child, node_path, out)
+
+
+func _dump_sprite_frames(animated: AnimatedSprite2D) -> Dictionary:
+	var animations: Array = []
+	if animated.sprite_frames != null:
+		for name in animated.sprite_frames.get_animation_names():
+			var textures: Array = []
+			for index in range(animated.sprite_frames.get_frame_count(name)):
+				var texture := animated.sprite_frames.get_frame_texture(name, index)
+				textures.append(texture.resource_path if texture != null else "")
+			animations.append({
+				"name": str(name),
+				"frameCount": animated.sprite_frames.get_frame_count(name),
+				"speed": snappedf(animated.sprite_frames.get_animation_speed(name), 0.001),
+				"loop": animated.sprite_frames.get_animation_loop(name),
+				"textures": textures,
+			})
+	return {
+		"animation": str(animated.animation),
+		"frame": animated.frame,
+		"animations": animations,
+	}
 
 
 func _round(value: float) -> float:

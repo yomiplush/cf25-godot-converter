@@ -15,6 +15,8 @@
 import { issue, type Issue } from '../core/diagnostics.ts';
 import type { RgbaImage } from '../convert/png.ts';
 import type {
+  ActiveAnimationDirectionIR,
+  ActiveAnimationIR,
   ActiveDefinitionIR,
   AssetIR,
   DefinitionIR,
@@ -70,7 +72,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const images = new Map<string, RgbaImage>();
   const imageById = new Map(project.banks.images.map((image) => [image.handle, image]));
   const assets: AssetIR[] = [];
-  const assetByImage = new Map<number, AssetIR>();
+  const assetByImage = new Map<number, AssetIR | null>();
   const definitions: DefinitionIR[] = [];
   const instances: InstanceIR[] = [];
   const frames: FrameIR[] = [];
@@ -315,18 +317,192 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   return { ir, images, issues, preserved, reports };
 }
 
+function clampAnimationSpeed(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.trunc(value)));
+}
+
+function sanitizeAnimationDirection(value: number): number | undefined {
+  if (!Number.isInteger(value) || value < 0 || value > 31) return undefined;
+  return value;
+}
+
+function sanitizeAnimationRepeat(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.min(Math.trunc(value), 65535);
+}
+
+function sanitizeAnimationRepeatFrom(value: number, frameCount: number): number {
+  if (!Number.isFinite(value) || value < 0 || frameCount <= 0) return 0;
+  return Math.min(Math.trunc(value), frameCount - 1);
+}
+
+function resolveImageAsset(
+  handle: number,
+  object: ObjectRecord,
+  imageById: ReadonlyMap<number, ImageRecord>,
+  bytes: Uint8Array,
+  images: Map<string, RgbaImage>,
+  assetByImage: Map<number, AssetIR | null>,
+  assets: AssetIR[],
+  issues: Issue[],
+): AssetIR | null {
+  if (assetByImage.has(handle)) return assetByImage.get(handle) ?? null;
+  const record = imageById.get(handle);
+  if (record === undefined) {
+    issues.push(
+      issue(
+        'E_UNRESOLVED_REFERENCE',
+        { path: object.name, target: `image:${handle}` },
+        { sourceId: `object:${object.handle}` },
+      ),
+    );
+    assetByImage.set(handle, null);
+    return null;
+  }
+  const decoded = decodeMfaImage(bytes, record);
+  if (!decoded.ok) {
+    issues.push(
+      issue(
+        'E_ASSET_UNSUPPORTED',
+        { path: `${object.name} (${decoded.reason})` },
+        { sourceId: `image:${handle}` },
+      ),
+    );
+    assetByImage.set(handle, null);
+    return null;
+  }
+  const asset: AssetIR = {
+    id: `image:${handle}`,
+    kind: 'image',
+    width: decoded.image.width,
+    height: decoded.image.height,
+    source: { kind: 'decoded', ref: `mfa:${handle}` },
+  };
+  images.set(asset.id, decoded.image);
+  assets.push(asset);
+  assetByImage.set(handle, asset);
+  return asset;
+}
+
 function buildDefinition(
   object: ObjectRecord,
   frameId: string,
   imageById: ReadonlyMap<number, ImageRecord>,
   bytes: Uint8Array,
   images: Map<string, RgbaImage>,
-  assetByImage: Map<number, AssetIR>,
+  assetByImage: Map<number, AssetIR | null>,
   assets: AssetIR[],
   issues: Issue[],
 ): DefinitionIR | null {
-  const imageHandle = object.imageHandles[0];
-  if (imageHandle === undefined) {
+  let animations: ActiveAnimationIR[] | undefined;
+  let initialAsset: AssetIR | undefined;
+  let initialRecord: ImageRecord | undefined;
+  const definitionId = `${frameId}/object:${object.handle}`;
+
+  if (object.animations.length > 0) {
+    const convertedAnimations: ActiveAnimationIR[] = [];
+    let skippedDirections = 0;
+    for (const animation of object.animations) {
+      const directions: ActiveAnimationDirectionIR[] = [];
+      for (const direction of animation.directions) {
+        const sanitizedDirection = sanitizeAnimationDirection(direction.direction);
+        if (sanitizedDirection === undefined) {
+          skippedDirections += 1;
+          continue;
+        }
+        const frames: string[] = [];
+        for (const handle of direction.frames) {
+          const asset = resolveImageAsset(
+            handle,
+            object,
+            imageById,
+            bytes,
+            images,
+            assetByImage,
+            assets,
+            issues,
+          );
+          if (asset === null) continue;
+          frames.push(asset.id);
+          if (initialAsset === undefined) {
+            initialAsset = asset;
+            initialRecord = imageById.get(handle);
+          }
+        }
+        const minSpeed = clampAnimationSpeed(direction.minSpeed);
+        const maxSpeed = clampAnimationSpeed(direction.maxSpeed);
+        const repeat = sanitizeAnimationRepeat(direction.repeat);
+        const repeatFrom = sanitizeAnimationRepeatFrom(direction.repeatFrom, frames.length);
+        if (minSpeed !== direction.minSpeed || maxSpeed !== direction.maxSpeed) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'animation-speed-clamped' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        if (repeat !== direction.repeat) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'animation-repeat-clamped' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        if (repeatFrom !== direction.repeatFrom) {
+          issues.push(
+            issue(
+              'W_APPROXIMATE',
+              { effect: 'animation-repeat-from-clamped' },
+              { sourceId: definitionId },
+            ),
+          );
+        }
+        directions.push({
+          direction: sanitizedDirection,
+          frames,
+          minSpeed,
+          maxSpeed,
+          repeat,
+          repeatFrom,
+        });
+      }
+      convertedAnimations.push({ name: animation.name, directions });
+    }
+    if (skippedDirections > 0) {
+      issues.push(
+        issue(
+          'W_UNSUPPORTED_ELEMENT',
+          { count: skippedDirections, element: 'animation-directions-outside-0-31' },
+          { sourceId: definitionId },
+        ),
+      );
+    }
+    animations = convertedAnimations;
+  } else {
+    const imageHandle = object.imageHandles[0];
+    if (imageHandle !== undefined) {
+      const asset = resolveImageAsset(
+        imageHandle,
+        object,
+        imageById,
+        bytes,
+        images,
+        assetByImage,
+        assets,
+        issues,
+      );
+      if (asset !== null) {
+        initialAsset = asset;
+        initialRecord = imageById.get(imageHandle);
+      }
+    }
+  }
+
+  if (initialAsset === undefined || initialRecord === undefined) {
     // Objects without artwork still have a place in the scene when they draw
     // text; Fusion's renderer is replaced by a Label (an approximation).
     const labelText =
@@ -340,7 +516,7 @@ function buildDefinition(
       // keep the unsupported warning.
       if (object.type === 1 || object.type === 2 || object.type >= 32) {
         return {
-          id: `${frameId}/object:${object.handle}`,
+          id: definitionId,
           kind: 'empty',
           name: object.name,
           sourceType: object.typeName,
@@ -350,7 +526,7 @@ function buildDefinition(
     }
     const box = object.textSize ?? [160, 24];
     const definition: TextDefinitionIR = {
-      id: `${frameId}/object:${object.handle}`,
+      id: definitionId,
       kind: 'text',
       name: object.name,
       text: labelText,
@@ -362,50 +538,19 @@ function buildDefinition(
     };
     return definition;
   }
-  const record = imageById.get(imageHandle);
-  if (record === undefined) {
-    issues.push(
-      issue('E_UNRESOLVED_REFERENCE', { path: object.name, target: `image:${imageHandle}` }, { sourceId: `object:${object.handle}` }),
-    );
-    return null;
-  }
-
-  let asset = assetByImage.get(imageHandle);
-  if (asset === undefined) {
-    const decoded = decodeMfaImage(bytes, record);
-    if (!decoded.ok) {
-      issues.push(
-        issue(
-          'E_ASSET_UNSUPPORTED',
-          { path: `${object.name} (${decoded.reason})` },
-          { sourceId: `image:${imageHandle}` },
-        ),
-      );
-      return null;
-    }
-    asset = {
-      id: `image:${imageHandle}`,
-      kind: 'image',
-      width: decoded.image.width,
-      height: decoded.image.height,
-      source: { kind: 'decoded', ref: `mfa:${imageHandle}` },
-    };
-    images.set(asset.id, decoded.image);
-    assets.push(asset);
-    assetByImage.set(imageHandle, asset);
-  }
 
   const definition: ActiveDefinitionIR = {
-    id: `${frameId}/object:${object.handle}`,
+    id: definitionId,
     kind: 'active',
     name: object.name,
-    assetId: asset.id,
-    origin: [record.hotspot[0], record.hotspot[1]],
-    actionPoint: [record.actionPoint[0], record.actionPoint[1]],
+    assetId: initialAsset.id,
+    origin: [initialRecord.hotspot[0], initialRecord.hotspot[1]],
+    actionPoint: [initialRecord.actionPoint[0], initialRecord.actionPoint[1]],
     frameIndex: 0,
     ...(object.alterableValues === undefined
       ? {}
       : { alterableValues: object.alterableValues }),
+    ...(animations === undefined ? {} : { animations }),
   };
   return definition;
 }

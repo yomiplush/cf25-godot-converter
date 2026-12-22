@@ -12,6 +12,7 @@ import type { DefinitionIR, FrameIR, ProjectIR, Vec2 } from '../ir/types.ts';
 import { applyColorKey, encodePng, generateImage, type RgbaImage } from '../convert/png.ts';
 import { analyzeProjectEvents } from '../events/semantics.ts';
 import { buildEventRuntimeData, type RuntimeLayout } from '../events/runtime-data.ts';
+import { planActiveAnimations, type PlannedAnimation } from './animations.ts';
 import {
   EVENT_DATA_PATH,
   EVENT_RUNTIME_GD,
@@ -23,10 +24,15 @@ import {
   color,
   str,
   extResource,
+  formatNumber,
   num,
+  quote,
+  raw,
   resourceId,
   serializeProjectSettings,
   serializeScene,
+  stringName,
+  subResource,
   vec2,
   type ExtResource,
   type PropValue,
@@ -53,8 +59,25 @@ export interface ExpectedNode {
   readonly position?: Vec2;
   readonly offset?: Vec2;
   readonly texturePath?: string;
+  /** SpriteFrames facts, only set on AnimatedSprite2D nodes. */
+  readonly spriteFrames?: ExpectedSpriteFrames;
+  /** Sprite2D/AnimatedSprite2D `centered`, when the expectation knows it. */
+  readonly centered?: boolean;
   /** 0-based index among siblings; draw order is tree order. */
   readonly siblingIndex: number;
+}
+
+export interface ExpectedSpriteAnimation {
+  readonly name: string;
+  readonly textures: readonly string[];
+  readonly fps: number;
+  readonly loop: boolean;
+}
+
+export interface ExpectedSpriteFrames {
+  readonly animations: readonly ExpectedSpriteAnimation[];
+  readonly initialAnimation: string;
+  readonly initialFrame: number;
 }
 
 export interface ProjectBuild {
@@ -103,6 +126,30 @@ function definitionNodeName(position: number): string {
 
 function toColorChannel(value: number): number {
   return Math.round((value / 255) * 1000) / 1000;
+}
+
+function serializeSpriteFrames(
+  plans: readonly PlannedAnimation[],
+  extIdByAsset: ReadonlyMap<string, string>,
+): string {
+  const entries = plans.map((plan) => {
+    const frames = plan.frames
+      .map((assetId) => {
+        const extId = extIdByAsset.get(assetId);
+        if (extId === undefined) {
+          throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: assetId });
+        }
+        return `{"duration": 1.0, "texture": ExtResource(${quote(extId)})}`;
+      })
+      .join(', ');
+    return `{
+"frames": [${frames}],
+"loop": ${plan.loop ? 'true' : 'false'},
+"name": ${quote(plan.name)},
+"speed": ${formatNumber(plan.fps)}
+}`;
+  });
+  return `[${entries.join(', ')}]`;
 }
 
 function offsetFor(origin: Vec2): Vec2 {
@@ -221,21 +268,129 @@ export function buildGodotProject(
       });
       continue;
     }
-    const assetIndex = assetOrder.get(definition.assetId);
-    if (assetIndex === undefined) {
-      throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
-    }
     const used = new Set<string>();
-    const texturePath = `res://assets/images/${assetFileName(assetIndex)}`;
     const scenePath = `res://objects/${definitionFileName(index)}`;
     definitionSceneById.set(definition.id, scenePath);
-
-    const textureId = resourceId('Texture2D', texturePath, used);
     const rootName = definitionNodeName(index);
     const actionPointOffset: Vec2 = [
       definition.actionPoint[0] - definition.origin[0],
       definition.actionPoint[1] - definition.origin[1],
     ];
+    const plans = planActiveAnimations(definition, ir.frameRate);
+    if (plans.length > 0) {
+      const initialPlan = plans[0];
+      if (initialPlan === undefined) {
+        throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.id });
+      }
+      const extResources: ExtResource[] = [];
+      const extIdByAsset = new Map<string, string>();
+      for (const plan of plans) {
+        for (const assetId of plan.frames) {
+          if (extIdByAsset.has(assetId)) continue;
+          const path = assetPathById.get(assetId);
+          if (path === undefined) {
+            throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: assetId });
+          }
+          const id = resourceId('Texture2D', path, used);
+          extResources.push({ type: 'Texture2D', path, id });
+          extIdByAsset.set(assetId, id);
+        }
+      }
+      const spriteFramesId = resourceId('SpriteFrames', definition.id, used);
+      const approximateRepeat = plans.some(
+        (plan) => plan.repeat > 1 || plan.repeatFrom > 0,
+      );
+      if (approximateRepeat) {
+        // SpriteFrames has a boolean loop and no repeat count or restart
+        // frame. repeat 0 (forever) and repeat 1 (once) are exact; other
+        // counts are emitted as one pass and reported here.
+        issues.push(
+          issue(
+            'W_APPROXIMATE',
+            { effect: 'animation-repeat-or-repeat-from' },
+            { sourceId: definition.id },
+          ),
+        );
+      }
+      // Fusion animations start at frame 0. `frameIndex` remains the static
+      // fallback for IR documents without animation data.
+      const initialFrame = 0;
+      const text = serializeScene({
+        extResources,
+        subResources: [
+          {
+            type: 'SpriteFrames',
+            id: spriteFramesId,
+            props: [['animations', raw(serializeSpriteFrames(plans, extIdByAsset))]],
+          },
+        ],
+        nodes: [
+          { name: rootName, type: 'Node2D' },
+          {
+            name: 'Sprite',
+            type: 'AnimatedSprite2D',
+            parent: '.',
+            props: [
+              ['sprite_frames', subResource(spriteFramesId)],
+              ['animation', stringName(initialPlan.name)],
+              ['autoplay', stringName(initialPlan.name)],
+              ['frame', num(initialFrame)],
+              ['centered', bool(false)],
+              ['offset', vec2(...offsetFor(definition.origin))],
+            ],
+          },
+          {
+            name: 'ActionPoint',
+            type: 'Marker2D',
+            parent: '.',
+            props: [['position', vec2(...actionPointOffset)]],
+          },
+        ],
+      });
+      files.push({
+        path: `game/objects/${definitionFileName(index)}`,
+        bytes: encodeText(text),
+        mediaType: 'text/plain',
+        sourceIds: [definition.id],
+        state: approximateRepeat ? 'approximate' : 'native',
+      });
+      expectations.push({
+        scenePath,
+        nodes: [
+          { path: rootName, type: 'Node2D', siblingIndex: 0 },
+          {
+            path: `${rootName}/Sprite`,
+            type: 'AnimatedSprite2D',
+            offset: offsetFor(definition.origin),
+            centered: false,
+            spriteFrames: {
+              animations: plans.map((plan) => ({
+                name: plan.name,
+                textures: plan.frames.map((assetId) => assetPathById.get(assetId) ?? ''),
+                fps: plan.fps,
+                loop: plan.loop,
+              })),
+              initialAnimation: initialPlan.name,
+              initialFrame,
+            },
+            siblingIndex: 0,
+          },
+          {
+            path: `${rootName}/ActionPoint`,
+            type: 'Marker2D',
+            position: actionPointOffset,
+            siblingIndex: 1,
+          },
+        ],
+      });
+      continue;
+    }
+    const assetIndex = assetOrder.get(definition.assetId);
+    if (assetIndex === undefined) {
+      throw new DiagnosticError('E_UNRESOLVED_REFERENCE', { target: definition.assetId });
+    }
+    const texturePath = `res://assets/images/${assetFileName(assetIndex)}`;
+    const textureId = resourceId('Texture2D', texturePath, used);
 
     const text = serializeScene({
       extResources: [{ type: 'Texture2D', path: texturePath, id: textureId }],
@@ -276,6 +431,7 @@ export function buildGodotProject(
           path: `${rootName}/Sprite`,
           type: 'Sprite2D',
           offset: offsetFor(definition.origin),
+          centered: false,
           texturePath,
           siblingIndex: 0,
         },
@@ -514,11 +670,17 @@ function buildFrameScene(
         });
       }
 
+      const animated =
+        definition.kind === 'active' &&
+        planActiveAnimations(definition, ir.frameRate).length > 0;
       expectedNodes.push({
         path: `${rootName}/${nodePath}/Sprite`,
-        type: 'Sprite2D',
+        type: animated ? 'AnimatedSprite2D' : 'Sprite2D',
         offset: offsetFor(origin),
-        texturePath: context.assetPathById.get(definition.assetId) ?? '',
+        centered: false,
+        ...(animated
+          ? {}
+          : { texturePath: context.assetPathById.get(definition.assetId) ?? '' }),
         siblingIndex: 0,
       });
     }

@@ -68,6 +68,31 @@ export interface GeneratedCheckerSource {
 
 export type DefinitionIR = ActiveDefinitionIR | TextDefinitionIR | EmptyDefinitionIR;
 
+/**
+ * One direction of one Fusion animation, after image handles were resolved to
+ * asset ids. Fusion addresses directions as 0..31; records can be sparse and
+ * the stored `direction` is authoritative, not the array position.
+ */
+export interface ActiveAnimationDirectionIR {
+  readonly direction: number;
+  /** Asset ids in playback order. A direction may legitimately have no frames. */
+  readonly frames: readonly string[];
+  /** Fusion animation speed percentages (0..100) at the low/high movement speed. */
+  readonly minSpeed: number;
+  readonly maxSpeed: number;
+  /** 0 loops forever; a positive value is the number of passes before stopping. */
+  readonly repeat: number;
+  /** Frame index playback jumps back to when a pass ends. */
+  readonly repeatFrom: number;
+}
+
+export interface ActiveAnimationIR {
+  /** Fusion animation name; may be empty or duplicated in real projects. */
+  readonly name: string;
+  /** Directions in file order. Empty directions are preserved. */
+  readonly directions: readonly ActiveAnimationDirectionIR[];
+}
+
 export interface ActiveDefinitionIR {
   readonly id: string;
   readonly kind: 'active';
@@ -77,8 +102,18 @@ export interface ActiveDefinitionIR {
   readonly origin: Vec2;
   /** Fusion action point in image pixels; emitted as Marker2D. */
   readonly actionPoint: Vec2;
-  /** Displayed frame of the animation; P3 replaces this with full animations. */
+  /**
+   * Displayed frame for a static Sprite2D. When `animations` is present the
+   * AnimatedSprite2D starts at frame 0 and this field is only a fallback for
+   * older IR documents without animation data.
+   */
   readonly frameIndex: number;
+  /**
+   * Full Fusion animation data. Array order is the animation index and
+   * directions keep their stored direction slot. Optional so IR documents written before
+   * P3 stay valid and so a plain static sprite still has a compact form.
+   */
+  readonly animations?: readonly ActiveAnimationIR[];
   /**
    * Initial alterable values read from the source object, when the reader
    * could decode them. Event actions and conditions treat missing entries

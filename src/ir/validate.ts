@@ -11,6 +11,8 @@ import { issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
 import {
   IR_SCHEMA_VERSION,
+  type ActiveAnimationDirectionIR,
+  type ActiveAnimationIR,
   type EventCreateIR,
   type EventExpressionIR,
   type EventIR,
@@ -67,6 +69,30 @@ function readString(
     return null;
   }
   if (new TextEncoder().encode(value).length > maxBytes) {
+    collector.fail('E_LIMIT_EXCEEDED', { path, limit: 'maxPathBytes' }, `ir:${path}`);
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) {
+    collector.fail('E_IR_INVALID', { path, expected: 'no control characters' }, `ir:${path}`);
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Animation names are user-controlled strings that may be empty or duplicated
+ * (Fusion allows both), so they use a relaxed version of readString.
+ */
+function readAnimationName(
+  value: unknown,
+  collector: Collector,
+  path: string,
+): string | null {
+  if (typeof value !== 'string') {
+    collector.fail('E_IR_INVALID', { path, expected: 'string' }, `ir:${path}`);
+    return null;
+  }
+  if (new TextEncoder().encode(value).length > limitValue('maxPathBytes')) {
     collector.fail('E_LIMIT_EXCEEDED', { path, limit: 'maxPathBytes' }, `ir:${path}`);
     return null;
   }
@@ -438,6 +464,97 @@ function readEvents(
   return events;
 }
 
+function readActiveAnimations(
+  value: unknown,
+  collector: Collector,
+  path: string,
+  assetIds: ReadonlySet<string>,
+): ActiveAnimationIR[] | null {
+  const raw = readArray(value, collector, path);
+  if (raw === null) return null;
+  const animations: ActiveAnimationIR[] = [];
+  for (const [animationIndex, entry] of raw.entries()) {
+    const animationPath = `${path}[${animationIndex}]`;
+    if (!isRecord(entry)) {
+      collector.fail('E_IR_INVALID', { path: animationPath, expected: 'object' }, `ir:${animationPath}`);
+      continue;
+    }
+    const name = readAnimationName(entry['name'], collector, `${animationPath}.name`);
+    const rawDirections = readArray(entry['directions'], collector, `${animationPath}.directions`) ?? [];
+    const directions: ActiveAnimationDirectionIR[] = [];
+    for (const [directionIndex, directionEntry] of rawDirections.entries()) {
+      const directionPath = `${animationPath}.directions[${directionIndex}]`;
+      if (!isRecord(directionEntry)) {
+        collector.fail('E_IR_INVALID', { path: directionPath, expected: 'object' }, `ir:${directionPath}`);
+        continue;
+      }
+      const direction = readInt(
+        directionEntry['direction'],
+        collector,
+        `${directionPath}.direction`,
+        0,
+        31,
+      );
+      const minSpeed = readInt(
+        directionEntry['minSpeed'],
+        collector,
+        `${directionPath}.minSpeed`,
+        0,
+        100,
+      );
+      const maxSpeed = readInt(
+        directionEntry['maxSpeed'],
+        collector,
+        `${directionPath}.maxSpeed`,
+        0,
+        100,
+      );
+      const repeat = readInt(
+        directionEntry['repeat'],
+        collector,
+        `${directionPath}.repeat`,
+        0,
+        65535,
+      );
+      const repeatFrom = readInt(
+        directionEntry['repeatFrom'],
+        collector,
+        `${directionPath}.repeatFrom`,
+        0,
+        4095,
+      );
+      const rawFrames = readArray(directionEntry['frames'], collector, `${directionPath}.frames`) ?? [];
+      const frames: string[] = [];
+      for (const [frameIndex, frameEntry] of rawFrames.entries()) {
+        const framePath = `${directionPath}.frames[${frameIndex}]`;
+        const frameId = readString(frameEntry, collector, framePath, 128);
+        if (frameId === null) continue;
+        if (!assetIds.has(frameId)) {
+          collector.fail(
+            'E_UNRESOLVED_REFERENCE',
+            { path: framePath, target: frameId },
+            `ir:${framePath}`,
+          );
+          continue;
+        }
+        frames.push(frameId);
+      }
+      if (
+        direction === null ||
+        minSpeed === null ||
+        maxSpeed === null ||
+        repeat === null ||
+        repeatFrom === null
+      ) {
+        continue;
+      }
+      directions.push({ direction, frames, minSpeed, maxSpeed, repeat, repeatFrom });
+    }
+    if (name !== null) animations.push({ name, directions });
+  }
+  return animations;
+}
+
 export function parseIrDocument(text: string): IrValidation {
   let document: unknown;
   try {
@@ -545,6 +662,8 @@ export function validateIr(document: unknown): IrValidation {
   }
 
   const definitionIds: string[] = [];
+  const animationsByDefinition = new Map<number, ActiveAnimationIR[]>();
+  const assetIdSet = new Set(assetIds);
   for (const [index, entry] of definitions.entries()) {
     const path = `definitions[${index}]`;
     if (!isRecord(entry)) {
@@ -588,6 +707,15 @@ export function validateIr(document: unknown): IrValidation {
       for (const [valueIndex, value] of values.entries()) {
         readNumber(value, collector, `${path}.alterableValues[${valueIndex}]`);
       }
+    }
+    if (entry['animations'] !== undefined) {
+      const animations = readActiveAnimations(
+        entry['animations'],
+        collector,
+        `${path}.animations`,
+        assetIdSet,
+      );
+      if (animations !== null) animationsByDefinition.set(index, animations);
     }
     if (definitionId !== null) definitionIds.push(definitionId);
   }
@@ -728,7 +856,7 @@ export function validateIr(document: unknown): IrValidation {
           : { transparentColor: record['transparentColor'] as readonly [number, number, number] }),
       };
     }),
-    definitions: definitions.map((entry) => {
+    definitions: definitions.map((entry, definitionIndex) => {
       const record = entry as Record<string, unknown>;
       if (record['kind'] === 'text') {
         const box = record['boxSize'] as Record<string, unknown> | undefined;
@@ -770,6 +898,9 @@ export function validateIr(document: unknown): IrValidation {
         frameIndex: Number(record['frameIndex']),
         ...(Array.isArray(record['alterableValues'])
           ? { alterableValues: record['alterableValues'] as readonly number[] }
+          : {}),
+        ...(animationsByDefinition.has(definitionIndex)
+          ? { animations: animationsByDefinition.get(definitionIndex) ?? [] }
           : {}),
       };
     }),

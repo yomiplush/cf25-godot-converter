@@ -15,6 +15,7 @@ import type {
   RuntimeAction,
   RuntimeCondition,
 } from './semantics.ts';
+import { planActiveAnimations } from '../godot/animations.ts';
 
 export interface EventRuntimeNode {
   readonly kind: 'event' | 'group';
@@ -89,8 +90,17 @@ function compileProgram(frame: FrameEventAnalysis): EventRuntimeNode[] {
   return root;
 }
 
-function runtimeDefinition(definition: DefinitionIR): Record<string, unknown> {
+function runtimeDefinition(definition: DefinitionIR, frameRate: number): Record<string, unknown> {
   if (definition.kind === 'active') {
+    const plans = planActiveAnimations(definition, frameRate);
+    const initial = plans[0];
+    const initialFrame = initial === undefined ? definition.frameIndex : 0;
+    const animations = (definition.animations ?? []).map((animation, animationIndex) => ({
+      name: animation.name,
+      directions: plans
+        .filter((plan) => plan.animationIndex === animationIndex)
+        .map((plan) => ({ direction: plan.direction, animation: plan.name })),
+    }));
     return {
       id: definition.id,
       kind: definition.kind,
@@ -98,6 +108,18 @@ function runtimeDefinition(definition: DefinitionIR): Record<string, unknown> {
       ...(definition.alterableValues === undefined
         ? {}
         : { initialAlterableValues: definition.alterableValues }),
+      ...(definition.animations === undefined
+        ? {}
+        : {
+            animations,
+            initialAnimation: initial?.animationIndex ?? 0,
+            // Fusion objects start at direction 0; the first drawable
+            // direction is only the visual fallback used when direction 0 has
+            // no frames. Event actions such as "set direction" compare against
+            // this movement direction, not the approximated display slot.
+            initialDirection: 0,
+            initialFrame,
+          }),
     };
   }
   if (definition.kind === 'text') {
@@ -154,7 +176,7 @@ export function buildEventRuntimeData(
     for (const definitionId of [...definitionIds].sort()) {
       const definition = definitionById.get(definitionId);
       if (definition === undefined) continue;
-      definitions.push(runtimeDefinition(definition));
+      definitions.push(runtimeDefinition(definition, ir.frameRate));
     }
     frames.push({
       frameId: frame.id,

@@ -76,6 +76,28 @@ export interface LayerRecord {
   readonly scroll: readonly [number, number];
 }
 
+/**
+ * One direction of one Active animation, exactly as stored in CAnimations.
+ *
+ * `direction` is the direction slot (normally 0..31) recorded by Fusion; it is
+ * not implied by the array position. `repeat` 0 means "loop forever"; a
+ * positive value is the number of passes before playback stops. `repeatFrom`
+ * is the frame index playback jumps back to when a pass ends.
+ */
+export interface AnimationDirectionRecord {
+  readonly direction: number;
+  readonly minSpeed: number;
+  readonly maxSpeed: number;
+  readonly repeat: number;
+  readonly repeatFrom: number;
+  readonly frames: readonly number[];
+}
+
+export interface AnimationRecord {
+  readonly name: string;
+  readonly directions: readonly AnimationDirectionRecord[];
+}
+
 export interface ObjectRecord {
   readonly handle: number;
   readonly type: number;
@@ -96,6 +118,13 @@ export interface ObjectRecord {
   readonly imageHandles: readonly number[];
   readonly animationNames: readonly string[];
   readonly directionCount: number;
+  /**
+   * Full animation data in file order. Present for Actives (and extensions
+   * that carry CAnimations); an Active with no animations has an empty list.
+   * Image handles inside `frames` are still handles; IR conversion turns them
+   * into asset ids and decodes each distinct handle once.
+   */
+  readonly animations: readonly AnimationRecord[];
   /** Text objects: the label body and its colour. */
   readonly text?: string;
   readonly textColor?: readonly [number, number, number];
@@ -243,8 +272,11 @@ function readImage(cursor: Cursor): ImageRecord {
   const dataOffset = cursor.position;
   cursor.skip(dataSize);
 
-  const compressed = (flags & 0x0f) !== 0;
-  const decodable = !compressed && format !== 3;
+  // The image decoder implements zlib ("LZX" in the reference) but not the
+  // RLE variants, palette images or JPEG. Do not call a zlib image undecodable:
+  // real veterok.mfa stores every image this way.
+  const rle = (flags & 0x07) !== 0;
+  const decodable = !rle && format !== 3 && format !== 5;
   return {
     handle,
     width,
@@ -257,7 +289,9 @@ function readImage(cursor: Cursor): ImageRecord {
     dataOffset,
     dataLength: dataSize,
     decodable,
-    ...(decodable ? {} : { blockedReason: compressed ? 'rle-or-lzx' : 'palette' }),
+    ...(decodable
+      ? {}
+      : { blockedReason: rle ? 'rle' : format === 3 ? 'palette' : 'jpeg' }),
   };
 }
 
@@ -491,6 +525,7 @@ interface AnimationsResult {
   readonly imageHandles: readonly number[];
   readonly animationNames: readonly string[];
   readonly directionCount: number;
+  readonly animations: readonly AnimationRecord[];
   /** Text objects: the label body and its colour. */
   readonly text?: string;
   readonly textColor?: readonly [number, number, number];
@@ -509,6 +544,7 @@ function readAnimations(cursor: Cursor): AnimationsResult {
   }
   let imageHandles: number[] = [];
   const animationNames: string[] = [];
+  const animations: AnimationRecord[] = [];
   let directionCount = 0;
   for (let animationIndex = 0; animationIndex < animationCount; animationIndex += 1) {
     const animationName = cursor.cstring().text;
@@ -518,29 +554,43 @@ function readAnimations(cursor: Cursor): AnimationsResult {
       throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'animation directions' });
     }
     directionCount += directions;
+    const directionRecords: AnimationDirectionRecord[] = [];
     for (let directionIndex = 0; directionIndex < directions; directionIndex += 1) {
-      cursor.u32(); // direction index
-      cursor.u32(); // minimum speed
-      cursor.u32(); // maximum speed
-      cursor.u32(); // repeat
-      cursor.u32(); // repeat from
+      // CTFAK reads these fields as signed Int32. They are normally small and
+      // non-negative, but preserving the sign keeps a negative sentinel from
+      // becoming a huge positive index.
+      const direction = cursor.i32();
+      const minSpeed = cursor.i32();
+      const maxSpeed = cursor.i32();
+      const repeat = cursor.i32();
+      const repeatFrom = cursor.i32();
       const frames = cursor.u32();
       if (frames > 4096) {
         throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'animation frames' });
       }
       const directionHandles: number[] = [];
       for (let frameIndex = 0; frameIndex < frames; frameIndex += 1) {
-        directionHandles.push(cursor.u32());
+        directionHandles.push(cursor.i32());
       }
+      directionRecords.push({
+        direction,
+        minSpeed,
+        maxSpeed,
+        repeat,
+        repeatFrom,
+        frames: directionHandles,
+      });
       // Keep the first drawable direction as the static preview. An active
       // object whose animation 0 is empty still has artwork in a later
       // animation; that artwork is what Fusion can draw.
-      if (imageHandles.length === 0 && directionHandles.length > 0) {
-        imageHandles = directionHandles;
+      if (imageHandles.length === 0) {
+        const drawable = directionHandles.filter((handle) => handle >= 0);
+        if (drawable.length > 0) imageHandles = drawable;
       }
     }
+    animations.push({ name: animationName, directions: directionRecords });
   }
-  return { imageHandles, animationNames, directionCount };
+  return { imageHandles, animationNames, directionCount, animations };
 }
 
 const OBJECT_TYPE_NAMES: Record<number, string> = {
@@ -579,6 +629,7 @@ function readObject(cursor: Cursor): ObjectRecord {
   let imageHandles: number[] = [];
   let animationNames: string[] = [];
   let directionCount = 0;
+  let animations: AnimationRecord[] = [];
   let text: string | undefined;
   let textColor: [number, number, number] | undefined;
   let textSize: [number, number] | undefined;
@@ -592,10 +643,11 @@ function readObject(cursor: Cursor): ObjectRecord {
     alterableValues = common.alterableValues;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
-      const animations = readAnimations(cursor);
-      imageHandles = [...animations.imageHandles];
-      animationNames = [...animations.animationNames];
-      directionCount = animations.directionCount;
+      const result = readAnimations(cursor);
+      imageHandles = [...result.imageHandles];
+      animationNames = [...result.animationNames];
+      directionCount = result.directionCount;
+      animations = [...result.animations];
     }
   } else if (type === 1) {
     cursor.u32(); // obstacle type
@@ -719,10 +771,11 @@ function readObject(cursor: Cursor): ObjectRecord {
     alterableValues = common.alterableValues;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
-      const animations = readAnimations(cursor);
-      imageHandles = [...animations.imageHandles];
-      animationNames = [...animations.animationNames];
-      directionCount = animations.directionCount;
+      const result = readAnimations(cursor);
+      imageHandles = [...result.imageHandles];
+      animationNames = [...result.animationNames];
+      directionCount = result.directionCount;
+      animations = [...result.animations];
     }
     const extensionType = cursor.i32();
     if (extensionType === -1) {
@@ -759,6 +812,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     imageHandles,
     animationNames,
     directionCount,
+    animations,
     ...(text === undefined ? {} : { text, textColor, textSize }),
     ...(initialValue === undefined ? {} : { initialValue }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),

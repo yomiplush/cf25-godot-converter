@@ -1,8 +1,8 @@
 # 作業状況
 
-最終更新: 2026-12-23 / 対象段階: P0・P1・P2・P4
+最終更新: 2026-12-23 / 対象段階: P0・P1・P2・P3・P4
 
-設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。実 MFA の本文解析は P2 節に記録している。
+設計書 `設計書.md` の「最初の実装セッション」に従い、P0（基盤と形式判定）と P1（合成 IR → Godot プロジェクト）を実装した。実 MFA の本文解析は P2 節、アニメーションは P3 節、イベント実行は P4 節に記録している。
 
 ## 実行環境（この記録を取った環境）
 
@@ -68,7 +68,7 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 - 画像のないオブジェクト: 最初のアニメーション/方向だけで画像ハンドルを集めていたため、`veterok.mfa` の Active 9 件が「画像なし」として落ちていた。実際はアニメーション 0 の方向 0 が空で、後ろのアニメーションに画像がある。**最初にフレームを持つ方向**を使うようリーダーを修正し、9 件すべてをスプライトとして出力した。拡張 12 件（型 32〜38）はどのアニメーションにも画像がなく、本当に見た目を持たないため、空の `Node2D` プレースホルダーとして定義と配置だけを残した。プレースホルダーは `I_PLACEHOLDER_OBJECTS` で 1 回だけ集計する。
 - 追加した読み取り: editor build 284 の `veterok.mfa` で、CExtension の Unicode フラグが **4 バイト**（1 バイトではない）こと、frame の password 直後が build 291 以下では空の Unicode CString `0x80000000`、build 292 以上では 12 バイトの `Ibs\0` ペイロードであることを確認した。COIExtension の `hasAnimations` + CAnimations、スコア（型 5）・フォーマット済みテキスト（型 8）・サブアプリ（型 9）のローダも追加し、旧 `MMF2` ヘッダー（LCID は `mfaBuild >= 5` のみ、CExtension にフラグなし）も読む。
 - 文字列・カウンター・ライフは **Label** として出力する（Fusion の独自描画のため近似。位置と大きさは合わせるが、フォントは Godot 既定）。
-- イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件、ALWAYS→CDISPLAY が 1 件、アクティブのオブジェクト固有条件 2:−17 → アクション 2:2 が 2 件。オブジェクト固有の ID は公開仕様に表がなく、実行系には対応表の追加が必要。`.001` も同じ 7 件だった）。パラメータは `code` ごとの包みから CExpression を復号し、LONG リテラル値を取り出す。
+- イベント: `Evts` ブロックを読み、CEvent の件数と条件/アクションの ID・フラグ・**組み込み条件/アクション名**を `report/events.json` に出す（Platformer Engine は 7 イベント / 7 条件 / 7 アクション。中身は REMARK が 5 件、ALWAYS→CDISPLAY が 1 件、アクティブのオブジェクト固有条件 2:−17 → アクション 2:2 が 2 件。オブジェクト固有の ID は公開仕様に表がないが、P3/P4 では CTFAK の Active アクション表から対応分だけ名前と意味を追加した。`.001` も同じ 7 件だった）。パラメータは `code` ごとの包みから CExpression を復号し、LONG リテラル値を取り出す。
 当時は未復号だった文字列・倍精度などと実行系は P4 節で追加した（`REMARK` の本文は現在も未復号）。生バイトは `game/custom/events/*.bin` に保存し、`report` に明記する。イベントの警告は専用の `W_EVENTS_NOT_EXECUTED` に分け、`W_UNSUPPORTED_ELEMENT` は実際に変換できなかった要素（スコア・フォーマット済みテキスト・サブアプリなど）にだけ使う。
 - 変換しないもの: RLE/パレット/JPEG 画像。停止位置と未解釈バイト数を必ず報告する。
 
@@ -77,25 +77,27 @@ CI（GitHub Actions `ci`）でも同じ内容が通っている: typecheck / 93 
 ```sh
 node tools/test-fixtures.ts --real="/path/to/Platformer Engine.mfa"
 # demo-ir:        PASS scenes=3  textures=1  nodes=22
-# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
-# real-mfa:       PASS scenes=14 textures=11 nodes=534  zipBytes=214270
+# event-ir:       PASS scenes=4  textures=1  nodes=24  zipBytes=11761 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=3  textures=2  nodes=16 zipBytes=6955
+# real-mfa:       PASS scenes=14 textures=18 nodes=534  zipBytes=221683
 
 node tools/test-fixtures.ts --real="/path/to/Template.mfa"
-# real-mfa:       PASS scenes=2  textures=0  nodes=7    zipBytes=5149
+# real-mfa:       PASS scenes=2  textures=0  nodes=7    zipBytes=5631
 
 node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
 # demo-ir:        PASS scenes=3  textures=1  nodes=22
-# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9
-# real-mfa:       PASS scenes=94 textures=64 nodes=1112 zipBytes=192718
+# event-ir:       PASS scenes=4  textures=1  nodes=24  zipBytes=11761 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=3  textures=2  nodes=16 zipBytes=6955
+# real-mfa:       PASS scenes=94 textures=564 nodes=1112 zipBytes=428734 events=4 runtimes=1
 ```
 
-`npm run test` は 131 件成功（当時。P4 の追加後は 149 件）。
+`npm run test` は P3 時点で 162 件成功（P0 当時 93 件、P2 当時 131 件、P4 当時 149 件）。
 
 | 実ファイル（非同梱） | 確認結果 |
 |---|---|
 | `Template.mfa`（v6.0 / build 292） | 1 フレーム・15 画像・`complete` まで読み切り。オブジェクトはなく、Godot で 2 シーン・7 ノードが一致 |
-| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・11 テクスチャ・534 ノードが期待値と一致（ZIP の値は P4 節の再測を参照） |
-| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。素材は実画像 64 件（アクティブ 9 件分の画像を追加）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。Godot 受入で 94 シーン・64 テクスチャ・1107 ノードが当時一致（P4 追加後は 1112 ノード。P4 節を参照） |
+| `Platformer Engine.mfa`（v7.0 / build 292） | 1 フレーム 1280x360・2 レイヤー・12 オブジェクト・82 配置・33 画像を **すべて変換**（文字列は Label）。イベントは `game/custom/events/f_0001.bin` に保存（2.1KB）。Godot で 14 シーン・18 テクスチャ・534 ノードが期待値と一致（ZIP の値は P4 節の再測を参照） |
+| `veterok.mfa`（v6.0 / build 284、第三者提供・非同梱） | 4 フレーム・5 レイヤー・89 オブジェクト・291 配置・593 画像・6 拡張を `complete` まで読み切り。**89 定義すべてを変換し、291 配置すべてを出力**。素材は実画像 564 件（アニメーション用 549 ハンドル + アニメーション外 15 件）、非表示プレースホルダー 12 件（配置 12 件、拡張オブジェクトのみ）。Godot 受入で 94 シーン・564 テクスチャ・1112 ノードが一致 |
 
 未検証・制約:
 
@@ -105,6 +107,58 @@ node tools/test-fixtures.ts --real="/path/to/veterok.mfa"
 - Q&A（型 4）は未対応。スコア（5）・フォーマット済みテキスト（8）・サブアプリ（9）は読むが Godot のシーンには出さない。
 - 読めるフレーム寸法は Int32 の範囲に広げたが、変換 IR の検査は frameSize 8192 までのまま。
 - 大きい作品（数百フレーム）の性能は未測定。
+
+## P3: アニメーション — 部分合格
+
+Fusion の Active が持つ `CAnimations` 全体を読み、IR に載せて Godot の `AnimatedSprite2D` + `SpriteFrames` に変換するようにした。P2 当時は最初に描画できる方向の 1 フレームだけを `Sprite2D` にしていた。
+
+実装したもの:
+
+- **リーダー** (`src/profiles/mfu2.ts`): CAnimations のアニメーション名・方向スロット・最小/最大速度・repeat・repeatFrom・フレーム画像ハンドルを `AnimationRecord` として保持する。方向スロット以下の数値は CTFAK と同じく符号付き Int32 として読む。Active（型 2）と、`hasAnimations` を持つ拡張（型 32 以上）の両方から読む。
+- **IR** (`src/ir/types.ts`, `src/ir/validate.ts`): `ActiveDefinitionIR.animations` を追加（任意）。ファイル順の `ActiveAnimationIR` が `name` と `directions` を持ち、各方向は `direction`（0..31）、`frames`（asset id の列）、`minSpeed` / `maxSpeed`（0..100）、`repeat`、`repeatFrom` を持つ。アニメーション名は Fusion 同様に空・重複を許す。`animations` の無い旧 IR / JSON はそのまま有効。
+- **IR 変換** (`src/profiles/mfu2-ir.ts`): すべてのアニメーション・方向・フレームの画像ハンドルを解決し、**ハンドル単位で 1 アセットに重複排除**する。デコードできない画像は理由を付けて報告し、そのフレームだけ落とす。空のアニメーションやフレーム 0 枚の方向は IR に残す。最初にフレームを持つ (アニメーション, 方向) の先頭フレームを `assetId` にして初期表示に使う。速度・repeat・repeatFrom の異常値は安全な範囲に丸め、`W_APPROXIMATE` または `W_UNSUPPORTED_ELEMENT` を出す。
+- **Godot** (`src/godot/animations.ts`, `src/godot/build.ts`, `src/godot/tscn.ts`): 描画可能な (アニメーション, 方向) ごとに SpriteFrames アニメーションを 1 本作る。名前は `anim_<animation index>_<NFKC でサニタイズした名前>_dir_<direction>` で、名前が空・重複しても一意。フレーム順はファイル順、FPS は `frameRate * (clamp(minSpeed) + clamp(maxSpeed)) / 2 / 100`、`loop` は `repeat == 0`。SpriteFrames は `sub_resource` としてオブジェクトシーンに埋め込み、`AnimatedSprite2D` の `animation` / `autoplay` を最初にフレームを持つ (アニメーション, 方向)、`frame = 0` にする。`centered = false` + `offset`、ActionPoint の Marker2D、配置位置・描画順は従来どおり。アニメーションを持たない Active と旧 IR は `Sprite2D` のまま。
+- **イベント** (`src/events/semantics.ts`, `src/events/runtime-data.ts`, `src/godot/event-runtime.ts`): Active のアニメーションアクション `2:17`（Set animation）、`2:18`（Force direction）、`2:23`（Set direction、既存を方向ビットマスク対応に修正）、`2:40`（Set frame）を追加した。`2:17` は 0 始まりのアニメーション index（code 10 の short または定数式）が対象に存在し、フレームを持つときだけ対応。`2:23` / `2:18` の code 29 は 32 方向のビットマスクで、1 bit ならその方向、0 / -1 は 32 方向から乱択、複数 bit は該当方向から乱択する。表示は AnimatedSprite2D のアニメーションを切り替え、欠けた方向は円順で最も近い方向にフォールバックする。`2:40` は現在のフレーム数に clamp する。復元系・速度・開始/停止は未対応。
+- **検証** (`tools/godot/verify_scene.gd`, `tools/test-fixtures.ts`): `AnimatedSprite2D` の offset / centered、SpriteFrames のアニメーション一覧（Godot は名前順に返す）、各フレーム数、FPS、loop、テクスチャ順、初期 animation / frame を IR 由来の期待値と比較する。イベント実行後の `animationName` / `frame` も比較する。
+
+実測:
+
+| 項目 | 値 |
+|---|---:|
+| `veterok.mfa` のアニメーション対象 | Fusion の Active（型 2）55 定義すべて。IR の active 定義 70 には背景系 15 を含む |
+| アニメーション / 方向 / フレーム参照 | 336 / 309 / 816。空のアニメーションは 222、フレーム 0 枚の方向は 0 |
+| 方向スロット | 0..31 がすべて出現。309 方向のうち 197 が 0 以外。初期表示の方向が 0 でない Active は 2 件 |
+| テクスチャ | 64 → 564（アニメーション用 549 ハンドル + アニメーション外 15 件） |
+| Godot 受入 | 94 シーン・564 テクスチャ・1112 ノード・ZIP 428,734 バイト。4 フレームすべてで実行可能 |
+| `Platformer Engine.mfa` | Active 6 定義がアニメーション。6 アニメーション / 7 方向 / 13 フレーム、テクスチャ 11 → 18、ZIP 221,683 バイト |
+| 速度・repeat | min/max が異なる方向 9、repeat>1 の方向 5（3 定義）、repeatFrom>0 は 0、速度 0 は 0（合成テストでは速度 0 を確認） |
+
+未実装・近似:
+
+- `repeat > 1` は SpriteFrames で回数を表せないため 1 回再生になり、`repeatFrom > 0` は無視される。該当するオブジェクトシーンは `approximate` にし、`W_APPROXIMATE` を出す（veterok では 3 定義）。`repeat == 1` は 1 回再生、`repeat == 0` は loop として厳密。
+- `minSpeed != maxSpeed` の FPS は移動速度を模擬しないため平均。移動速度の読み取りと補間は未実装。
+- 欠けた方向の最近傍フォールバックと、方向→角度の回転（Fusion の三角関数テーブル）は近似。`CAnimations` の移動・回転の挙動そのものは扱わない。
+- アニメーション条件（`ANIMPLAYING` / `CMPFRAME` / `ANIMENDED` など）は未対応。復元系（`2:20` / `2:21` / `2:22` / `2:41`）、開始/停止（`2:15` / `2:16`）、速度上書き（`2:19`）、シャッフル（`2:25`）も未対応。
+- アニメーション付きビットマップフォント、サウンド、フレーム遷移は範囲外。
+
+実行した検証:
+
+```sh
+npm run typecheck   # 成功
+npm run test        # 162 tests passed
+node tools/test-fixtures.ts --real=/tmp/veterok.mfa
+# event-ir:       PASS scenes=4  textures=1  nodes=24  zipBytes=11761 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=3  textures=2  nodes=16 zipBytes=6955
+# real-mfa:       PASS scenes=94 textures=564 nodes=1112 zipBytes=428734 events=4 runtimes=1
+
+node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
+# real-mfa:       PASS scenes=14 textures=18 nodes=534 zipBytes=221683 events=0
+
+node tools/test-fixtures.ts --real=/tmp/Template.mfa
+# real-mfa:       PASS scenes=2  textures=0  nodes=7    zipBytes=5631 events=0
+```
+
+合成 MFU2（2 アニメーション × 2 方向、フレーム数・速度・repeat を変えたもの）で、リーダー、IR、画像アセットの重複排除、Godot の SpriteFrames 内容、イベントのアニメーション操作を検証している。イベント IR の Godot ケースでは、`2:23`（方向 5）、`2:17`（アニメーション 1）、`2:40`（フレーム 1）、`2:18`（表示方向 0）の実行後に、direction / forcedDirection / animation / animationName / frame が期待値と一致することを確認した。
 
 ## P4: イベント実行 — 部分合格
 
@@ -122,43 +176,43 @@ Fusion のイベントを IR に載せ、対応した条件・アクションだ
 対応範囲（veterok で実際に意味を実装した id）:
 
 - 条件: `ALWAYS`(-1:-1)、`NEVER`(-1:-2)、`REMARK`(-1:-9)、`GROUP`(-1:-10)、`ENDGROUP`(-1:-11)、`START`(-3:-1)、`EVERY2`(-4:-8)、`KBPRESSKEY`(-6:-1)、`JOYPUSHED`(-7:-6)、`JOYPRESSED`(-7:-4)、Counter 比較(7:-81)、アルテラブル値比較(2:-27)、フラグセット/リセット(2:-25/2:-24)、向き(2:-8)、X/Y 比較(2:-17/2:-16)（式は定数のみ）。
-- アクション: `SKIP`(-1:0)、`GRPACTIVATE`/`GRPDEACTIVATE`(-1:6/-1:7)、`SETPOS`(2:1、親なしの絶対座標のみ)、`SETX`/`SETY`(2:2/2:3、定数式のみ)、向き設定(2:23)、`DESTROY`(2:24)、`HIDE`/`SHOW`(2:26/2:27)、アルテラブル値の設定/加算/減算(2:31/2:32/2:33、定数式のみ)、フラグのセット/クリア(2:35/2:36)、奥/手前(2:58/2:59)、Counter の設定/加算/減算(7:80/7:81/7:82、定数式のみ)。
+- アクション: `SKIP`(-1:0)、`GRPACTIVATE`/`GRPDEACTIVATE`(-1:6/-1:7)、`SETPOS`(2:1、親なしの絶対座標のみ)、`SETX`/`SETY`(2:2/2:3、定数式のみ)、向き設定(2:23、方向ビットマスクの乱択を含む)、アニメーション設定(2:17)、表示方向の強制(2:18)、アニメーションフレーム設定(2:40)、`DESTROY`(2:24)、`HIDE`/`SHOW`(2:26/2:27)、アルテラブル値の設定/加算/減算(2:31/2:32/2:33、定数式のみ)、フラグのセット/クリア(2:35/2:36)、奥/手前(2:58/2:59)、Counter の設定/加算/減算(7:80/7:81/7:82、定数式のみ)。
 - 詳細な表・制限は `docs/formats/mfu2-events.md`。
 
 実測（`veterok.mfa`）:
 
 | 項目 | 値 |
 |---|---:|
-| イベント行 | 342（うち SKIP だけのコメント・グループ行 90、実行可能 36） |
-| 条件の意味実装 | 409 / 884（46.3%）。うち構造・コメント用（REMARK 58、GROUP/ENDGROUP 32）を除く挙動条件は 319 / 884（36.1%）。実行された行の条件出現 51 / 884（5.8%） |
-| アクションの意味実装 | 332 / 691（48.0%）。うち SKIP 90 を除く挙動アクションは 242 / 691（35.0%）。実行された行のアクション出現 51 / 691（7.4%） |
-| 実行可能な行の割合 | 全 342 行の 10.5%、アクションのある 252 行の 14.3% |
+| イベント行 | 342（うち SKIP だけのコメント・グループ行 90、実行可能 38） |
+| 条件の意味実装 | 409 / 884（46.3%）。うち構造・コメント用（REMARK 58、GROUP/ENDGROUP 32）を除く挙動条件は 319 / 884（36.1%）。実行された行の条件出現 55 / 884（6.2%） |
+| アクションの意味実装 | 407 / 691（58.9%）。うち SKIP 90 を除く挙動アクションは 317 / 691（45.9%）。実行された行のアクション出現 53 / 691（7.7%） |
+| 実行可能な行の割合 | 全 342 行の 11.1%、アクションのある 252 行の 15.1% |
 
-未対応の多いもの: アニメーション条件 `ANIMPLAYING` 104、式が定数でないアルテラブル値比較 61、`ISCOLLIDING` 55、背景重なり 42、`NOTALWAYS` 36、`ONLOOP` 31、`ORLOGICAL` 29、コリジョン 26、`CMPFRAME` 16、固定値比較 13、拡張 37 の条件 26。アクションは `FORCEANIM` 77、`CREATE` 58、`PLAYSAMPLE` 34、`SPEED` 20、`STARTLOOP` 16、`RESTANIM` 13、親付き `SETPOS` 12、`FORCESPEED` 10、`RESTFRAME` 10、拡張 37 のアクション 23。`Platformer Engine.mfa` は 7 行すべて未実行で `W_EVENTS_NOT_EXECUTED`、`Template.mfa` はイベント無し。
+未対応の多いもの: アニメーション条件 `ANIMPLAYING` 104、式が定数でないアルテラブル値比較 61、`ISCOLLIDING` 55、背景重なり 42、`NOTALWAYS` 36、`ONLOOP` 31、`ORLOGICAL` 29、コリジョン 26、`CMPFRAME` 16、固定値比較 13、拡張 37 の条件 26。アクションは `CREATE` 58、`PLAYSAMPLE` 32、`SPEED` 20、`STARTLOOP` 16、設定対象や式が未対応のアルテラブル値 16+6、`RESTANIM` 13、親付き `SETPOS` 12、`FORCESPEED` 10、`RESTFRAME` 10、方向パラメータが非定数の `SETDIR` 10、拡張 37 のアクション 23。`FORCEANIM` は 77 件中 75 件を実行可能にした（残る 2 件はアニメーション index が範囲外）。`Platformer Engine.mfa` は 7 行すべて未実行で `W_EVENTS_NOT_EXECUTED`、`Template.mfa` はイベント無し。
 
 実行した検証:
 
 ```sh
 npm run typecheck   # 成功
-npm run test        # 149 tests passed（131 件 + 追加 18 件）
+npm run test        # 162 tests passed
 node tools/test-fixtures.ts --real=/tmp/veterok.mfa
 # demo-ir:        PASS scenes=3  textures=1  nodes=22    zipBytes=5302  events=0
-# event-ir:       PASS scenes=4  textures=1  nodes=24    zipBytes=10538 events=1 runtimes=1
-# synthetic-mfu2: PASS scenes=2  textures=0  nodes=9     zipBytes=5354  events=0
-# real-mfa:       PASS scenes=94 textures=64 nodes=1112  zipBytes=192718 events=4 runtimes=1
+# event-ir:       PASS scenes=4  textures=1  nodes=24    zipBytes=11761 events=1 runtimes=1
+# synthetic-mfu2: PASS scenes=3  textures=2  nodes=16    zipBytes=6955  events=0
+# real-mfa:       PASS scenes=94 textures=564 nodes=1112  zipBytes=428734 events=4 runtimes=1
 
 node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
-# real-mfa:       PASS scenes=14 textures=11 nodes=534 zipBytes=215156 events=0
+# real-mfa:       PASS scenes=14 textures=18 nodes=534 zipBytes=221683 events=0
 ```
 
 `tools/test-fixtures.ts` はイベント IR のケースで、シーンに `EventRuntime` があること、`events.json` と
 `event_runtime.gd` が生成されること、Godot を 6 フレーム動かした後の状態（アルテラブル値 42、
-フラグ 2、向き 5、Counter 7）が期待どおりであることを確認する。GDScript の構文・読み込みエラーは
-Godot の出力から検査する。
+フラグ 2、向き 5、表示方向 0、アニメーション index 1、`anim_1_run_dir_0`、フレーム 1、
+Counter 7）が期待どおりであることを確認する。GDScript の構文・読み込みエラーは Godot の出力から検査する。
 
 未実装・制限:
 
-- アニメーション状態（`ANIMPLAYING` / `CMPFRAME` / `FORCEANIM` など）は P3 のアニメーション IR が必要。
+- アニメーション条件（`ANIMPLAYING` / `CMPFRAME` / `ANIMENDED` など）は未対応。Active アクションの復元系（`2:20` / `2:21` / `2:22` / `2:41`）、開始/停止（`2:15` / `2:16`）、速度上書き（`2:19`）、シャッフル（`2:25`）は未対応。`2:17` は対象アニメーションがフレームを持つ場合だけ、`2:40` は定数式だけを実行する。
 - 衝突・背景判定（2:-4 / 2:-14 / 2:-23 / 2:-13）、CREATE の親・生成インスタンス、グループ参照（`EvOb` の ObjectType 3）、
   高速ループ（`STARTLOOP` / `ONLOOP`）、OR / ORLOGICAL、`NOTALWAYS`、固定値比較、拡張 37 の条件/アクション、サウンド、フレーム遷移。
 - 式は変換時に定数へ落とせるものだけ。オブジェクト式・グローバル値・文字列式は未実行として報告する。
@@ -201,11 +255,10 @@ Godot 上で確認できたこと（`tools/godot/verify_scene.gd` の出力と�
 
 未対応・未検証:
 
-- 実 MFA からの入力（P2）。開発デモは画面にも「開発デモ」と表示する。
-- アニメーション（P3）、音声、テキスト・カウンター等の UI オブジェクト、原点以外の個体差、フォント。
+- P1 時点では、実 MFA 入力（P2）、アニメーション（P3）、イベント実行（P4）が未対応だった。音声、テキスト・カウンター等の UI オブジェクト（文字列・カウンターは Label 近似）、原点以外の個体差、フォントは現在も未対応。開発デモは画面にも「開発デモ」と表示する。
 - レイヤーのスクロール係数が (1,1) 以外のときは `W_APPROXIMATE` を出して Node2D のまま出す（CanvasLayer 化は未実装）。
 - フレームごとの背景は ColorRect 1 枚で表現している。Camera2D、視差、フレーム切替は未実装（イベントは P4 で部分対応）。
-- 実行ロジックの一致は一切判定していない。プレビューは静止画である。
+- プレビューは静止画である。イベント実行は P4 で Godot 上での部分検証を始めたが、実行ロジック全体の一致は判定していない。
 - 出力はメモリ上で組み立てる（上限 128 MiB）。`showSaveFilePicker` があれば完成済みバッファを書き込むが、**ストリーミング ZIP は未実装**（P6 の課題）。OPFS、Service Worker、ZIP 分割も未実装。
 - 大量の場面・巨大画像・ZIP64 の読み戻しは未試験。
 

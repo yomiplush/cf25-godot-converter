@@ -225,6 +225,202 @@ describe('readMfu2', () => {
     });
   });
 
+  it('reads every animation and direction, keeps empty ones and deduplicates frame assets', () => {
+    const frames = [
+      {
+        name: 'animated',
+        width: 320,
+        height: 240,
+        background: [0, 0, 0, 255] as const,
+        layers: [],
+        objects: [
+          {
+            kind: 'active' as const,
+            handle: 10,
+            name: 'Hero',
+            animations: [
+              {
+                name: 'idle',
+                directions: [
+                  {
+                    direction: 0,
+                    images: [1, 2, 1],
+                    minSpeed: 50,
+                    maxSpeed: 50,
+                    repeat: 0,
+                    repeatFrom: 1,
+                  },
+                  {
+                    direction: 3,
+                    images: [3],
+                    minSpeed: 10,
+                    maxSpeed: 20,
+                    repeat: 2,
+                    repeatFrom: 0,
+                  },
+                  { direction: 7, images: [], minSpeed: 0, maxSpeed: 0, repeat: 1 },
+                ],
+              },
+              {
+                name: 'shoot',
+                directions: [
+                  { direction: 16, images: [4, 2], minSpeed: 0, maxSpeed: 100, repeat: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const bytes = buildSyntheticMfu2({
+      images: [
+        { handle: 1, width: 16, height: 16 },
+        { handle: 2, width: 8, height: 8 },
+        { handle: 3, width: 12, height: 10 },
+        { handle: 4, width: 6, height: 6 },
+        { handle: 5, width: 32, height: 32 }, // not referenced by any frame
+      ],
+      frames,
+    });
+    const read = readMfu2(bytes);
+    const object = read.project?.frames[0]?.objects[0];
+    expect(object?.animations).toEqual([
+      {
+        name: 'idle',
+        directions: [
+          { direction: 0, minSpeed: 50, maxSpeed: 50, repeat: 0, repeatFrom: 1, frames: [1, 2, 1] },
+          { direction: 3, minSpeed: 10, maxSpeed: 20, repeat: 2, repeatFrom: 0, frames: [3] },
+          { direction: 7, minSpeed: 0, maxSpeed: 0, repeat: 1, repeatFrom: 0, frames: [] },
+        ],
+      },
+      {
+        name: 'shoot',
+        directions: [
+          { direction: 16, minSpeed: 0, maxSpeed: 100, repeat: 1, repeatFrom: 0, frames: [4, 2] },
+        ],
+      },
+    ]);
+    expect(object?.imageHandles).toEqual([1, 2, 1]);
+    const project = read.project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    expect(conversion).not.toBeNull();
+    if (conversion === null) return;
+    // Four handles are used (2 appears in two directions); handle 5 is unused.
+    expect(conversion.ir.assets.map((asset) => asset.id)).toEqual([
+      'image:1',
+      'image:2',
+      'image:3',
+      'image:4',
+    ]);
+    expect(conversion.images.size).toBe(4);
+    const definition = conversion.ir.definitions[0];
+    expect(definition?.kind).toBe('active');
+    if (definition?.kind !== 'active') return;
+    expect(definition.assetId).toBe('image:1');
+    expect(definition.animations).toEqual([
+      {
+        name: 'idle',
+        directions: [
+          {
+            direction: 0,
+            frames: ['image:1', 'image:2', 'image:1'],
+            minSpeed: 50,
+            maxSpeed: 50,
+            repeat: 0,
+            repeatFrom: 1,
+          },
+          {
+            direction: 3,
+            frames: ['image:3'],
+            minSpeed: 10,
+            maxSpeed: 20,
+            repeat: 2,
+            repeatFrom: 0,
+          },
+          { direction: 7, frames: [], minSpeed: 0, maxSpeed: 0, repeat: 1, repeatFrom: 0 },
+        ],
+      },
+      {
+        name: 'shoot',
+        directions: [
+          {
+            direction: 16,
+            frames: ['image:4', 'image:2'],
+            minSpeed: 0,
+            maxSpeed: 100,
+            repeat: 1,
+            repeatFrom: 0,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('clamps invalid animation values and skips directions outside 0..31 with warnings', () => {
+    const frames = [
+      {
+        name: 'edge',
+        width: 320,
+        height: 240,
+        background: [0, 0, 0, 255] as const,
+        layers: [],
+        objects: [
+          {
+            kind: 'active' as const,
+            handle: 10,
+            name: 'Odd',
+            animations: [
+              {
+                name: 'speed',
+                directions: [
+                  {
+                    direction: 0,
+                    images: [1, 99, 1],
+                    minSpeed: 250,
+                    maxSpeed: -5,
+                    repeat: -2,
+                    repeatFrom: 20,
+                  },
+                  { direction: 40, images: [1] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const bytes = buildSyntheticMfu2({
+      images: [{ handle: 1, width: 16, height: 16 }],
+      frames,
+    });
+    const read = readMfu2(bytes);
+    const project = read.project;
+    if (project === null) throw new Error('project missing');
+    const conversion = mfu2ToConversion(bytes, project);
+    if (conversion === null) throw new Error('conversion missing');
+    const definition = conversion.ir.definitions[0];
+    if (definition?.kind !== 'active') throw new Error('active definition missing');
+    // Speed 250/-5 clamps to 100/0, repeat -2 becomes "loop forever",
+    // repeatFrom 20 clamps to the last surviving frame, and direction 40 is
+    // dropped. Handle 99 is unresolved and skipped, but the valid frames stay.
+    expect(definition.animations?.[0]?.directions).toEqual([
+      {
+        direction: 0,
+        frames: ['image:1', 'image:1'],
+        minSpeed: 100,
+        maxSpeed: 0,
+        repeat: 0,
+        repeatFrom: 1,
+      },
+    ]);
+    const codes = conversion.issues.map((entry) => entry.code);
+    expect(codes).toContain('W_APPROXIMATE');
+    expect(codes).toContain('W_UNSUPPORTED_ELEMENT');
+    expect(codes).toContain('E_UNRESOLVED_REFERENCE');
+    expect(conversion.ir.assets.map((asset) => asset.id)).toEqual(['image:1']);
+  });
+
   it('converts a build-284 project with extension records', async () => {
     const outcome = await convertMfu2Document(
       buildSyntheticMfu2({
@@ -732,9 +928,12 @@ describe('event name table', () => {
     expect(actionName(-3, 7)).toBe('CDISPLAY');
   });
 
-  it('leaves object-specific and unknown ids numeric', () => {
+  it('names documented Active actions and leaves unknown object-specific ids numeric', () => {
+    expect(actionName(2, 2)).toBe('EXTSETX');
+    expect(actionName(2, 17)).toBe('EXTFORCEANIM');
+    expect(actionName(2, 40)).toBe('EXTFORCEFRAME');
     expect(conditionName(2, -17)).toBeNull();
-    expect(actionName(2, 2)).toBeNull();
     expect(conditionName(-1, -9999)).toBeNull();
+    expect(actionName(999, 999)).toBeNull();
   });
 });

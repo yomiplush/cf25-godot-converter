@@ -12,14 +12,18 @@ import { limitValue } from '../core/limits.ts';
 
 export type PropValue =
   | { readonly kind: 'string'; readonly value: string }
+  | { readonly kind: 'stringName'; readonly value: string }
   | { readonly kind: 'number'; readonly value: number }
   | { readonly kind: 'bool'; readonly value: boolean }
   | { readonly kind: 'vector2'; readonly x: number; readonly y: number }
   | { readonly kind: 'color'; readonly r: number; readonly g: number; readonly b: number; readonly a: number }
   | { readonly kind: 'nodePath'; readonly value: string }
-  | { readonly kind: 'extResource'; readonly id: string };
+  | { readonly kind: 'extResource'; readonly id: string }
+  | { readonly kind: 'subResource'; readonly id: string }
+  | { readonly kind: 'raw'; readonly value: string };
 
 export const str = (value: string): PropValue => ({ kind: 'string', value });
+export const stringName = (value: string): PropValue => ({ kind: 'stringName', value });
 export const num = (value: number): PropValue => ({ kind: 'number', value });
 export const bool = (value: boolean): PropValue => ({ kind: 'bool', value });
 export const vec2 = (x: number, y: number): PropValue => ({ kind: 'vector2', x, y });
@@ -32,6 +36,9 @@ export const color = (r: number, g: number, b: number, a = 1): PropValue => ({
 });
 export const nodePath = (value: string): PropValue => ({ kind: 'nodePath', value });
 export const extResource = (id: string): PropValue => ({ kind: 'extResource', id });
+export const subResource = (id: string): PropValue => ({ kind: 'subResource', id });
+/** Pre-serialized Godot value for nested resource properties (SpriteFrames). */
+export const raw = (value: string): PropValue => ({ kind: 'raw', value });
 
 export interface ExtResource {
   readonly type: string;
@@ -51,8 +58,15 @@ export interface SceneNode {
   readonly props?: readonly (readonly [string, PropValue])[];
 }
 
+export interface SubResource {
+  readonly type: string;
+  readonly id: string;
+  readonly props?: readonly (readonly [string, PropValue])[];
+}
+
 export interface SceneSpec {
   readonly extResources: readonly ExtResource[];
+  readonly subResources?: readonly SubResource[];
   readonly nodes: readonly SceneNode[];
 }
 
@@ -101,6 +115,8 @@ export function formatValue(value: PropValue): string {
   switch (value.kind) {
     case 'string':
       return quote(value.value);
+    case 'stringName':
+      return `&${quote(value.value)}`;
     case 'number':
       return formatNumber(value.value);
     case 'bool':
@@ -113,6 +129,10 @@ export function formatValue(value: PropValue): string {
       return `NodePath(${quote(value.value)})`;
     case 'extResource':
       return `ExtResource(${quote(value.id)})`;
+    case 'subResource':
+      return `SubResource(${quote(value.id)})`;
+    case 'raw':
+      return value.value;
   }
 }
 
@@ -136,7 +156,8 @@ export function resourceId(type: string, path: string, used: Set<string>): strin
 
 export function serializeScene(spec: SceneSpec): string {
   const lines: string[] = [];
-  const loadSteps = spec.extResources.length + 1;
+  const subResources = spec.subResources ?? [];
+  const loadSteps = spec.extResources.length + subResources.length + 1;
   lines.push(`[gd_scene load_steps=${loadSteps} format=${SCENE_FORMAT}]`);
   lines.push('');
 
@@ -146,6 +167,13 @@ export function serializeScene(spec: SceneSpec): string {
     );
   }
   if (spec.extResources.length > 0) lines.push('');
+  for (const resource of subResources) {
+    lines.push(`[sub_resource type=${quote(resource.type)} id=${quote(resource.id)}]`);
+    for (const [key, value] of resource.props ?? []) {
+      lines.push(`${key} = ${formatValue(value)}`);
+    }
+    lines.push('');
+  }
 
   for (const [index, node] of spec.nodes.entries()) {
     const parts = [`name=${quote(node.name)}`];

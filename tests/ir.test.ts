@@ -67,6 +67,35 @@ describe('demo fixture', () => {
       sourceType: 'type-32',
     });
   });
+
+  it('accepts Active animation data and checks frame asset references', () => {
+    const document = eventDocument();
+    const definitions = document['definitions'] as Record<string, unknown>[];
+    const animations = definitions[0]?.['animations'] as Record<string, unknown>[];
+    const directions = animations?.[0]?.['directions'] as Record<string, unknown>[];
+    const frames = directions?.[0]?.['frames'] as string[];
+    if (frames !== undefined) frames[0] = 'image:99';
+    expect(codesOf(document)).toContain('E_UNRESOLVED_REFERENCE');
+  });
+
+  it('rejects out-of-range animation speeds and directions while allowing empty names', () => {
+    const document = eventDocument();
+    const definitions = document['definitions'] as Record<string, unknown>[];
+    const animations = definitions[0]?.['animations'] as Record<string, unknown>[];
+    const direction = animations?.[0]?.['directions'] as Record<string, unknown>[] | undefined;
+    if (direction?.[0] !== undefined) {
+      direction[0]['minSpeed'] = 101;
+      direction[0]['direction'] = 32;
+    }
+    const codes = codesOf(document);
+    expect(codes.filter((code) => code === 'E_IR_INVALID').length).toBeGreaterThanOrEqual(2);
+    // Animation names are allowed to be empty in Fusion; this must stay valid.
+    const emptyName = eventDocument();
+    const emptyDefinitions = emptyName['definitions'] as Record<string, unknown>[];
+    const emptyAnimations = emptyDefinitions[0]?.['animations'] as Record<string, unknown>[];
+    if (emptyAnimations?.[0] !== undefined) emptyAnimations[0]['name'] = '';
+    expect(codesOf(emptyName)).toEqual([]);
+  });
 });
 
 describe('validation failures', () => {

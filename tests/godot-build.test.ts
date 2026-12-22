@@ -214,4 +214,124 @@ describe('buildGodotProject', () => {
     const b = withoutImages.files.find((file) => file.path.endsWith('.png'))!;
     expect([...a.bytes]).not.toEqual([...b.bytes]);
   });
+
+  it('emits AnimatedSprite2D, SpriteFrames and their TSCN expectations for Active animations', () => {
+    const build = buildGodotProject(eventIr());
+    const scene = text(build.files, 'game/objects/o_0001.tscn');
+    expect(scene).toContain('[sub_resource type="SpriteFrames"');
+    expect(scene).toContain('type="AnimatedSprite2D"');
+    expect(scene).toContain('sprite_frames = SubResource(');
+    expect(scene).toContain('animation = &"anim_0_idle_dir_0"');
+    expect(scene).toContain('autoplay = &"anim_0_idle_dir_0"');
+    expect(scene).toContain('"name": "anim_0_idle_dir_0"');
+    expect(scene).toContain('"name": "anim_1_run_dir_5"');
+    expect(scene).toContain('"loop": true');
+    expect(scene).toContain('"loop": false');
+    expect(scene).toContain('"speed": 30');
+    expect(scene).toContain('"speed": 60');
+
+    const expectation = build.expectations.find(
+      (entry) => entry.scenePath === 'res://objects/o_0001.tscn',
+    );
+    const sprite = expectation?.nodes.find((node) => node.path === 'O_0001/Sprite');
+    expect(sprite).toMatchObject({
+      type: 'AnimatedSprite2D',
+      offset: [-8, -16],
+      centered: false,
+    });
+    expect(sprite?.spriteFrames?.initialAnimation).toBe('anim_0_idle_dir_0');
+    expect(sprite?.spriteFrames?.initialFrame).toBe(0);
+    expect(
+      sprite?.spriteFrames?.animations.map((animation) => [
+        animation.name,
+        animation.textures.length,
+        animation.fps,
+        animation.loop,
+      ]),
+    ).toEqual([
+      ['anim_0_idle_dir_0', 2, 30, true],
+      ['anim_0_idle_dir_5', 1, 60, false],
+      ['anim_1_run_dir_0', 3, 60, false],
+      ['anim_1_run_dir_5', 2, 30, true],
+    ]);
+    // Frame scenes instance the same AnimatedSprite2D, so their expectations
+    // must describe the child as AnimatedSprite2D too.
+    const frame = build.expectations.find(
+      (entry) => entry.scenePath === 'res://frames/f_0002.tscn',
+    );
+    expect(
+      frame?.nodes.find((node) => node.path === 'Frame_0002/Layer_0001/Instance_0001/Sprite')
+        ?.type,
+    ).toBe('AnimatedSprite2D');
+  });
+
+  it('keeps Sprite2D for an Active without animation data', () => {
+    const build = buildGodotProject(demoIr());
+    const scene = text(build.files, 'game/objects/o_0001.tscn');
+    expect(scene).toContain('type="Sprite2D"');
+    expect(scene).not.toContain('AnimatedSprite2D');
+    expect(scene).not.toContain('SpriteFrames');
+  });
+
+  it('starts on the first direction with frames and skips empty animations', () => {
+    const source = demoIr();
+    const patched = {
+      ...source,
+      definitions: source.definitions.map((definition) =>
+        definition.kind === 'active'
+          ? {
+              ...definition,
+              animations: [
+                {
+                  name: 'empty',
+                  directions: [
+                    {
+                      direction: 0,
+                      frames: [],
+                      minSpeed: 0,
+                      maxSpeed: 0,
+                      repeat: 1,
+                      repeatFrom: 0,
+                    },
+                  ],
+                },
+                {
+                  name: 'idle',
+                  directions: [
+                    {
+                      direction: 3,
+                      frames: ['image:1'],
+                      minSpeed: 50,
+                      maxSpeed: 50,
+                      repeat: 0,
+                      repeatFrom: 0,
+                    },
+                    {
+                      direction: 0,
+                      frames: ['image:1'],
+                      minSpeed: 100,
+                      maxSpeed: 100,
+                      repeat: 1,
+                      repeatFrom: 0,
+                    },
+                  ],
+                },
+              ],
+            }
+          : definition,
+      ),
+    };
+    const build = buildGodotProject(patched);
+    const scene = text(build.files, 'game/objects/o_0001.tscn');
+    expect(scene).toContain('animation = &"anim_1_idle_dir_3"');
+    expect(scene).toContain('autoplay = &"anim_1_idle_dir_3"');
+    const expectation = build.expectations.find(
+      (entry) => entry.scenePath === 'res://objects/o_0001.tscn',
+    );
+    const sprite = expectation?.nodes.find((node) => node.path === 'O_0001/Sprite');
+    expect(sprite?.spriteFrames?.initialAnimation).toBe('anim_1_idle_dir_3');
+    expect(
+      sprite?.spriteFrames?.animations.map((animation) => animation.name),
+    ).toEqual(['anim_1_idle_dir_3', 'anim_1_idle_dir_0']);
+  });
 });

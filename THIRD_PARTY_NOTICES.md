@@ -15,7 +15,7 @@
 
 ## 2. 生成した Godot プロジェクト（`game/`）
 
-- 第三者コードを同梱しない。Godot の標準ノード（`Node2D`、`Sprite2D`、`Marker2D`、`ColorRect`）と、このアプリが生成した PNG だけで構成する。
+- 第三者コードを同梱しない。Godot の標準ノード（`Node2D`、`Sprite2D`、`AnimatedSprite2D`、`Marker2D`、`ColorRect`）、標準リソース（`SpriteFrames`）、このアプリが生成した PNG とイベント実行用 GDScript だけで構成する。
 - Godot Engine 自体は同梱しない。利用者が自分の端末で用意する。
 - 生成物の権利は変換元の作品に従う。
 

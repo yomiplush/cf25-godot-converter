@@ -93,6 +93,9 @@ func _load_instances(instances: Array) -> void:
 			"vars": {},
 			"flags": 0,
 			"direction": 0,
+			"forcedDirection": -1,
+			"animation": 0,
+			"frame": 0,
 			"counter": 0.0,
 			"label": null,
 		}
@@ -102,6 +105,9 @@ func _load_instances(instances: Array) -> void:
 			if typeof(values) == TYPE_ARRAY:
 				for index in range(values.size()):
 					state["vars"][index] = float(values[index])
+			state["animation"] = int(definition.get("initialAnimation", 0))
+			state["direction"] = int(definition.get("initialDirection", 0))
+			state["frame"] = int(definition.get("initialFrame", 0))
 		if str(definition.get("kind", "")) == "text" and str(definition.get("sourceType", "")) == "counter":
 			state["counter"] = float(definition.get("initialValue", 0.0))
 			var label = node.get_node_or_null("Label")
@@ -313,6 +319,96 @@ func _execute_action(action: Dictionary, selected: Dictionary) -> void:
 		_apply_action(kind, action, instance_id, state)
 
 
+func _action_direction(action: Dictionary) -> int:
+	var choices = action.get("directions", [])
+	if typeof(choices) == TYPE_ARRAY and choices.size() > 0:
+		return int(choices[randi() % choices.size()])
+	return int(action.get("direction", 0))
+
+
+func _animated_sprite(state: Dictionary) -> AnimatedSprite2D:
+	var node = state.get("node")
+	if not (node is Node):
+		return null
+	var sprite = (node as Node).get_node_or_null("Sprite")
+	if sprite is AnimatedSprite2D:
+		return sprite as AnimatedSprite2D
+	return null
+
+
+func _display_direction(state: Dictionary) -> int:
+	var forced := int(state.get("forcedDirection", -1))
+	if forced >= 0:
+		return forced
+	return int(state.get("direction", 0))
+
+
+func _animation_name(definition: Dictionary, animation_index: int, direction: int) -> String:
+	var animations = definition.get("animations", [])
+	if typeof(animations) != TYPE_ARRAY or animation_index < 0 or animation_index >= animations.size():
+		return ""
+	var animation = animations[animation_index]
+	if typeof(animation) != TYPE_DICTIONARY:
+		return ""
+	var directions = animation.get("directions", [])
+	if typeof(directions) != TYPE_ARRAY or directions.size() == 0:
+		return ""
+	var wanted := posmod(direction, 32)
+	var best := ""
+	var best_distance := 33
+	for entry in directions:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var slot := posmod(int(entry.get("direction", 0)), 32)
+		if slot == wanted:
+			return str(entry.get("animation", ""))
+		var distance := absi(slot - wanted)
+		distance = mini(distance, 32 - distance)
+		if distance < best_distance:
+			best_distance = distance
+			best = str(entry.get("animation", ""))
+	return best
+
+
+func _refresh_animation(state: Dictionary, reset_frame: bool) -> void:
+	var sprite := _animated_sprite(state)
+	if sprite == null:
+		return
+	var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
+	var target := _animation_name(
+		definition,
+		int(state.get("animation", 0)),
+		_display_direction(state)
+	)
+	if target.is_empty():
+		return
+	if str(sprite.animation) == target:
+		return
+	var previous_frame := sprite.frame
+	sprite.play(target)
+	var count := 0
+	if sprite.sprite_frames != null:
+		count = sprite.sprite_frames.get_frame_count(target)
+	var target_frame := 0
+	if not reset_frame and count > 0:
+		target_frame = clampi(previous_frame, 0, count - 1)
+	sprite.frame = target_frame
+	state["frame"] = target_frame
+
+
+func _set_animation_frame(state: Dictionary, frame: int) -> void:
+	var sprite := _animated_sprite(state)
+	if sprite == null or sprite.sprite_frames == null:
+		return
+	var animation := str(sprite.animation)
+	var count := sprite.sprite_frames.get_frame_count(animation)
+	if count <= 0:
+		return
+	var clamped := clampi(frame, 0, count - 1)
+	sprite.frame = clamped
+	state["frame"] = clamped
+
+
 func _apply_action(kind: String, action: Dictionary, instance_id: String, state: Dictionary) -> void:
 	match kind:
 		"setVar", "addVar", "subVar":
@@ -333,7 +429,20 @@ func _apply_action(kind: String, action: Dictionary, instance_id: String, state:
 		"clrFlag":
 			state["flags"] = int(state.get("flags", 0)) & ~(1 << int(action.get("flagIndex", 0)))
 		"setDirection":
-			state["direction"] = posmod(int(action.get("direction", 0)), 32)
+			var new_direction := posmod(_action_direction(action), 32)
+			# Fusion's Set Direction is a no-op when the movement direction
+			# already has that value.
+			if int(state.get("direction", 0)) != new_direction:
+				state["direction"] = new_direction
+				_refresh_animation(state, false)
+		"forceDirection":
+			state["forcedDirection"] = posmod(_action_direction(action), 32)
+			_refresh_animation(state, false)
+		"setAnimation":
+			state["animation"] = int(action.get("animationIndex", 0))
+			_refresh_animation(state, true)
+		"setFrame":
+			_set_animation_frame(state, int(action.get("frame", 0)))
 		"setX":
 			var x_node = state.get("node")
 			if x_node is Node2D:
@@ -476,6 +585,7 @@ func get_debug_state() -> Dictionary:
 		var visible := false
 		if node is CanvasItem:
 			visible = (node as CanvasItem).visible
+		var sprite := _animated_sprite(state)
 		result[instance_id] = {
 			"definitionId": str(state.get("definitionId", "")),
 			"alive": bool(state.get("alive", false)),
@@ -483,6 +593,10 @@ func get_debug_state() -> Dictionary:
 			"vars": state.get("vars", {}).duplicate(true),
 			"flags": int(state.get("flags", 0)),
 			"direction": int(state.get("direction", 0)),
+			"forcedDirection": int(state.get("forcedDirection", -1)),
+			"animation": int(state.get("animation", 0)),
+			"animationName": str(sprite.animation) if sprite != null else "",
+			"frame": sprite.frame if sprite != null else int(state.get("frame", 0)),
 			"counter": float(state.get("counter", 0.0)),
 		}
 	return result

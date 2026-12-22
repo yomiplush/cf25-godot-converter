@@ -13,6 +13,7 @@
  */
 
 import type {
+  ActiveDefinitionIR,
   EventExpressionIR,
   EventIR,
   EventItemIR,
@@ -60,6 +61,9 @@ export interface RuntimeAction {
     | 'setFlag'
     | 'clrFlag'
     | 'setDirection'
+    | 'forceDirection'
+    | 'setAnimation'
+    | 'setFrame'
     | 'setX'
     | 'setY'
     | 'setPosition'
@@ -78,6 +82,10 @@ export interface RuntimeAction {
   readonly flagIndex?: number;
   readonly value?: number;
   readonly direction?: number;
+  /** Random direction choices from a Fusion direction bit mask. */
+  readonly directions?: readonly number[];
+  readonly animationIndex?: number;
+  readonly frame?: number;
   readonly x?: number;
   readonly y?: number;
   readonly groupId?: number;
@@ -176,6 +184,9 @@ const ACTION_HANDLERS = new Set([
   '2:35', // Set alterable flag
   '2:36', // Clear alterable flag
   '2:23', // Set direction
+  '2:17', // Set animation
+  '2:18', // Force direction (display only)
+  '2:40', // Set animation frame
   '2:1', // Set position (absolute only)
   '2:2', // Set X
   '2:3', // Set Y
@@ -330,6 +341,61 @@ function targetActive(item: EventItemIR, ir: ProjectIR): string | undefined {
   if (definition.kind === 'active') return definition.id;
   if (definition.kind === 'empty' && definition.sourceType === 'active') return definition.id;
   return undefined;
+}
+
+function hasDrawableAnimation(definition: ActiveDefinitionIR): boolean {
+  return (definition.animations ?? []).some((animation) =>
+    animation.directions.some((direction) => direction.frames.length > 0),
+  );
+}
+
+function targetAnimatedActive(item: EventItemIR, ir: ProjectIR): ActiveDefinitionIR | undefined {
+  if (item.targetDefinitionId === undefined) return undefined;
+  const definition = ir.definitions.find((entry) => entry.id === item.targetDefinitionId);
+  if (definition === undefined || definition.kind !== 'active') return undefined;
+  return hasDrawableAnimation(definition) ? definition : undefined;
+}
+
+function animationIndexParameter(action: EventItemIR): number | undefined {
+  const parameter = findParameter(action, 10, 22);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 10) return parameter.short;
+  return integerExpression(parameter.expressions);
+}
+
+function frameNumberParameter(action: EventItemIR): number | undefined {
+  const expression = findParameter(action, 22);
+  if (expression !== undefined) return integerExpression(expression.expressions);
+  return findParameter(action, 26)?.short;
+}
+
+function directionParameter(
+  action: EventItemIR,
+): { readonly direction?: number; readonly directions?: readonly number[] } | undefined {
+  const parameter = findParameter(action, 29, 22);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 29) {
+    const value = parameter.int;
+    if (value === undefined) return undefined;
+    // PARAM_NEWDIRECTION is a 32-bit mask. 0 and -1 mean "any of the 32";
+    // several bits mean "random among the set bits". This is the reference
+    // runtime's get_Direction.
+    if (value === 0 || value === -1) {
+      return { directions: Array.from({ length: 32 }, (_, index) => index) };
+    }
+    const mask = value >>> 0;
+    const bits: number[] = [];
+    for (let index = 0; index < 32; index += 1) {
+      if ((mask & (1 << index)) !== 0) bits.push(index);
+    }
+    if (bits.length === 0) {
+      return { directions: Array.from({ length: 32 }, (_, index) => index) };
+    }
+    if (bits.length === 1) return { direction: bits[0] };
+    return { directions: bits };
+  }
+  const direction = integerExpression(parameter.expressions);
+  return direction === undefined ? undefined : { direction };
 }
 
 function targetCounter(item: EventItemIR, ir: ProjectIR): string | undefined {
@@ -577,13 +643,62 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   if (key === '2:23') {
     const target = targetActive(action, ir);
     if (target === undefined) return unsupported('target');
-    const parameter = findParameter(action, 29);
-    const direction =
-      parameter?.int !== undefined
-        ? parameter.int
-        : integerExpression(findParameter(action, 22)?.expressions);
-    if (direction === undefined) return unsupported('parameters');
-    return { supported: true, compiled: { kind: 'setDirection', target, direction } };
+    const parameter = directionParameter(action);
+    if (parameter === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setDirection',
+        target,
+        ...(parameter.direction === undefined ? {} : { direction: parameter.direction }),
+        ...(parameter.directions === undefined ? {} : { directions: parameter.directions }),
+      },
+    };
+  }
+
+  if (key === '2:18') {
+    const target = targetAnimatedActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const parameter = directionParameter(action);
+    if (parameter === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'forceDirection',
+        target: target.id,
+        ...(parameter.direction === undefined ? {} : { direction: parameter.direction }),
+        ...(parameter.directions === undefined ? {} : { directions: parameter.directions }),
+      },
+    };
+  }
+
+  if (key === '2:17') {
+    const target = targetAnimatedActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const animationIndex = animationIndexParameter(action);
+    if (animationIndex === undefined) return unsupported('parameters');
+    const animation = target.animations?.[animationIndex];
+    if (
+      animation === undefined ||
+      !animation.directions.some((direction) => direction.frames.length > 0)
+    ) {
+      return unsupported('parameters');
+    }
+    return {
+      supported: true,
+      compiled: { kind: 'setAnimation', target: target.id, animationIndex },
+    };
+  }
+
+  if (key === '2:40') {
+    const target = targetAnimatedActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const frame = frameNumberParameter(action);
+    if (frame === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: { kind: 'setFrame', target: target.id, frame },
+    };
   }
 
   if (key === '2:2' || key === '2:3') {
