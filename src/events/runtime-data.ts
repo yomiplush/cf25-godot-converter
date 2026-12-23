@@ -392,9 +392,11 @@ export function buildEventRuntimeData(
   const definitionById = new Map(ir.definitions.map((definition, index) => [definition.id, { definition, index }]));
   const frames: EventRuntimeFrame[] = [];
 
-  // Global events are one program executed by every frame. Their targets are
-  // project-wide groups, so they can be compiled once and appended to each
-  // frame's program (after the frame events, the order Fusion uses).
+  // Global events are one program executed by every frame that does not set
+  // the frame flag 0x0400 ("Exclude global events"). Their targets are
+  // project-wide groups, so they can be compiled once and appended after the
+  // frame's own program. The MFA documentation does not state an execution
+  // order; the existing after-frame order is kept.
   const globalProgram =
     analysis.global !== undefined && analysis.global.stats.executableLines > 0
       ? namespaceGlobalGroups(compileProgram(analysis.global.lines))
@@ -417,10 +419,11 @@ export function buildEventRuntimeData(
     if (frameAnalysis === undefined) continue;
     const frameProgram =
       frameAnalysis.stats.executableLines > 0 ? compileProgram(frameAnalysis.lines) : [];
-    if (frameProgram.length === 0 && globalProgram.length === 0) continue;
+    const frameGlobalProgram = frame.excludesGlobalEvents === true ? [] : globalProgram;
+    if (frameProgram.length === 0 && frameGlobalProgram.length === 0) continue;
     const layout = layoutByFrame.get(frame.id);
     if (layout === undefined) continue;
-    const program = [...frameProgram, ...globalProgram];
+    const program = [...frameProgram, ...frameGlobalProgram];
     const definitionIds = new Set<string>();
     const layerIndexById = new Map(frame.layers.map((layer, index) => [layer.id, index]));
     const instances: {
@@ -448,7 +451,7 @@ export function buildEventRuntimeData(
         itemType: qualifier.itemType,
         definitions: qualifier.definitionIds,
       })),
-      ...globalTargetGroups,
+      ...(frameGlobalProgram.length === 0 ? [] : globalTargetGroups),
     ];
     for (const group of targetGroups) {
       for (const definitionId of group.definitions) definitionIds.add(definitionId);

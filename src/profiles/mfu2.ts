@@ -24,6 +24,7 @@ import {
   type EventObjectRecord,
   type EventRecord,
   type GlobalEventHeader,
+  type GlobalEventBlockResult,
 } from './mfu2-events.ts';
 import { DiagnosticError, issue, type Issue } from '../core/diagnostics.ts';
 import { limitValue } from '../core/limits.ts';
@@ -59,6 +60,42 @@ export interface ValueRecord {
   readonly name: string;
   readonly kind: 'int' | 'float' | 'string';
   readonly value: number | string;
+}
+
+export interface MenuItemRecord {
+  readonly flags: number;
+  /** Only present when the Parent flag (0x0010) is clear. */
+  readonly id?: number;
+  readonly name: string;
+  readonly children?: readonly MenuItemRecord[];
+}
+
+export interface MenuAcceleratorRecord {
+  readonly shift: number;
+  readonly key: number;
+  readonly command: number;
+}
+
+export interface MenuBarRecord {
+  readonly items: readonly MenuItemRecord[];
+  readonly accelerators: readonly MenuAcceleratorRecord[];
+  /** MDI window menu index stored after the menu bar. */
+  readonly windowMenuIndex: number;
+  /** Menu-image handle table stored after the menu bar. */
+  readonly images: readonly { readonly id: number; readonly handle: number }[];
+}
+
+export interface BehaviourRecord {
+  readonly name: string;
+  /** File offset of the raw behavior payload. */
+  readonly offset: number;
+  readonly dataSize: number;
+  /**
+   * Present when the behavior blob starts with the event-block tags (KLBE /
+   * DAEH / STVE / SJBO). Built-in behaviors can store other formats; those
+   * remain raw bytes in the source file and are only counted.
+   */
+  readonly eventBlock?: GlobalEventBlockResult;
 }
 
 export interface ImageRecord {
@@ -200,6 +237,12 @@ export interface ObjectRecord {
   readonly alterableValues?: readonly number[];
   /** COICommon qualifier slots, in file order (-1 = empty). */
   readonly qualifiers: readonly number[];
+  /**
+   * COICommon behaviors. Behaviors that embed an event program (Fusion's
+   * behavior editor) are parsed; the converter reports them but does not run
+   * them yet.
+   */
+  readonly behaviours?: readonly BehaviourRecord[];
   /** Backdrop / quick backdrop obstacle type (EObstacleType). */
   readonly obstacleType?: number;
   /** Backdrop / quick backdrop collision type (ECollisionType: 0 fine, 1 box). */
@@ -348,6 +391,8 @@ export interface Mfu2Project {
     readonly projectVersion: string;
   };
   readonly globals: { readonly values: readonly ValueRecord[]; readonly strings: readonly ValueRecord[] };
+  /** Project menu bar (CMenuBar / CMenuItem / CAccel), when present. */
+  readonly menu: MenuBarRecord | null;
   /** Project-level global events, the same CEvent records frames use. */
   readonly globalEvents: GlobalEventRecord;
   readonly extensions: readonly {
@@ -814,13 +859,14 @@ function readMovements(cursor: Cursor): void {
   }
 }
 
-function readBehaviours(cursor: Cursor): void {
+function readBehaviours(cursor: Cursor, unicode: boolean): BehaviourRecord[] {
   const count = cursor.u32();
   if (count > limitValue('maxCollectionCount')) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
   }
+  const behaviours: BehaviourRecord[] = [];
   for (let index = 0; index < count; index += 1) {
-    cursor.cstring(); // name
+    const name = cursor.cstring().text;
     const dataSize = cursor.u32();
     if (dataSize > cursor.remaining) {
       throw new DiagnosticError('E_RANGE_OUT_OF_BOUNDS', {
@@ -829,8 +875,130 @@ function readBehaviours(cursor: Cursor): void {
         size: cursor.base + cursor.length,
       });
     }
+    const start = cursor.position;
+    const relativeStart = start - cursor.base;
+    let eventBlock: GlobalEventBlockResult | undefined;
+    if (dataSize >= 4) {
+      const bytes = cursor.bytes;
+      const magic = String.fromCharCode(
+        bytes[relativeStart] ?? 0,
+        bytes[relativeStart + 1] ?? 0,
+        bytes[relativeStart + 2] ?? 0,
+        bytes[relativeStart + 3] ?? 0,
+      );
+      if (magic === 'KLBE' || magic === 'EBLK') {
+        eventBlock = readGlobalEventBlock(bytes, relativeStart, dataSize, { unicode });
+      }
+    }
+    behaviours.push({
+      name,
+      offset: start,
+      dataSize,
+      ...(eventBlock === undefined ? {} : { eventBlock }),
+    });
     cursor.skip(dataSize);
   }
+  return behaviours;
+}
+
+function readMenuName(cursor: Cursor, end: number): string | null {
+  let text = '';
+  let units = 0;
+  while (cursor.position + 2 <= end) {
+    const unit = cursor.u16();
+    if (unit === 0) return text;
+    text += String.fromCharCode(unit);
+    units += 1;
+    if (units > limitValue('maxStringBytes')) return null;
+  }
+  return null;
+}
+
+function readMenuItemArray(
+  cursor: Cursor,
+  end: number,
+  depth: number,
+  state: { count: number },
+): MenuItemRecord[] | null {
+  if (depth > 32) return null;
+  const items: MenuItemRecord[] = [];
+  for (;;) {
+    state.count += 1;
+    if (state.count > limitValue('maxCollectionCount')) return null;
+    if (cursor.position + 2 > end) return null;
+    const flags = cursor.u16();
+    let id: number | undefined;
+    if ((flags & 0x0010) === 0) {
+      if (cursor.position + 2 > end) return null;
+      id = cursor.u16();
+    }
+    const name = readMenuName(cursor, end);
+    if (name === null) return null;
+    let children: MenuItemRecord[] | undefined;
+    if ((flags & 0x0010) !== 0) {
+      const parsed = readMenuItemArray(cursor, end, depth + 1, state);
+      if (parsed === null) return null;
+      children = parsed;
+    }
+    items.push({
+      flags,
+      ...(id === undefined ? {} : { id }),
+      name,
+      ...(children === undefined ? {} : { children }),
+    });
+    if ((flags & 0x0080) !== 0) return items;
+  }
+}
+
+/**
+ * Reads CMenuBar content (the bytes after its outer size) and leaves the
+ * cursor at the end of the menu block. Returns null when the documented
+ * layout does not fit; the outer reader then skips the block and reports it.
+ */
+function readMenuBarContent(
+  cursor: Cursor,
+  size: number,
+): { items: readonly MenuItemRecord[]; accelerators: readonly MenuAcceleratorRecord[] } | null {
+  const start = cursor.position;
+  const end = start + size;
+  if (size < 20) return null;
+  const headerSize = cursor.u32();
+  const menuOffset = cursor.u32();
+  const menuSize = cursor.u32();
+  const accelOffset = cursor.u32();
+  const accelSize = cursor.u32();
+  if (
+    headerSize < 20 ||
+    (menuSize > 0 && (menuOffset < headerSize || menuOffset + menuSize > size)) ||
+    (accelSize > 0 && (accelOffset < headerSize || accelOffset + accelSize > size))
+  ) {
+    return null;
+  }
+  let items: readonly MenuItemRecord[] = [];
+  if (menuSize > 0) {
+    if (menuSize < 4) return null;
+    cursor.seek(start + menuOffset);
+    cursor.u32(); // leading word in the menu-items payload
+    const parsed = readMenuItemArray(cursor, start + menuOffset + menuSize, 0, { count: 0 });
+    if (parsed === null) return null;
+    items = parsed;
+  }
+  const accelerators: MenuAcceleratorRecord[] = [];
+  if (accelSize > 0) {
+    if (accelSize % 8 !== 0) return null;
+    cursor.seek(start + accelOffset);
+    const count = accelSize / 8;
+    for (let index = 0; index < count; index += 1) {
+      const shift = cursor.u8();
+      cursor.u8(); // padding
+      const key = cursor.u16();
+      const command = cursor.u16();
+      cursor.u16(); // padding
+      accelerators.push({ shift, key, command });
+    }
+  }
+  cursor.seek(end);
+  return { items, accelerators };
 }
 
 /** COICommon, shared by every object loader except backdrops. */
@@ -853,11 +1021,12 @@ function readNumberValueListBody(cursor: Cursor): number[] {
   return values;
 }
 
-function readObjectCommon(cursor: Cursor): {
+function readObjectCommon(cursor: Cursor, unicode: boolean): {
   objectFlags: number;
   newObjectFlags: number;
   alterableValues: number[];
   qualifiers: number[];
+  behaviours: BehaviourRecord[];
 } {
   const objectFlags = cursor.u32();
   const newObjectFlags = cursor.u32();
@@ -869,13 +1038,13 @@ function readObjectCommon(cursor: Cursor): {
   const alterableValues = readNumberValueListBody(cursor); // alterable values
   readValueListBody(cursor); // alterable strings
   readMovements(cursor);
-  readBehaviours(cursor);
+  const behaviours = readBehaviours(cursor, unicode);
   // Two boolean fade flags; a set flag means a CTransition follows.
   const hasFadeIn = cursor.u8() !== 0;
   if (hasFadeIn) readTransition(cursor);
   const hasFadeOut = cursor.u8() !== 0;
   if (hasFadeOut) readTransition(cursor);
-  return { objectFlags, newObjectFlags, alterableValues, qualifiers };
+  return { objectFlags, newObjectFlags, alterableValues, qualifiers, behaviours };
 }
 
 interface AnimationsResult {
@@ -966,7 +1135,7 @@ const OBJECT_TYPE_NAMES: Record<number, string> = {
   9: 'sub-application',
 };
 
-function readObject(cursor: Cursor): ObjectRecord {
+function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
   const type = cursor.i32();
   const handle = cursor.u32();
   const name = cursor.cstring().text;
@@ -1000,6 +1169,7 @@ function readObject(cursor: Cursor): ObjectRecord {
   let counterMaximum: number | undefined;
   let alterableValues: number[] = [];
   let qualifiers: number[] = [];
+  let behaviours: BehaviourRecord[] = [];
   let obstacleType: number | undefined;
   let collisionType: number | undefined;
   let quickBackdropSize: [number, number] | undefined;
@@ -1010,11 +1180,12 @@ function readObject(cursor: Cursor): ObjectRecord {
   let subApplication: ObjectSubApplicationRecord | undefined;
 
   if (type === 2) {
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const result = readAnimations(cursor);
@@ -1056,11 +1227,12 @@ function readObject(cursor: Cursor): ObjectRecord {
     if (quickImage >= 0) imageHandles = [quickImage];
   } else if (type === 3) {
     // String object: common, box, font, colour, flags, then paragraphs.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     const boxWidth = cursor.u32();
     const boxHeight = cursor.u32();
     fontHandle = cursor.u32();
@@ -1084,11 +1256,12 @@ function readObject(cursor: Cursor): ObjectRecord {
     // Question & Answer: common, box, question font/colour/flags, two flags
     // words, the question paragraph, then answer font/colour/flags and the
     // CParagraphs list of answers.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     const boxWidth = cursor.u32();
     const boxHeight = cursor.u32();
     const questionFontHandle = cursor.u32();
@@ -1126,11 +1299,12 @@ function readObject(cursor: Cursor): ObjectRecord {
     answers = collectedAnswers;
   } else if (type === 7) {
     // Counter: common, value range, display settings, images, font.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     initialValue = cursor.i32(); // value
     counterMinimum = cursor.i32(); // minimum
     counterMaximum = cursor.i32(); // maximum
@@ -1154,11 +1328,12 @@ function readObject(cursor: Cursor): ObjectRecord {
     // Score and Lives share one layout: common, player, images, display and
     // box settings. Their initial values live in the application header
     // (initial score / initial lives) and are applied by the IR conversion.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     cursor.u32(); // player
     const imageCount = cursor.u32();
     if (imageCount > limitValue('maxCollectionCount')) {
@@ -1175,11 +1350,12 @@ function readObject(cursor: Cursor): ObjectRecord {
   } else if (type === 8) {
     // Formatted text: common, box, flags, colour, then the (RTF) body. The
     // body is kept verbatim here and reduced to plain text by the IR builder.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     const boxWidth = cursor.i32();
     const boxHeight = cursor.i32();
     const textObjectFlags = cursor.u32();
@@ -1192,11 +1368,12 @@ function readObject(cursor: Cursor): ObjectRecord {
   } else if (type === 9) {
     // Sub-application: common, source path, box, flags, an internal frame
     // handle only when the Internal bit is set, then one trailing word.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     cursor.cstring(); // source application path
     const boxWidth = cursor.i32();
     const boxHeight = cursor.i32();
@@ -1212,11 +1389,12 @@ function readObject(cursor: Cursor): ObjectRecord {
   } else if (type >= 32) {
     // Extension object: common, optional animations, optional identity block,
     // then a size-prefixed blob.
-    const common = readObjectCommon(cursor);
+    const common = readObjectCommon(cursor, unicode);
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
     qualifiers = common.qualifiers;
+    behaviours = common.behaviours;
     const hasAnimations = cursor.u8();
     if (hasAnimations !== 0) {
       const result = readAnimations(cursor);
@@ -1275,6 +1453,7 @@ function readObject(cursor: Cursor): ObjectRecord {
     ...(counterMaximum === undefined ? {} : { counterMaximum }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),
     qualifiers: [...qualifiers],
+    ...(behaviours.length === 0 ? {} : { behaviours }),
     ...(obstacleType === undefined ? {} : { obstacleType }),
     ...(collisionType === undefined ? {} : { collisionType }),
     ...(quickBackdropSize === undefined ? {} : { quickBackdropSize }),
@@ -1286,7 +1465,7 @@ function readObject(cursor: Cursor): ObjectRecord {
   };
 }
 
-function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> {
+function readFrame(cursor: Cursor, unicode: boolean): Omit<FrameRecord, 'offset' | 'parsedBytes'> {
   const start = cursor.position;
   const handle = cursor.u32();
   const name = cursor.cstring().text;
@@ -1330,7 +1509,7 @@ function readFrame(cursor: Cursor): Omit<FrameRecord, 'offset' | 'parsedBytes'> 
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: objectCount });
   }
   const objects: ObjectRecord[] = [];
-  for (let index = 0; index < objectCount; index += 1) objects.push(readObject(cursor));
+  for (let index = 0; index < objectCount; index += 1) objects.push(readObject(cursor, unicode));
 
   const folderCount = cursor.u32();
   if (folderCount > limitValue('maxCollectionCount')) {
@@ -1608,14 +1787,32 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
         size: cursor.base + cursor.length,
       });
     }
-    cursor.skip(menuBarSize);
+    const menuBarStart = cursor.position;
+    const menuBarContent =
+      menuBarSize === 0 ? null : readMenuBarContent(cursor, menuBarSize);
+    if (menuBarSize > 0 && menuBarContent === null) {
+      cursor.seek(menuBarStart + menuBarSize);
+      issues.push(
+        issue('W_UNSUPPORTED_ELEMENT', { count: 1, element: 'menu-bar' }, { sourceId: 'mfa:menu' }),
+      );
+    }
 
-    cursor.u32(); // MDI window menu index
+    const windowMenuIndex = cursor.u32(); // MDI window menu index
     const menuImageCount = cursor.u32();
     if (menuImageCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: menuImageCount });
     }
-    cursor.skip(menuImageCount * 8);
+    const menuImages: { readonly id: number; readonly handle: number }[] = [];
+    for (let index = 0; index < menuImageCount; index += 1) {
+      menuImages.push({ id: cursor.u32(), handle: cursor.u32() });
+    }
+    if (menuBarContent !== null) {
+      (partial as { menu: MenuBarRecord }).menu = {
+        ...menuBarContent,
+        windowMenuIndex,
+        images: menuImages,
+      };
+    }
     stage = 'globals';
 
     // Both lists are plain CListVariables: a count, then that many CValues.
@@ -1718,7 +1915,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       }
       const start = offset;
       cursor.seek(offset);
-      const parsedFrame = readFrame(cursor);
+      const parsedFrame = readFrame(cursor, !legacy);
       const frameEnd = nextOffset ?? Math.min(cursor.base + cursor.length, base + endOfFramesOffset);
       const block = readEventBlock(
         bytes,
@@ -1764,6 +1961,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       banks: partial.banks as Mfu2Project['banks'],
       app: partial.app as Mfu2Project['app'],
       globals: partial.globals as Mfu2Project['globals'],
+      menu: partial.menu ?? null,
       globalEvents: partial.globalEvents as Mfu2Project['globalEvents'],
       extensions: partial.extensions ?? [],
       qualifiers: partial.qualifiers ?? [],
@@ -1814,6 +2012,7 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
         projectVersion: '',
       },
       globals: partial.globals ?? { values: [], strings: [] },
+      menu: partial.menu ?? null,
       globalEvents:
         partial.globalEvents ?? {
           events: [],

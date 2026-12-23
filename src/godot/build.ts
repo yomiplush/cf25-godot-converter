@@ -18,6 +18,8 @@ import {
   EVENT_RUNTIME_GD,
   EVENT_RUNTIME_RESOURCE_PATH,
   EVENT_RUNTIME_SCRIPT_PATH,
+  EVENT_STATE_GD,
+  EVENT_STATE_SCRIPT_PATH,
 } from './event-runtime.ts';
 import {
   FRAME_RUNTIME_GD,
@@ -778,6 +780,13 @@ export function buildGodotProject(
       path: EVENT_DATA_PATH,
       bytes: encodeText(`${JSON.stringify(runtimeData, null, 2)}\n`),
       mediaType: 'application/json',
+      sourceIds: runtimeData.frames.map((frame) => frame.frameId),
+      state: 'runtime',
+    });
+    files.push({
+      path: EVENT_STATE_SCRIPT_PATH,
+      bytes: encodeText(EVENT_STATE_GD),
+      mediaType: 'text/plain',
       sourceIds: runtimeData.frames.map((frame) => frame.frameId),
       state: 'runtime',
     });

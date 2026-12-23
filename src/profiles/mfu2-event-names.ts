@@ -309,6 +309,8 @@ const ACTIVE_ACTION_NAMES: Readonly<Record<string, string>> = {
   '37:84': 'KEEPINOBSTACLE',
   '37:85': 'SETDISTANCE',
   '37:86': 'RELEASEPROTECTED',
+  '34:83': 'SETWINDOWWIDTH',
+  '34:84': 'SETWINDOWHEIGHT',
 };
 
 export function conditionName(objectType: number, id: number): string | null {

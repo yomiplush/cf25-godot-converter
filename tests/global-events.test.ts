@@ -245,6 +245,286 @@ describe('project-level global events', () => {
     expect(summary).toContain('グローバルイベント');
   });
 
+  it('decodes and compiles global value and string actions', async () => {
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        globalEvents: buildSyntheticGlobalEventArea({
+          events: [
+            {
+              conditions: [{ objectType: -1, id: -1 }],
+              actions: [
+                {
+                  objectType: -1,
+                  id: 3,
+                  // Expression form: the runtime subtracts one from the result.
+                  parameters: [
+                    { code: 52, comparison: 0, literal: 1 },
+                    { code: 22, comparison: 0, literal: 100 },
+                  ],
+                },
+                {
+                  objectType: -1,
+                  id: 5,
+                  parameters: [
+                    { code: 49, short: 0 },
+                    { code: 22, comparison: 0, literal: 8 },
+                  ],
+                },
+                {
+                  objectType: -1,
+                  id: 4,
+                  parameters: [
+                    { code: 49, short: 0 },
+                    { code: 22, comparison: 0, literal: 4 },
+                  ],
+                },
+                {
+                  objectType: -1,
+                  id: 31,
+                  parameters: [
+                    { code: 49, short: 0 },
+                    { code: 22, comparison: 0, literal: 1 },
+                  ],
+                },
+                {
+                  objectType: -1,
+                  id: 19,
+                  parameters: [
+                    { code: 49, short: 0 },
+                    {
+                      code: 45,
+                      comparison: 0,
+                      expressionTokens: [{ objectType: -1, id: 3, value: 'HELLO' }],
+                    },
+                  ],
+                },
+                {
+                  objectType: -1,
+                  id: 27,
+                  parameters: [
+                    { code: 34, int: 1 },
+                    { code: 22, comparison: 0, literal: 7 },
+                  ],
+                },
+              ],
+            },
+          ],
+          eventObjects: [],
+        }),
+        globalValues: [
+          { name: 'Counter', type: 0, value: 10 },
+          { name: 'Other', type: 0, value: 0 },
+        ],
+        globalStrings: [{ name: 'Message', value: 'old' }],
+        frames: [frame(1, 'one', [activeLogic()])],
+      }),
+      { demo: false },
+    );
+    if (!outcome.ok) throw new Error('conversion failed');
+    const data = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'game/custom/events/events.json')?.bytes,
+      ),
+    ) as {
+      frames: {
+        program: {
+          actions: {
+            kind: string;
+            globalIndex?: number;
+            value?: number;
+            stringValue?: string;
+          }[];
+        }[];
+      }[];
+    };
+    expect(data.frames).toHaveLength(1);
+    expect(data.frames[0]?.program[0]?.actions).toMatchObject([
+      { kind: 'setGlobal', globalIndex: 0, value: 100 },
+      { kind: 'addGlobal', globalIndex: 0, value: 8 },
+      { kind: 'subGlobal', globalIndex: 0, value: 4 },
+      { kind: 'addGlobal', globalIndex: 0, value: 1 },
+      { kind: 'setGlobalString', globalIndex: 0, stringValue: 'HELLO' },
+      { kind: 'setGlobal', globalIndex: 1, value: 7 },
+    ]);
+    const report = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'report/events.json')?.bytes ?? new Uint8Array(),
+      ),
+    ) as { global: { stats: { executableLines: number; supportedActionOccurrences: number } } };
+    expect(report.global.stats).toMatchObject({
+      executableLines: 1,
+      supportedActionOccurrences: 6,
+    });
+    expect(outcome.issues.some((entry) => entry.code === 'W_EVENT_ACTION_UNSUPPORTED')).toBe(false);
+  });
+
+  it('compiles Window Control and player-input system actions', async () => {
+    const windowExpression = (constant: number, first: number, second: number) => [
+      { objectType: -1, id: 0, value: constant },
+      { objectType: 0, id: 2 },
+      { objectType: -1, id: -1 },
+      { objectType: 34, id: first, objectInfo: 0, objectInfoList: 0 },
+      { objectType: 0, id: 4 },
+      { objectType: 34, id: second, objectInfo: 0, objectInfoList: 0 },
+      { objectType: -1, id: -2 },
+    ];
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        globalEvents: buildSyntheticGlobalEventArea({
+          events: [
+            {
+              conditions: [{ objectType: -1, id: -1 }],
+              actions: [
+                {
+                  objectType: 34,
+                  id: 83,
+                  objectInfo: 0,
+                  parameters: [
+                    { code: 22, comparison: 0, expressionTokens: windowExpression(800, 82, 87) },
+                  ],
+                },
+                {
+                  objectType: 34,
+                  id: 84,
+                  objectInfo: 0,
+                  parameters: [
+                    { code: 22, comparison: 0, expressionTokens: windowExpression(640, 83, 88) },
+                  ],
+                },
+                { objectType: -7, id: 2, objectInfo: 0 },
+                { objectType: -7, id: 3, objectInfo: 0 },
+                {
+                  objectType: -7,
+                  id: 8,
+                  objectInfo: 0,
+                  parameters: [{ code: 22, comparison: 0, literal: 5 }],
+                },
+                {
+                  objectType: -7,
+                  id: 9,
+                  objectInfo: 0,
+                  parameters: [
+                    { code: 22, comparison: 0, literal: 0 },
+                    { code: 14, short: 65 },
+                  ],
+                },
+                {
+                  objectType: -7,
+                  id: 10,
+                  objectInfo: 0,
+                  parameters: [
+                    {
+                      code: 45,
+                      comparison: 0,
+                      expressionTokens: [{ objectType: -1, id: 3, value: 'Ada' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          eventObjects: [
+            { handle: 0, objectType: 2, itemType: 34, name: 'Window', typeName: 'LTCW' },
+          ],
+        }),
+        extensions: [{ handle: 2, fileName: 'kcwctrl.mfx', name: 'Window Control' }],
+        frames: [
+          {
+            ...frame(1, 'one', [
+              {
+                kind: 'extension',
+                handle: 1,
+                objectType: 34,
+                name: 'Window',
+                fileName: 'kcwctrl.mfx',
+                extensionName: 'Window Control',
+              },
+            ]),
+          },
+        ],
+      }),
+      { demo: false },
+    );
+    if (!outcome.ok) throw new Error('conversion failed');
+    const data = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'game/custom/events/events.json')?.bytes,
+      ),
+    ) as {
+      frames: {
+        program: {
+          actions: {
+            kind: string;
+            player?: number;
+            value?: number;
+            key?: number;
+            stringValue?: string;
+            expression?: { program: { op?: string; id?: number }[] };
+          }[];
+        }[];
+      }[];
+    };
+    const actions = data.frames[0]?.program[0]?.actions ?? [];
+    expect(actions).toMatchObject([
+      { kind: 'setWindowWidth' },
+      { kind: 'setWindowHeight' },
+      { kind: 'noInput', player: 0 },
+      { kind: 'restInput', player: 0 },
+      { kind: 'setInput', player: 0, value: 5 },
+      { kind: 'setInputKey', player: 0, value: 0, key: 65 },
+      { kind: 'setPlayerName', player: 0, stringValue: 'Ada' },
+    ]);
+    // The two getters remain in the compiled program; the constants and
+    // operators around them are what make the window size self-adjusting.
+    expect(actions[0]?.expression?.program.filter((instruction) => instruction.op === 'window')).toMatchObject([
+      { op: 'window', id: 2 },
+      { op: 'window', id: 7 },
+    ]);
+    expect(outcome.issues.some((entry) => entry.code === 'W_EVENT_ACTION_UNSUPPORTED')).toBe(false);
+  });
+
+  it('respects the frame flag that excludes global events', async () => {
+    const { mfu2EventAreaSetVar } = await import('./helpers.ts');
+    const outcome = await convertMfu2Document(
+      buildSyntheticMfu2({
+        globalEvents: setVarGlobal(),
+        frames: [
+          {
+            ...frame(1, 'excluded', [activeLogic()]),
+            flags: 0x0400,
+            eventsBytes: mfu2EventAreaSetVar(),
+          },
+          frame(2, 'included', [activeLogic()]),
+        ],
+      }),
+      { demo: false },
+    );
+    if (!outcome.ok) throw new Error('conversion failed');
+    const data = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'game/custom/events/events.json')?.bytes,
+      ),
+    ) as {
+      frames: { frameId: string; program: { id?: string }[] }[];
+    };
+    expect(data.frames).toHaveLength(2);
+    const excluded = data.frames.find((entry) => entry.frameId === 'frame:1');
+    const included = data.frames.find((entry) => entry.frameId === 'frame:2');
+    expect(excluded?.program.some((node) => node.id?.startsWith('global/'))).toBe(false);
+    expect(included?.program.at(-1)?.id).toBe('global/event:1');
+    const report = JSON.parse(
+      new TextDecoder().decode(
+        outcome.files.find((file) => file.path === 'report/events.json')?.bytes ?? new Uint8Array(),
+      ),
+    ) as { frames: { frameId: string; excludesGlobalEvents: boolean }[] };
+    expect(report.frames.find((entry) => entry.frameId === 'frame:1')?.excludesGlobalEvents).toBe(
+      true,
+    );
+    expect(report.frames.find((entry) => entry.frameId === 'frame:2')?.excludesGlobalEvents).toBe(
+      false,
+    );
+  });
+
   it('reports unsupported global actions with the global source id', async () => {
     const outcome = await convertMfu2Document(
       buildSyntheticMfu2({
@@ -252,7 +532,7 @@ describe('project-level global events', () => {
           events: [
             {
               conditions: [{ objectType: -1, id: -1 }],
-              actions: [{ objectType: 34, id: 83, objectInfo: 0 }],
+              actions: [{ objectType: 34, id: 85, objectInfo: 0 }],
             },
           ],
           eventObjects: [
@@ -273,7 +553,7 @@ describe('project-level global events', () => {
     const issueReport = outcome.issues.find(
       (entry) => entry.code === 'W_EVENT_ACTION_UNSUPPORTED' && entry.sourceId === 'global',
     );
-    expect(issueReport?.params).toMatchObject({ objectType: 34, id: 83, count: 1 });
+    expect(issueReport?.params).toMatchObject({ objectType: 34, id: 85, count: 1 });
     expect(outcome.files.some((file) => file.path === 'game/custom/events/events.json')).toBe(false);
   });
 });

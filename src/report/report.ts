@@ -15,6 +15,17 @@ import { issueText, type Language } from './messages.ts';
 import { analyzeProjectEvents } from '../events/semantics.ts';
 import { CONVERTER_VERSION, IR_SCHEMA_VERSION } from '../version.ts';
 
+function countMenuItems(items: readonly { readonly children?: readonly unknown[] }[]): number {
+  let count = 0;
+  for (const item of items) {
+    count += 1;
+    if (item.children !== undefined) {
+      count += countMenuItems(item.children as readonly { readonly children?: readonly unknown[] }[]);
+    }
+  }
+  return count;
+}
+
 export interface VerificationState {
   /** `not-run`: never opened in Godot. `structure-only`: parsed and compared. */
   readonly godot: 'not-run' | 'structure-only' | 'run';
@@ -215,6 +226,18 @@ function renderSummary(
     const global = eventAnalysis.global.stats;
     lines.push(
       `- グローバルイベント: ${global.eventLines} 行のうち ${global.executableLines} 行を全フレームで実行（条件 ${global.supportedConditionOccurrences}/${global.conditionOccurrences}、アクション ${global.supportedActionOccurrences}/${global.actionOccurrences} に対応）`,
+    );
+  }
+  if (ir.menu !== undefined) {
+    lines.push(
+      `- メニューバー: トップレベル ${ir.menu.items.length} 件 / 項目 ${countMenuItems(ir.menu.items)} 件 / アクセラレータ ${ir.menu.accelerators.length} 件を読み取りました。Godot のメニューとしては出力しません（report/menu.json）`,
+    );
+  }
+  if (ir.behaviours !== undefined && ir.behaviours.length > 0) {
+    const withEvents = ir.behaviours.filter((behaviour) => behaviour.hasEventBlock);
+    const linesWithEvents = withEvents.reduce((sum, behaviour) => sum + behaviour.eventCount, 0);
+    lines.push(
+      `- 振る舞い: ${ir.behaviours.length} 件（イベントプログラム付き ${withEvents.length} 件、${linesWithEvents} 行）。解析だけ行い、実行はしません（report/events.json の behaviours）`,
     );
   }
   lines.push(`- 検証: ${VERIFICATION_LABELS.ja[verification.godot]}`);

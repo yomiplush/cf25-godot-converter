@@ -26,7 +26,11 @@ export type RuntimeExpressionInstruction =
     }
   | { readonly op: 'global'; readonly index: number }
   | { readonly op: 'globalString'; readonly index: number }
-  | { readonly op: 'system'; readonly id: number };
+  | { readonly op: 'system'; readonly id: number }
+  /** Window Control (extension type 34) numeric expression. */
+  | { readonly op: 'window'; readonly id: number }
+  /** Clickteam Movement Controller (extension type 38) expression call. */
+  | { readonly op: 'extensionCall'; readonly objectType: number; readonly id: number; readonly argc: number };
 
 export interface RuntimeExpression {
   readonly program: readonly RuntimeExpressionInstruction[];
@@ -119,6 +123,28 @@ function isMoveSafely2Definition(definition: DefinitionIR): boolean {
   const name = definition.extensionName?.toLowerCase() ?? '';
   return file === 'movesafely2.mfx' || name.includes('move safely 2');
 }
+
+function isWindowControlDefinition(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  return file === 'kcwctrl.mfx' || file === 'kcwctrl';
+}
+
+function isClickteamMovementControllerDefinition(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  return file === 'clickteam-movement-controller.mfx' || file === 'clickteam-movement-controller';
+}
+
+/**
+ * Window Control expression ids (already with the extension's 80 base
+ * removed) that return a number and that the runtime can evaluate. The
+ * official HTML5 runtime defines 0..14; 9 (WindowTitle) is a string and
+ * 6 (screen depth) / 10 (background colour) are not implemented here.
+ */
+const WINDOW_CONTROL_NUMBER_EXPRESSIONS: ReadonlySet<number> = new Set([
+  0, 1, 2, 3, 4, 5, 7, 8, 11, 12, 13, 14,
+]);
 
 /** True when an expression can carry the final value expected by the caller. */
 export function expressionResultType(
@@ -227,6 +253,41 @@ function compileTokens(
         if (definition !== undefined) definitions.push(definition);
       }
       if (project !== undefined && definitions.length !== targetIds.length) return undefined;
+      if (token.objectType === 34 && token.id >= 80 && token.id <= 94) {
+        const extensionExpression = token.id - 80;
+        if (!WINDOW_CONTROL_NUMBER_EXPRESSIONS.has(extensionExpression)) return undefined;
+        if (!definitions.every(isWindowControlDefinition)) return undefined;
+        cursor += 1;
+        program.push({ op: 'window', id: extensionExpression });
+        return 'number';
+      }
+      if (token.objectType === 38 && token.id === 135) {
+        if (!definitions.every(isClickteamMovementControllerDefinition)) return undefined;
+        cursor += 1;
+        for (let argument = 0; argument < 2; argument += 1) {
+          if (argument > 0) {
+            const separator = tokenAt();
+            if (
+              separator === undefined ||
+              separator.objectType !== -1 ||
+              separator.id !== -3
+            ) {
+              return undefined;
+            }
+            cursor += 1;
+          }
+          const type = parseBinary(0);
+          if (type !== 'number') return undefined;
+        }
+        const closing = tokenAt();
+        if (closing !== undefined && closing.objectType === -1 && closing.id === -2) {
+          cursor += 1;
+        }
+        // 135 - 80 = 55 is "Distance between two objects" in the extension's
+        // expression table. The two arguments are object fixed values.
+        program.push({ op: 'extensionCall', objectType: 38, id: 55, argc: 2 });
+        return 'number';
+      }
       const counter = token.objectType === 7 && COUNTER_EXPRESSIONS.has(token.id);
       if (counter) {
         if (

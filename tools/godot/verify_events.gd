@@ -8,9 +8,11 @@ extends SceneTree
 ##   godot --headless --path <project> --script res://verify_events.gd
 
 const FRAMES := 6
+var _allow_scene_switch := false
 
 
 func _initialize() -> void:
+	_allow_scene_switch = OS.get_cmdline_user_args().has("--allow-scene-switch")
 	var packed: Variant = load("res://main.tscn")
 	if packed == null or not (packed is PackedScene):
 		_finish({"errors": ["main.tscn did not load"], "runtimes": []})
@@ -20,23 +22,41 @@ func _initialize() -> void:
 		_finish({"errors": ["main.tscn did not instantiate"], "runtimes": []})
 		return
 	get_root().add_child(instance)
+	if _allow_scene_switch:
+		current_scene = instance
 	_run.call_deferred(instance)
 
 
 func _run(instance: Node) -> void:
 	for _index in range(FRAMES):
 		await process_frame
-	# Exercise a Question & Answer object: press its first answer button. The
-	# runtime is expected to translate that into QEQUAL/QEXACT/QFALSE triggers.
-	var buttons: Array = []
-	_find_buttons(instance, buttons)
-	if buttons.size() > 0 and buttons[0] is BaseButton:
-		(buttons[0] as BaseButton).pressed.emit()
-		for _index in range(2):
+	var scene_root := instance
+	var switch_error := ""
+	if _allow_scene_switch:
+		for _attempt in range(FRAMES):
+			if current_scene != null and current_scene != instance:
+				break
 			await process_frame
+		if current_scene == null or current_scene == instance:
+			switch_error = "scene switch did not occur"
+		else:
+			scene_root = current_scene
+			for _index in range(2):
+				await process_frame
+	else:
+		# Exercise a Question & Answer object: press its first answer button. The
+		# runtime is expected to translate that into QEQUAL/QEXACT/QFALSE triggers.
+		var buttons: Array = []
+		_find_buttons(instance, buttons)
+		if buttons.size() > 0 and buttons[0] is BaseButton:
+			(buttons[0] as BaseButton).pressed.emit()
+			for _index in range(2):
+				await process_frame
 	var result := {"errors": [], "runtimes": []}
+	if switch_error != "":
+		result["errors"].append(switch_error)
 	var runtimes: Array = []
-	_find_runtimes(instance, runtimes)
+	_find_runtimes(scene_root, runtimes)
 	for runtime in runtimes:
 		if not runtime.has_method("get_debug_state"):
 			result["errors"].append("EventRuntime has no get_debug_state: " + str(runtime.get_path()))
@@ -55,7 +75,10 @@ func _run(instance: Node) -> void:
 	# Give the audio thread real time to release the stopped playbacks. Frames
 	# in a headless script can advance faster than the mixer.
 	await create_timer(0.1).timeout
-	instance.queue_free()
+	if is_instance_valid(scene_root) and (not is_instance_valid(instance) or scene_root != instance):
+		scene_root.queue_free()
+	if is_instance_valid(instance):
+		instance.queue_free()
 	await process_frame
 	_finish(result)
 

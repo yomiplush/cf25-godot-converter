@@ -20,6 +20,24 @@ export interface SyntheticTransition {
   readonly data?: Uint8Array;
 }
 
+export interface SyntheticMenuItem {
+  readonly flags: number;
+  readonly id?: number;
+  readonly name: string;
+  readonly children?: readonly SyntheticMenuItem[];
+}
+
+export interface SyntheticMenu {
+  readonly items: readonly SyntheticMenuItem[];
+  readonly accelerators?: readonly {
+    readonly shift: number;
+    readonly key: number;
+    readonly command: number;
+  }[];
+  readonly windowMenuIndex?: number;
+  readonly images?: readonly { readonly id: number; readonly handle: number }[];
+}
+
 export interface SyntheticFrame {
   /** Frame handle; defaults to 1 for compatibility with one-frame fixtures. */
   readonly handle?: number;
@@ -52,6 +70,12 @@ export interface SyntheticAnimationDirection {
   readonly maxSpeed?: number;
   readonly repeat?: number;
   readonly repeatFrom?: number;
+}
+
+export interface SyntheticBehaviour {
+  readonly name: string;
+  /** Raw behavior payload, e.g. a KLBE/DAEH/STVE event block. */
+  readonly data: Uint8Array;
 }
 
 export interface SyntheticImage {
@@ -104,15 +128,19 @@ export type SyntheticObject =
       readonly name?: string;
       readonly animations?: readonly SyntheticAnimation[];
       readonly qualifiers?: readonly number[];
+      readonly behaviours?: readonly SyntheticBehaviour[];
     }
   | {
       readonly kind: 'extension';
       readonly handle?: number;
+      /** Object type written to the frame (32 + extension handle). Defaults to 32. */
+      readonly objectType?: number;
       readonly name?: string;
       readonly animations?: readonly SyntheticAnimation[];
       readonly extensionName?: string;
       readonly fileName?: string;
       readonly qualifiers?: readonly number[];
+      readonly behaviours?: readonly SyntheticBehaviour[];
     }
   | {
       readonly kind: 'backdrop';
@@ -242,6 +270,10 @@ export interface SyntheticOptions {
   /** Music bank contents (`ASUM`). */
   readonly music?: readonly SyntheticAudio[];
   readonly globalValues?: readonly { readonly name: string; readonly type: 0 | 1 | 2; readonly value: number | string }[];
+  /** Global string list (`CListVariables`); each entry is written as type 2. */
+  readonly globalStrings?: readonly { readonly name: string; readonly value: string }[];
+  /** Project menu bar. When absent the menu bar section is empty. */
+  readonly menu?: SyntheticMenu;
   /** Project-level global event block (KLBE/DAEH/STVE/SJBO...), from buildSyntheticGlobalEventArea. */
   readonly globalEvents?: Uint8Array;
   readonly extensions?: readonly SyntheticExtension[];
@@ -303,6 +335,12 @@ class Writer {
   f32(value: number): this {
     const bytes = new Uint8Array(4);
     new DataView(bytes.buffer).setFloat32(0, value, true);
+    return this.push(bytes);
+  }
+
+  f64(value: number): this {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setFloat64(0, value, true);
     return this.push(bytes);
   }
 
@@ -532,6 +570,11 @@ export interface SyntheticEventParameterSpec {
   readonly comparison?: number;
   /** One LONG literal expression token; omit for non-expression parameters. */
   readonly literal?: number;
+  /**
+   * Full CExpression token stream. Use this when a test needs object
+   * expressions, string literals, globals or extension-function arguments.
+   */
+  readonly expressionTokens?: readonly SyntheticExpressionTokenSpec[];
   readonly short?: number;
   readonly int?: number;
   readonly object?: {
@@ -539,6 +582,17 @@ export interface SyntheticEventParameterSpec {
     readonly objectInfoList: number;
     readonly objectType: number;
   };
+}
+
+export interface SyntheticExpressionTokenSpec {
+  readonly objectType: number;
+  readonly id: number;
+  /** -1:0 LONG, -1:3 string, -1:23 double, -1:24/50 global index. */
+  readonly value?: number | string;
+  /** 16-bit extra operand for object/global expressions. */
+  readonly index?: number;
+  readonly objectInfo?: number;
+  readonly objectInfoList?: number;
 }
 
 export interface SyntheticEventItemSpec {
@@ -574,10 +628,68 @@ const EXPRESSION_PARAMETER_CODES: ReadonlySet<number> = new Set([
   15, 22, 23, 27, 28, 45, 46, 52, 53, 54, 59, 62,
 ]);
 
+function writeSyntheticExpressionToken(writer: Writer, token: SyntheticExpressionTokenSpec): void {
+  if (token.objectType === -1 && token.id === 0) {
+    writer.i16(-1).i16(0).u16(10).i32(Number(token.value ?? 0));
+    return;
+  }
+  if (token.objectType === -1 && token.id === 3) {
+    const text = String(token.value ?? '');
+    writer.i16(-1).i16(3).u16(6 + (text.length + 1) * 2);
+    for (let index = 0; index < text.length; index += 1) writer.u16(text.charCodeAt(index));
+    writer.u16(0);
+    return;
+  }
+  if (token.objectType === -1 && token.id === 23) {
+    writer.i16(-1).i16(23).u16(14).f64(Number(token.value ?? 0));
+    return;
+  }
+  if (token.objectType === -1 && (token.id === 24 || token.id === 50)) {
+    writer.i16(-1).i16(token.id).u16(12).u32(0).u16(token.index ?? 0);
+    return;
+  }
+  if (token.objectType > 0 || token.objectType === -7) {
+    const hasIndex =
+      (token.objectType >= 2 || token.objectType === -7) &&
+      (token.id === 13 || token.id === 16 || token.id === 19) &&
+      token.index !== undefined;
+    writer
+      .i16(token.objectType)
+      .i16(token.id)
+      .u16(hasIndex ? 12 : 10)
+      .u16(token.objectInfo ?? 0)
+      .u16(token.objectInfoList ?? 0);
+    if (hasIndex) writer.u16(token.index ?? 0);
+    return;
+  }
+  writer.i16(token.objectType).i16(token.id).u16(6);
+}
+
+function writeSyntheticExpressionParameter(
+  writer: Writer,
+  parameter: SyntheticEventParameterSpec,
+): void {
+  const tokens = new Writer();
+  for (const token of parameter.expressionTokens ?? []) {
+    writeSyntheticExpressionToken(tokens, token);
+  }
+  tokens.i16(0).i16(0);
+  const expressionBytes = tokens.toBytes();
+  writer
+    .u16(6 + expressionBytes.length)
+    .u16(parameter.code)
+    .i16(parameter.comparison ?? 0)
+    .push(expressionBytes);
+}
+
 function writeSyntheticParameter(
   writer: Writer,
   parameter: SyntheticEventParameterSpec,
 ): void {
+  if (EXPRESSION_PARAMETER_CODES.has(parameter.code) && parameter.expressionTokens !== undefined) {
+    writeSyntheticExpressionParameter(writer, parameter);
+    return;
+  }
   if (EXPRESSION_PARAMETER_CODES.has(parameter.code) && parameter.literal !== undefined) {
     const size = 4 + 2 + 10 + 4;
     writer.u16(size).u16(parameter.code);
@@ -611,14 +723,10 @@ function writeSyntheticEventItem(
 ): void {
   const parameters = item.parameters ?? [];
   const header = condition ? 16 : 14;
-  const parameterBytes = parameters.reduce((sum, parameter) => {
-    if (EXPRESSION_PARAMETER_CODES.has(parameter.code) && parameter.literal !== undefined) return sum + 20;
-    if (parameter.code === 1 && parameter.object !== undefined) return sum + 10;
-    if (parameter.short !== undefined) return sum + 6;
-    if (parameter.int !== undefined) return sum + 8;
-    return sum + 4;
-  }, 0);
-  writer.u16(header + parameterBytes);
+  const parameterWriter = new Writer();
+  for (const parameter of parameters) writeSyntheticParameter(parameterWriter, parameter);
+  const parameterBytes = parameterWriter.toBytes();
+  writer.u16(header + parameterBytes.length);
   writer.i16(item.objectType);
   writer.i16(item.id);
   writer.u16(item.objectInfo ?? 0);
@@ -627,7 +735,7 @@ function writeSyntheticEventItem(
   writer.u8(parameters.length);
   writer.u8(item.definitionType ?? 0);
   if (condition) writer.u16(item.identifier ?? 0);
-  for (const parameter of parameters) writeSyntheticParameter(writer, parameter);
+  writer.push(parameterBytes);
 }
 
 /**
@@ -765,14 +873,24 @@ function writeAudioBank(writer: Writer, header: string, records: readonly Synthe
 }
 
 /** COICommon: flags, background, qualifiers, alterable lists, movements/behaviours, fades. */
-function writeObjectCommon(writer: Writer, qualifiers: readonly number[] = []): void {
+function writeObjectCommon(
+  writer: Writer,
+  qualifiers: readonly number[] = [],
+  behaviours: readonly SyntheticBehaviour[] = [],
+  unicode = true,
+): void {
   writer.u32(0).u32(0).u32(0); // object flags, new object flags, background colour
   for (let index = 0; index < 8; index += 1) writer.u16(qualifiers[index] ?? 0xffff); // qualifier slots
   writer.u16(0xffff); // ninth slot (always empty)
   writer.u32(0); // alterable values
   writer.u32(0); // alterable strings
   writer.u32(0); // movements
-  writer.u32(0); // behaviours
+  writer.u32(behaviours.length);
+  for (const behaviour of behaviours) {
+    writer.cstring(behaviour.name, unicode);
+    writer.u32(behaviour.data.length);
+    writer.push(behaviour.data);
+  }
   writer.u8(0); // has fade in
   writer.u8(0); // has fade out
 }
@@ -813,11 +931,11 @@ function writeAnimations(writer: Writer, animations: readonly SyntheticAnimation
 function writeObject(writer: Writer, object: SyntheticObject, handle: number, unicode: boolean): void {
   if (object.kind === 'active') {
     writeObjectHeader(writer, 2, handle, object.name ?? 'Active', unicode);
-    writeObjectCommon(writer, object.qualifiers ?? []);
+    writeObjectCommon(writer, object.qualifiers ?? [], object.behaviours ?? [], unicode);
     writeAnimations(writer, object.animations ?? [], unicode);
   } else if (object.kind === 'extension') {
-    writeObjectHeader(writer, 32, handle, object.name ?? 'Extension', unicode);
-    writeObjectCommon(writer, object.qualifiers ?? []);
+    writeObjectHeader(writer, object.objectType ?? 32, handle, object.name ?? 'Extension', unicode);
+    writeObjectCommon(writer, object.qualifiers ?? [], object.behaviours ?? [], unicode);
     writeAnimations(writer, object.animations ?? [], unicode);
     writer.i32(-1); // extension type: identity block follows
     writer.cstring(object.extensionName ?? 'Test', unicode);
@@ -1000,6 +1118,40 @@ function writeFrame(writer: Writer, frame: SyntheticFrame, editorBuild: number, 
   if (frame.eventsBytes !== undefined) writer.push(frame.eventsBytes);
 }
 
+function writeNullTerminatedUnicode(writer: Writer, text: string): void {
+  for (let index = 0; index < text.length; index += 1) writer.u16(text.charCodeAt(index));
+  writer.u16(0);
+}
+
+function writeMenuItem(writer: Writer, item: SyntheticMenuItem): void {
+  writer.u16(item.flags);
+  if ((item.flags & 0x0010) === 0) writer.u16(item.id ?? 0);
+  writeNullTerminatedUnicode(writer, item.name);
+  if ((item.flags & 0x0010) !== 0) {
+    for (const child of item.children ?? []) writeMenuItem(writer, child);
+  }
+}
+
+function writeSyntheticMenu(writer: Writer, menu: SyntheticMenu): void {
+  const itemsWriter = new Writer();
+  itemsWriter.u32(0);
+  for (const item of menu.items) writeMenuItem(itemsWriter, item);
+  const itemBytes = itemsWriter.toBytes();
+  const accelerators = menu.accelerators ?? [];
+  const menuSize = itemBytes.length;
+  const accelSize = accelerators.length * 8;
+  writer.u32(20 + menuSize + accelSize);
+  writer.u32(20);
+  writer.u32(20);
+  writer.u32(menuSize);
+  writer.u32(20 + menuSize);
+  writer.u32(accelSize);
+  writer.push(itemBytes);
+  for (const accelerator of accelerators) {
+    writer.u8(accelerator.shift).u8(0).u16(accelerator.key).u16(accelerator.command).u16(0);
+  }
+}
+
 export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   const unicode = options.unicodeStrings ?? true;
   const editorBuild = options.editorBuild ?? 296;
@@ -1092,9 +1244,15 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
     writer.i32(8);
     for (let key = 0; key < 8; key += 1) writer.i32(key);
   }
-  writer.u32(0); // menu bar size
-  writer.u32(0); // MDI window menu
-  writer.u32(0); // menu images
+  if (options.menu === undefined) {
+    writer.u32(0); // menu bar size
+  } else {
+    writeSyntheticMenu(writer, options.menu);
+  }
+  writer.u32(options.menu?.windowMenuIndex ?? 0); // MDI window menu
+  const menuImages = options.menu?.images ?? [];
+  writer.u32(menuImages.length);
+  for (const image of menuImages) writer.u32(image.id).u32(image.handle);
 
   const globalValues = options.globalValues ?? [{ name: 'スコア', type: 0, value: 0 }];
   const valuesWriter = new Writer();
@@ -1107,7 +1265,13 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
     else valuesWriter.cstring(String(value.value), unicode);
   }
   writer.push(valuesWriter.toBytes());
-  writer.u32(0); // global strings list (count only)
+  const globalStrings = options.globalStrings ?? [];
+  writer.u32(globalStrings.length);
+  for (const string of globalStrings) {
+    writer.cstring(string.name, unicode);
+    writer.u32(2);
+    writer.cstring(string.value, unicode);
+  }
 
   const globalEvents = options.globalEvents ?? new Uint8Array(0);
   writer.u32(globalEvents.length);

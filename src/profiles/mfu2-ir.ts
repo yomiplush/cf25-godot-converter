@@ -21,6 +21,7 @@ import type {
   ActiveDefinitionIR,
   AudioAssetIR,
   AssetIR,
+  BehaviourIR,
   DefinitionIR,
   EmptyDefinitionIR,
   EventExpressionIR,
@@ -384,6 +385,9 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const paletteByImage = new Map<number, { signature: string; warned: boolean }>();
   const decodedImageCache: DecodedImageCache = new Map();
   const definitions: DefinitionIR[] = [];
+  const behaviours: BehaviourIR[] = [];
+  const behaviourRawPaths = new Map<string, string>();
+  let behaviourFileIndex = 0;
   const instances: InstanceIR[] = [];
   const frames: FrameIR[] = [];
   /** Frame-scoped definition id for each frame object handle. */
@@ -442,6 +446,39 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       definitions.push(definition);
       if (definition.kind === 'empty' && definition.rectangle === undefined) placeholderObjects += 1;
       definitionByObjectHandle.set(object.handle, definition);
+    }
+    for (const object of frame.objects) {
+      if (object.behaviours === undefined) continue;
+      const definition = definitionByObjectHandle.get(object.handle);
+      if (definition === undefined) continue;
+      for (const [behaviourIndex, behaviour] of object.behaviours.entries()) {
+        const block = behaviour.eventBlock;
+        const behaviourId = `${definition.id}/behaviour:${behaviourIndex + 1}`;
+        behaviourFileIndex += 1;
+        const rawPath = `game/custom/events/behaviours/${String(behaviourFileIndex).padStart(4, '0')}.bin`;
+        behaviourRawPaths.set(behaviourId, rawPath);
+        preserved.push({
+          path: rawPath,
+          bytes: bytes.subarray(behaviour.offset, behaviour.offset + behaviour.dataSize),
+          sourceId: behaviourId,
+        });
+        behaviours.push({
+          id: behaviourId,
+          ownerDefinitionId: definition.id,
+          name: behaviour.name,
+          dataSize: behaviour.dataSize,
+          hasEventBlock: block !== undefined,
+          eventCount: block?.events.length ?? 0,
+          conditionCount:
+            block?.events.reduce((sum, event) => sum + event.conditions.length, 0) ?? 0,
+          actionCount:
+            block?.events.reduce((sum, event) => sum + event.actions.length, 0) ?? 0,
+          eventObjectCount: block?.eventObjects.length ?? 0,
+          eventsRead: block?.eventsRead === true,
+          truncated: block?.truncated === true,
+          tags: block?.tags ?? [],
+        });
+      }
     }
     let collisionMasksIncomplete = false;
     for (const object of frame.objects) {
@@ -585,6 +622,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ...(fadeIn === undefined ? {} : { fadeIn }),
       ...(fadeOut === undefined ? {} : { fadeOut }),
       ...((frame.flags & 0x0008) === 0 ? {} : { showTitleInWindow: true }),
+      ...((frame.flags & 0x0400) === 0 ? {} : { excludesGlobalEvents: true }),
     });
   }
 
@@ -616,6 +654,25 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
           element: `global-event-editor-chunks(${project.globalEvents.tags.slice(-1)[0] ?? '?'})`,
         },
         { sourceId: 'mfa:global-events' },
+      ),
+    );
+  }
+  if (project.menu !== null) {
+    issues.push(
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        { count: countMenuItems(project.menu.items), element: 'menu-bar' },
+        { sourceId: 'mfa:menu' },
+      ),
+    );
+  }
+  const behaviourEventPrograms = behaviours.filter((behaviour) => behaviour.hasEventBlock).length;
+  if (behaviourEventPrograms > 0) {
+    issues.push(
+      issue(
+        'W_UNSUPPORTED_ELEMENT',
+        { count: behaviourEventPrograms, element: 'behaviour-events' },
+        { sourceId: 'mfa:behaviours' },
       ),
     );
   }
@@ -696,6 +753,16 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         value: value.value,
       })),
     },
+    ...(project.menu === null
+      ? {}
+      : {
+          menu: {
+            items: project.menu.items,
+            accelerators: project.menu.accelerators,
+            windowMenuIndex: project.menu.windowMenuIndex,
+            images: project.menu.images,
+          },
+        }),
     ...(project.playerControls.length === 0
       ? {}
       : {
@@ -707,6 +774,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
           ),
         }),
     ...(globalEvents === undefined ? {} : { globalEvents }),
+    ...(behaviours.length === 0 ? {} : { behaviours }),
   };
   const analysis = analyzeProjectEvents(ir);
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
@@ -808,6 +876,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         index: frame.index,
         frameId: frame.id,
         eventsRead: parsedFrame?.eventsRead ?? false,
+        excludesGlobalEvents: frame.excludesGlobalEvents === true,
         eventCount: frame.events?.length ?? 0,
         conditionCount: (frame.events ?? []).reduce(
           (sum, event) => sum + event.conditions.length,
@@ -823,6 +892,10 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       };
     }),
     global: globalReport,
+    behaviours: (ir.behaviours ?? []).map((behaviour) => {
+      const rawPath = behaviourRawPaths.get(behaviour.id);
+      return rawPath === undefined ? behaviour : { ...behaviour, rawPath };
+    }),
   };
   const reports = [
     {
@@ -904,6 +977,32 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         )}\n`,
       ),
     },
+    ...(project.menu === null
+      ? []
+      : [
+          {
+            path: 'report/menu.json',
+            bytes: new TextEncoder().encode(
+              `${JSON.stringify(
+                {
+                  schemaVersion: 1,
+                  note: 'The CMenuBar / CMenuItem / CAccel structure is decoded and listed here. The menu is not emitted as a Godot MenuBar because menu commands and the MENU* conditions/actions are not implemented.',
+                  counts: {
+                    topLevelItems: project.menu.items.length,
+                    items: countMenuItems(project.menu.items),
+                    accelerators: project.menu.accelerators.length,
+                  },
+                  windowMenuIndex: project.menu.windowMenuIndex,
+                  images: project.menu.images,
+                  items: project.menu.items,
+                  accelerators: project.menu.accelerators,
+                },
+                null,
+                2,
+              )}\n`,
+            ),
+          },
+        ]),
   ];
   return { ir, images, encodedImages, audio, issues, preserved, reports };
 }
@@ -911,6 +1010,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
 function clampAnimationSpeed(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, Math.trunc(value)));
+}
+
+function countMenuItems(items: readonly { readonly children?: readonly unknown[] }[]): number {
+  let count = 0;
+  for (const item of items) {
+    count += 1;
+    if (item.children !== undefined) {
+      count += countMenuItems(item.children as readonly { readonly children?: readonly unknown[] }[]);
+    }
+  }
+  return count;
 }
 
 function sanitizeAnimationDirection(value: number): number | undefined {

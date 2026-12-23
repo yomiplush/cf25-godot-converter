@@ -25,6 +25,7 @@ import { validateIr } from '../src/ir/validate.ts';
 import type { ProjectIR } from '../src/ir/types.ts';
 import {
   buildSyntheticAudioEventArea,
+  buildSyntheticEventArea,
   buildSyntheticGlobalEventArea,
   buildSyntheticMfu2,
   syntheticTestJpeg,
@@ -337,6 +338,9 @@ interface RuntimeInfoExpectation {
   readonly mouseMode?: number;
   readonly questionAnswer?: number;
   readonly playerControls?: readonly { readonly controlType: number; readonly keys: readonly number[] }[];
+  readonly inputEnabled?: readonly boolean[];
+  readonly playerNames?: readonly string[];
+  readonly windowRequests?: readonly { readonly kind: string; readonly value: number }[];
 }
 
 interface AcceptanceCase {
@@ -345,6 +349,8 @@ interface AcceptanceCase {
   readonly pixelReference?: { readonly ir: ProjectIR; readonly assetIndex: number };
   readonly runtimeExpectation?: readonly RuntimeStateExpectation[];
   readonly runtimeInfoExpectation?: RuntimeInfoExpectation;
+  /** Let GOLEVEL really switch scenes; the verification reads the target frame. */
+  readonly allowSceneSwitch?: boolean;
   readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
   readonly textureExpectations?: readonly {
     readonly texturePath: string;
@@ -488,7 +494,14 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     if (frames.length === 0) problems.push('events.json contains no runtime frames');
     writeFileSync(join(projectDir, 'verify_events.gd'), readFileSync(VERIFY_EVENTS_SOURCE, 'utf8'));
     const eventRun = runGodot(
-      ['--headless', '--path', projectDir, '--script', 'res://verify_events.gd'],
+      [
+        '--headless',
+        '--path',
+        projectDir,
+        '--script',
+        'res://verify_events.gd',
+        ...(testCase.allowSceneSwitch ? ['--', '--allow-scene-switch'] : []),
+      ],
       `${label}: godot event runtime`,
     );
     const runtimeProblems = `${eventRun.stdout}${eventRun.stderr}`
@@ -516,6 +529,9 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           globals?: { values?: unknown; strings?: unknown };
           mouseMode?: number;
           playerControls?: unknown;
+          inputEnabled?: unknown;
+          playerNames?: unknown;
+          windowRequests?: unknown;
         };
       }[];
     };
@@ -659,6 +675,27 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
         if (JSON.stringify(info.playerControls) !== JSON.stringify(infoExpectation.playerControls)) {
           problems.push(
             `runtime player controls: expected ${JSON.stringify(infoExpectation.playerControls)}, got ${JSON.stringify(info.playerControls)}`,
+          );
+        }
+      }
+      if (infoExpectation.inputEnabled !== undefined) {
+        if (JSON.stringify(info.inputEnabled) !== JSON.stringify(infoExpectation.inputEnabled)) {
+          problems.push(
+            `runtime input mask: expected ${JSON.stringify(infoExpectation.inputEnabled)}, got ${JSON.stringify(info.inputEnabled)}`,
+          );
+        }
+      }
+      if (infoExpectation.playerNames !== undefined) {
+        if (JSON.stringify(info.playerNames) !== JSON.stringify(infoExpectation.playerNames)) {
+          problems.push(
+            `runtime player names: expected ${JSON.stringify(infoExpectation.playerNames)}, got ${JSON.stringify(info.playerNames)}`,
+          );
+        }
+      }
+      if (infoExpectation.windowRequests !== undefined) {
+        if (JSON.stringify(info.windowRequests) !== JSON.stringify(infoExpectation.windowRequests)) {
+          problems.push(
+            `runtime window requests: expected ${JSON.stringify(infoExpectation.windowRequests)}, got ${JSON.stringify(info.windowRequests)}`,
           );
         }
       }
@@ -888,15 +925,61 @@ async function main(): Promise<void> {
     audioExpectation: [{ kind: 'playSample', path: 'res://assets/audio/a_0001.wav' }],
   });
 
-  // Project-level global events: one ALWAYS line sets alterable value 0 of the
-  // frame's "Logic" object. The event runtime must append it to the frame
-  // program and resolve the shortcut to the frame object by type and name.
+  // Project-level global events: one line sets alterable value 0 of the
+  // frame's "Logic" object, plus the global value/string actions, the player
+  // input actions and the Window Control actions from veterok's global event.
+  // The event runtime must append the program, resolve shortcuts and keep the
+  // project-wide state in the static store.
+  const windowSizeExpression = (constant: number, first: number, second: number) => [
+    { objectType: -1, id: 0, value: constant },
+    { objectType: 0, id: 2 },
+    { objectType: -1, id: -1 },
+    { objectType: 34, id: first, objectInfo: 1, objectInfoList: 0 },
+    { objectType: 0, id: 4 },
+    { objectType: 34, id: second, objectInfo: 1, objectInfoList: 0 },
+    { objectType: -1, id: -2 },
+  ];
+  const cmcEventArea = buildSyntheticEventArea({
+    events: [
+      {
+        conditions: [{ objectType: -1, id: -1 }],
+        actions: [
+          {
+            objectType: 2,
+            id: 31,
+            objectInfo: 0,
+            parameters: [
+              { code: 50, short: 1 },
+              {
+                code: 22,
+                comparison: 0,
+                expressionTokens: [
+                  { objectType: 38, id: 135, objectInfo: 4, objectInfoList: 0 },
+                  { objectType: 2, id: 12, objectInfo: 2, objectInfoList: 0 },
+                  { objectType: -1, id: -3 },
+                  { objectType: 2, id: 12, objectInfo: 3, objectInfoList: 0 },
+                  { objectType: -1, id: -2 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    eventObjects: [
+      { handle: 0, objectType: 1, itemType: 2, name: 'Logic', typeName: 'sprite', frameHandle: 1 },
+      { handle: 1, objectType: 1, itemType: 34, name: 'Window', typeName: 'LTCW', frameHandle: 2 },
+      { handle: 2, objectType: 1, itemType: 2, name: 'A', typeName: 'sprite', frameHandle: 3 },
+      { handle: 3, objectType: 1, itemType: 2, name: 'B', typeName: 'sprite', frameHandle: 4 },
+      { handle: 4, objectType: 1, itemType: 38, name: 'CMC', typeName: 'LTCW', frameHandle: 5 },
+    ],
+  });
   const globalEvents = await convertMfu2Document(
     buildSyntheticMfu2({
       globalEvents: buildSyntheticGlobalEventArea({
         events: [
           {
-            conditions: [{ objectType: -1, id: -1 }],
+            conditions: [{ objectType: -1, id: -6 }],
             actions: [
               {
                 objectType: 2,
@@ -907,13 +990,120 @@ async function main(): Promise<void> {
                   { code: 22, comparison: 0, literal: 1 },
                 ],
               },
+              {
+                objectType: -1,
+                id: 3,
+                parameters: [
+                  { code: 49, short: 0 },
+                  { code: 22, comparison: 0, literal: 42 },
+                ],
+              },
+              {
+                objectType: -1,
+                id: 5,
+                parameters: [
+                  { code: 49, short: 0 },
+                  { code: 22, comparison: 0, literal: 8 },
+                ],
+              },
+              {
+                objectType: -1,
+                id: 4,
+                parameters: [
+                  { code: 49, short: 0 },
+                  { code: 22, comparison: 0, literal: 4 },
+                ],
+              },
+              {
+                objectType: -1,
+                id: 31,
+                parameters: [
+                  { code: 49, short: 0 },
+                  { code: 22, comparison: 0, literal: 1 },
+                ],
+              },
+              {
+                objectType: -1,
+                id: 19,
+                parameters: [
+                  { code: 49, short: 0 },
+                  {
+                    code: 45,
+                    comparison: 0,
+                    expressionTokens: [{ objectType: -1, id: 3, value: 'HELLO' }],
+                  },
+                ],
+              },
+              { objectType: -7, id: 2, objectInfo: 1 },
+              { objectType: -7, id: 3, objectInfo: 0 },
+              {
+                objectType: -7,
+                id: 8,
+                objectInfo: 0,
+                parameters: [{ code: 22, comparison: 0, literal: 5 }],
+              },
+              {
+                objectType: -7,
+                id: 9,
+                objectInfo: 0,
+                parameters: [
+                  { code: 22, comparison: 0, literal: 0 },
+                  { code: 14, short: 65 },
+                ],
+              },
+              {
+                objectType: -7,
+                id: 10,
+                objectInfo: 0,
+                parameters: [
+                  {
+                    code: 45,
+                    comparison: 0,
+                    expressionTokens: [{ objectType: -1, id: 3, value: 'Ada' }],
+                  },
+                ],
+              },
+              {
+                objectType: 34,
+                id: 83,
+                objectInfo: 1,
+                parameters: [
+                  {
+                    code: 22,
+                    comparison: 0,
+                    expressionTokens: windowSizeExpression(800, 82, 87),
+                  },
+                ],
+              },
+              {
+                objectType: 34,
+                id: 84,
+                objectInfo: 1,
+                parameters: [
+                  {
+                    code: 22,
+                    comparison: 0,
+                    expressionTokens: windowSizeExpression(640, 83, 88),
+                  },
+                ],
+              },
             ],
           },
         ],
         eventObjects: [
           { handle: 0, objectType: 2, itemType: 2, name: 'Logic', typeName: 'sprite' },
+          { handle: 1, objectType: 2, itemType: 34, name: 'Window', typeName: 'LTCW' },
         ],
       }),
+      globalStrings: [{ name: 'Greeting', value: 'old' }],
+      extensions: [
+        { handle: 2, fileName: 'kcwctrl.mfx', name: 'Window Control' },
+        {
+          handle: 6,
+          fileName: 'clickteam-movement-controller.mfx',
+          name: 'Clickteam Movement Controller',
+        },
+      ],
       frames: [
         {
           handle: 1,
@@ -922,8 +1112,33 @@ async function main(): Promise<void> {
           height: 240,
           background: [24, 28, 36, 255],
           layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
-          objects: [{ kind: 'active', handle: 1, name: 'Logic' }],
-          instances: [{ objectHandle: 1, x: 10, y: 20 }],
+          objects: [
+            { kind: 'active', handle: 1, name: 'Logic' },
+            {
+              kind: 'extension',
+              handle: 2,
+              objectType: 34,
+              name: 'Window',
+              fileName: 'kcwctrl.mfx',
+              extensionName: 'Window Control',
+            },
+            { kind: 'active', handle: 3, name: 'A' },
+            { kind: 'active', handle: 4, name: 'B' },
+            {
+              kind: 'extension',
+              handle: 5,
+              objectType: 38,
+              name: 'CMC',
+              fileName: 'clickteam-movement-controller.mfx',
+              extensionName: 'Clickteam Movement Controller',
+            },
+          ],
+          instances: [
+            { objectHandle: 1, x: 10, y: 20 },
+            { objectHandle: 3, x: 0, y: 0 },
+            { objectHandle: 4, x: 30, y: 40 },
+          ],
+          eventsBytes: cmcEventArea,
         },
       ],
     }),
@@ -933,7 +1148,92 @@ async function main(): Promise<void> {
   cases.push({
     label: 'synthetic-global-events',
     outcome: globalEvents,
-    runtimeExpectation: [{ instanceId: 'frame:1/instance:1', vars: { '0': 1 } }],
+    runtimeExpectation: [{ instanceId: 'frame:1/instance:1', vars: { '0': 1, '1': 50 } }],
+    runtimeInfoExpectation: {
+      globalsValues: [47],
+      globalsStrings: ['HELLO'],
+      inputEnabled: [true, false, true, true],
+      playerNames: ['Ada', '', '', ''],
+      playerControls: [
+        { controlType: 5, keys: [65, 1, 2, 3, 4, 5, 6, 7] },
+        { controlType: 0, keys: [0, 1, 2, 3, 4, 5, 6, 7] },
+        { controlType: 0, keys: [0, 1, 2, 3, 4, 5, 6, 7] },
+        { controlType: 0, keys: [0, 1, 2, 3, 4, 5, 6, 7] },
+      ],
+      windowRequests: [
+        { kind: 'setWindowWidth', value: 800 },
+        { kind: 'setWindowHeight', value: 640 },
+      ],
+    },
+  });
+
+  // GOLEVEL really switches scenes here. Both frames run the same global
+  // ONCE line that adds 5, so the target frame sees 110 only when the global
+  // store survives change_scene_to_file (a per-frame store would show 105).
+  const persistenceFrameEvents = buildSyntheticEventArea({
+    events: [
+      {
+        conditions: [{ objectType: -1, id: -1 }],
+        actions: [{ objectType: -3, id: 2, parameters: [{ code: 26, short: 1 }] }],
+      },
+    ],
+    eventObjects: [
+      { handle: 0, objectType: 1, itemType: 2, name: 'Logic', typeName: 'sprite', frameHandle: 1 },
+    ],
+  });
+  const persistence = await convertMfu2Document(
+    buildSyntheticMfu2({
+      globalEvents: buildSyntheticGlobalEventArea({
+        events: [
+          {
+            conditions: [{ objectType: -1, id: -6 }],
+            actions: [
+              {
+                objectType: -1,
+                id: 5,
+                parameters: [
+                  { code: 49, short: 0 },
+                  { code: 22, comparison: 0, literal: 5 },
+                ],
+              },
+            ],
+          },
+        ],
+        eventObjects: [],
+      }),
+      globalValues: [{ name: 'Total', type: 0, value: 100 }],
+      frames: [
+        {
+          handle: 1,
+          name: 'First',
+          width: 320,
+          height: 240,
+          background: [12, 16, 20, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [{ kind: 'active', handle: 1, name: 'Logic' }],
+          instances: [{ objectHandle: 1, x: 10, y: 20 }],
+          eventsBytes: persistenceFrameEvents,
+        },
+        {
+          handle: 2,
+          name: 'Second',
+          width: 320,
+          height: 240,
+          background: [12, 16, 20, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [{ kind: 'active', handle: 1, name: 'Logic' }],
+          instances: [{ objectHandle: 1, x: 10, y: 20 }],
+        },
+      ],
+    }),
+    { demo: false },
+  );
+  if (!persistence.ok) fail(`global persistence case failed: ${JSON.stringify(persistence.issues)}`);
+  cases.push({
+    label: 'global-persistence',
+    outcome: persistence,
+    allowSceneSwitch: true,
+    runtimeInfoExpectation: { globalsValues: [110] },
   });
 
   const objectsImages = await convertMfu2Document(

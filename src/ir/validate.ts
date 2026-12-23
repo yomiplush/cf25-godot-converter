@@ -13,6 +13,7 @@ import {
   IR_SCHEMA_VERSION,
   type ActiveAnimationDirectionIR,
   type ActiveAnimationIR,
+  type BehaviourIR,
   type EventCreateIR,
   type EventExpressionIR,
   type EventIR,
@@ -23,6 +24,9 @@ import {
   type GlobalEventQualifierIR,
   type GlobalEventObjectIR,
   type GlobalEventsIR,
+  type MenuAcceleratorIR,
+  type MenuBarIR,
+  type MenuItemIR,
   type PlayerControlIR,
   type ProjectIR,
   type TextAnswerIR,
@@ -87,10 +91,11 @@ function readString(
 }
 
 /**
- * Animation names are user-controlled strings that may be empty or duplicated
- * (Fusion allows both), so they use a relaxed version of readString.
+ * Animation and behavior names are user-controlled strings that may be empty
+ * or duplicated (Fusion allows both), so they use a relaxed version of
+ * readString.
  */
-function readAnimationName(
+function readRelaxedName(
   value: unknown,
   collector: Collector,
   path: string,
@@ -749,7 +754,7 @@ function readActiveAnimations(
       collector.fail('E_IR_INVALID', { path: animationPath, expected: 'object' }, `ir:${animationPath}`);
       continue;
     }
-    const name = readAnimationName(entry['name'], collector, `${animationPath}.name`);
+    const name = readRelaxedName(entry['name'], collector, `${animationPath}.name`);
     const rawDirections = readArray(entry['directions'], collector, `${animationPath}.directions`) ?? [];
     const directions: ActiveAnimationDirectionIR[] = [];
     for (const [directionIndex, directionEntry] of rawDirections.entries()) {
@@ -886,6 +891,105 @@ function readProjectGlobals(
   const strings = readList(value['strings'], 'globals.strings');
   if (values === undefined || strings === undefined) return undefined;
   return { values, strings };
+}
+
+function readMenuItemIR(
+  value: unknown,
+  collector: Collector,
+  path: string,
+  depth: number,
+): MenuItemIR | undefined {
+  if (depth > 32) {
+    collector.fail('E_LIMIT_EXCEEDED', { path, limit: 'menu depth' }, `ir:${path}`);
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    collector.fail('E_IR_INVALID', { path, expected: 'object' }, `ir:${path}`);
+    return undefined;
+  }
+  const flags = readInt(value['flags'], collector, `${path}.flags`, 0, 65535);
+  const id = readOptionalInt(value['id'], collector, `${path}.id`, 0, 65535);
+  if (typeof value['name'] !== 'string') {
+    collector.fail('E_IR_INVALID', { path: `${path}.name`, expected: 'string' }, `ir:${path}`);
+    return undefined;
+  }
+  const name = value['name'];
+  if (name.length > limitValue('maxPathBytes')) {
+    collector.fail('E_LIMIT_EXCEEDED', { path: `${path}.name`, limit: 'maxStringBytes' }, `ir:${path}`);
+    return undefined;
+  }
+  let children: MenuItemIR[] | undefined;
+  if (value['children'] !== undefined) {
+    const rawChildren = readArray(value['children'], collector, `${path}.children`);
+    if (rawChildren !== null) {
+      children = [];
+      for (const [childIndex, rawChild] of rawChildren.entries()) {
+        const child = readMenuItemIR(rawChild, collector, `${path}.children[${childIndex}]`, depth + 1);
+        if (child !== undefined) children.push(child);
+      }
+    }
+  }
+  if (flags === null) return undefined;
+  return {
+    flags,
+    ...(id === undefined ? {} : { id }),
+    name,
+    ...(children === undefined ? {} : { children }),
+  };
+}
+
+function readMenuIR(value: unknown, collector: Collector, path: string): MenuBarIR | undefined {
+  if (!isRecord(value)) {
+    collector.fail('E_IR_INVALID', { path, expected: 'object' }, `ir:${path}`);
+    return undefined;
+  }
+  const rawItems = readArray(value['items'], collector, `${path}.items`);
+  if (rawItems === null) return undefined;
+  const items: MenuItemIR[] = [];
+  for (const [itemIndex, rawItem] of rawItems.entries()) {
+    const item = readMenuItemIR(rawItem, collector, `${path}.items[${itemIndex}]`, 0);
+    if (item !== undefined) items.push(item);
+  }
+  const rawAccelerators = readArray(value['accelerators'], collector, `${path}.accelerators`);
+  if (rawAccelerators === null) return undefined;
+  const accelerators: MenuAcceleratorIR[] = [];
+  for (const [acceleratorIndex, rawAccelerator] of rawAccelerators.entries()) {
+    const acceleratorPath = `${path}.accelerators[${acceleratorIndex}]`;
+    if (!isRecord(rawAccelerator)) {
+      collector.fail('E_IR_INVALID', { path: acceleratorPath, expected: 'object' }, `ir:${acceleratorPath}`);
+      continue;
+    }
+    const shift = readInt(rawAccelerator['shift'], collector, `${acceleratorPath}.shift`, 0, 255);
+    const key = readInt(rawAccelerator['key'], collector, `${acceleratorPath}.key`, 0, 65535);
+    const command = readInt(rawAccelerator['command'], collector, `${acceleratorPath}.command`, 0, 65535);
+    if (shift === null || key === null || command === null) continue;
+    accelerators.push({ shift, key, command });
+  }
+  const windowMenuIndex = readOptionalInt(value['windowMenuIndex'], collector, `${path}.windowMenuIndex`, 0, 65535);
+  let images: { readonly id: number; readonly handle: number }[] | undefined;
+  if (value['images'] !== undefined) {
+    const rawImages = readArray(value['images'], collector, `${path}.images`);
+    if (rawImages !== null) {
+      images = [];
+      for (const [imageIndex, rawImage] of rawImages.entries()) {
+        const imagePath = `${path}.images[${imageIndex}]`;
+        if (!isRecord(rawImage)) {
+          collector.fail('E_IR_INVALID', { path: imagePath, expected: 'object' }, `ir:${imagePath}`);
+          continue;
+        }
+        const id = readInt(rawImage['id'], collector, `${imagePath}.id`, 0, 4294967295);
+        const handle = readInt(rawImage['handle'], collector, `${imagePath}.handle`, 0, 4294967295);
+        if (id === null || handle === null) continue;
+        images.push({ id, handle });
+      }
+    }
+  }
+  return {
+    items,
+    accelerators,
+    ...(windowMenuIndex === undefined ? {} : { windowMenuIndex }),
+    ...(images === undefined ? {} : { images }),
+  };
 }
 
 export function validateIr(document: unknown): IrValidation {
@@ -1195,6 +1299,7 @@ export function validateIr(document: unknown): IrValidation {
   const fadeInByFrame = new Map<string, TransitionIR>();
   const fadeOutByFrame = new Map<string, TransitionIR>();
   const titleInWindowByFrame = new Map<string, boolean>();
+  const excludesGlobalEventsByFrame = new Map<string, boolean>();
   for (const [index, entry] of frames.entries()) {
     const path = `frames[${index}]`;
     if (!isRecord(entry)) {
@@ -1297,6 +1402,17 @@ export function validateIr(document: unknown): IrValidation {
         );
       } else if (frameId !== null && entry['showTitleInWindow']) {
         titleInWindowByFrame.set(frameId, true);
+      }
+    }
+    if (entry['excludesGlobalEvents'] !== undefined) {
+      if (typeof entry['excludesGlobalEvents'] !== 'boolean') {
+        collector.fail(
+          'E_IR_INVALID',
+          { path: `${path}.excludesGlobalEvents`, expected: 'boolean' },
+          `ir:${path}`,
+        );
+      } else if (frameId !== null && entry['excludesGlobalEvents']) {
+        excludesGlobalEventsByFrame.set(frameId, true);
       }
     }
     if (entry['eventQualifiers'] !== undefined) {
@@ -1518,10 +1634,92 @@ export function validateIr(document: unknown): IrValidation {
     }
   }
 
+  let menu: MenuBarIR | undefined;
+  if (document['menu'] !== undefined) {
+    menu = readMenuIR(document['menu'], collector, 'menu');
+  }
+
+  let behaviours: BehaviourIR[] | undefined;
+  if (document['behaviours'] !== undefined) {
+    const rawBehaviours = readArray(document['behaviours'], collector, 'behaviours');
+    if (rawBehaviours !== null) {
+      behaviours = [];
+      for (const [behaviourIndex, rawBehaviour] of rawBehaviours.entries()) {
+        const path = `behaviours[${behaviourIndex}]`;
+        if (!isRecord(rawBehaviour)) {
+          collector.fail('E_IR_INVALID', { path, expected: 'object' }, `ir:${path}`);
+          continue;
+        }
+        const id = readString(rawBehaviour['id'], collector, `${path}.id`, 256);
+        const ownerDefinitionId = readString(
+          rawBehaviour['ownerDefinitionId'],
+          collector,
+          `${path}.ownerDefinitionId`,
+          128,
+        );
+        const name = readRelaxedName(rawBehaviour['name'], collector, `${path}.name`);
+        const dataSize = readInt(rawBehaviour['dataSize'], collector, `${path}.dataSize`, 0, 4294967295);
+        const eventCount = readInt(rawBehaviour['eventCount'], collector, `${path}.eventCount`, 0, 4294967295);
+        const conditionCount = readInt(rawBehaviour['conditionCount'], collector, `${path}.conditionCount`, 0, 4294967295);
+        const actionCount = readInt(rawBehaviour['actionCount'], collector, `${path}.actionCount`, 0, 4294967295);
+        const eventObjectCount = readInt(rawBehaviour['eventObjectCount'], collector, `${path}.eventObjectCount`, 0, 4294967295);
+        const tags =
+          rawBehaviour['tags'] === undefined
+            ? []
+            : readOptionalStringArray(rawBehaviour['tags'], collector, `${path}.tags`) ?? [];
+        if (rawBehaviour['hasEventBlock'] !== undefined && typeof rawBehaviour['hasEventBlock'] !== 'boolean') {
+          collector.fail('E_IR_INVALID', { path: `${path}.hasEventBlock`, expected: 'boolean' }, `ir:${path}`);
+        }
+        if (rawBehaviour['eventsRead'] !== undefined && typeof rawBehaviour['eventsRead'] !== 'boolean') {
+          collector.fail('E_IR_INVALID', { path: `${path}.eventsRead`, expected: 'boolean' }, `ir:${path}`);
+        }
+        if (rawBehaviour['truncated'] !== undefined && typeof rawBehaviour['truncated'] !== 'boolean') {
+          collector.fail('E_IR_INVALID', { path: `${path}.truncated`, expected: 'boolean' }, `ir:${path}`);
+        }
+        if (
+          id === null ||
+          ownerDefinitionId === null ||
+          name === null ||
+          dataSize === null ||
+          eventCount === null ||
+          conditionCount === null ||
+          actionCount === null ||
+          eventObjectCount === null
+        ) {
+          continue;
+        }
+        if (!definitionIds.includes(ownerDefinitionId)) {
+          collector.fail(
+            'E_UNRESOLVED_REFERENCE',
+            { path: `${path}.ownerDefinitionId`, target: ownerDefinitionId },
+            `ir:${path}`,
+          );
+        }
+        behaviours.push({
+          id,
+          ownerDefinitionId,
+          name,
+          dataSize,
+          hasEventBlock: rawBehaviour['hasEventBlock'] === true,
+          eventCount,
+          conditionCount,
+          actionCount,
+          eventObjectCount,
+          eventsRead: rawBehaviour['eventsRead'] === true,
+          truncated: rawBehaviour['truncated'] === true,
+          tags,
+        });
+      }
+    }
+  }
+
   checkUnique(assetIds, collector, 'assets');
   checkUnique(definitionIds, collector, 'definitions');
   checkUnique(frameIds, collector, 'frames');
   checkUnique(instanceIds, collector, 'instances');
+  if (behaviours !== undefined) {
+    checkUnique(behaviours.map((behaviour) => behaviour.id), collector, 'behaviours');
+  }
 
   if (startFrame !== null && !frameIds.includes(startFrame)) {
     collector.fail('E_UNRESOLVED_REFERENCE', { path: 'startFrame', target: startFrame }, 'ir:startFrame');
@@ -1539,6 +1737,8 @@ export function validateIr(document: unknown): IrValidation {
     frameRate: frameRate ?? 60,
     startFrame: startFrame ?? '',
     ...(globals === undefined ? {} : { globals }),
+    ...(menu === undefined ? {} : { menu }),
+    ...(behaviours === undefined ? {} : { behaviours }),
     ...(playerControls === undefined ? {} : { playerControls }),
     ...(globalEvents === undefined ? {} : { globalEvents }),
     assets: assets.map((entry) => {
@@ -1702,6 +1902,9 @@ export function validateIr(document: unknown): IrValidation {
           : {}),
         ...(titleInWindowByFrame.get(String(record['id'])) === true
           ? { showTitleInWindow: true }
+          : {}),
+        ...(excludesGlobalEventsByFrame.get(String(record['id'])) === true
+          ? { excludesGlobalEvents: true }
           : {}),
       };
     }),

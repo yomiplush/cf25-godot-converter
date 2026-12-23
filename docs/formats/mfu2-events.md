@@ -106,20 +106,25 @@ EvOb handle（`id`）、qualifier id、名前、itemType、メンバー定義 ID
 | -1:0 | LONG | Int32 の `value` |
 | -1:3 | 文字列 | NUL 終端の文字列（Unicode ビルドは UTF-16LE） |
 | -1:23 | DOUBLE | Float64 の `value` |
-| -1:24 / -1:50 | 名前付きグローバル値/文字列 | 16 ビットの `index`（値そのものは未実装） |
+| -1:2 / -1:49 | 番号付きグローバル値 | 引数式。実行時に式を評価して index にする（1 始まり） |
+| -1:24 / -1:50 | 名前付きグローバル値/文字列 | 16 ビットの `index`（1 始まり） |
 | 0:2,4,6,8,10,12,14,16,18 | 演算子（+ - * / % ** & | ^） | トークンのみ |
 | -1:-1 / -1:-2 | 開き/閉じ括弧 | トークンのみ |
 | -1:-3 | 引数区切り（カンマ） | トークンのみ |
 | -1:28 / -1:29 | INT / ABS | トークンのみ |
 | 2:13 / 2:16 / 2:19 など | オブジェクト式 | `objectInfo` と、必要なら 16 ビットの `index` |
 | 37:80〜37:85 | Move Safely 2 の式 | `objectInfo`。対象が Move Safely 2 の場合だけ解釈する |
+| 34:82〜34:94 | Window Control の式 | `objectInfo`。対応する式だけ解釈する |
+| 38:135 | Clickteam Movement Controller の DistObjects | `objectInfo`。fixed value 2 個を引数に取る |
 
 式は `src/events/expressions.ts` で後置命令列へコンパイルする。定数だけの式は変換時に評価して
 `value` に残すが、オブジェクト式・グローバル値・`LoopIndex` などを含む式は
 `{ program: [...] }` として実行データに残し、同梱 GDScript が条件・アクションごとに評価する。
 命令は数値・文字列リテラル、二項演算子 `{ op: "binary", id }`、関数呼び出し
 `{ op: "call", id, argc }`、オブジェクト式 `{ op: "object", objectType, id, target, index? }`、
-グローバル値 `{ op: "global", index }` / `{ op: "globalString", index }` を持つ。
+グローバル値 `{ op: "global", index }` / `{ op: "globalString", index }`、
+Window Control の `{ op: "window", id }`、拡張関数の
+`{ op: "extensionCall", objectType, id, argc }` を持つ。
 解釈できない式トークン（未対応の拡張式など）は、その条件・アクションの `reason: "parameters"` になる。
 
 - オブジェクト式の対象は `EvOb` を経由して IR の定義 ID へ解決する。グループなら
@@ -132,13 +137,19 @@ EvOb handle（`id`）、qualifier id、名前、itemType、メンバー定義 ID
 - Move Safely 2 の式 `37:80` GetX / `37:81` GetY / `37:82` GetFixed / `37:83` Numberofobjects /
   `37:84` Getloopindex / `37:85` GetDistance は、対象が Move Safely 2 のときだけ解釈する。
   GetFixed (37:82) は「現在処理中の保護オブジェクトの固定値」を返す。
-- 拡張 38 の式 `38:135` は、veterok では拡張レコード handle 6（型 38、ファイル
+- 拡張 38 の式 `38:135` は、公式の `clickteam-movement-controller.mfx` の式ツリーでは
+  通し番号 55 の **`DistObjects(fixed1, fixed2)`**（2 つのオブジェクト間の距離）である。
+  veterok では拡張レコード handle 6（型 38、ファイル
   `clickteam-movement-controller.mfx`、名前「Clickteam 動作コントローラー」）の
-  **Clickteam Movement Controller** を対象にしている。式は 2 つの引数（fixed value）を取るが、
-  CTFAK の XNA ランタイムは `CRunclickteam_movement_controller` を登録するだけで実装クラスが
-  同梱されておらず、公開表にも意味が無い。そのため解釈せず、式を含む行を
-  `reason: "extension-expression"` で報告する。veterok ではアクション 2:33（PL_Core の
-  アルテラブル値 2 から、点噴気の高さと fixed value を含む式を引く）の 1 件だけが該当する。
+  Clickteam Movement Controller を対象にし、アクション 2:33 の式に現れる。
+  2 つの fixed value が指すオブジェクトの原点間距離を、実行時に返す。
+  移動エンジンそのものは実装しない。
+- Window Control（型 34、`kcwctrl.mfx`）の式 34:82〜34:94 のうち、ウィンドウ位置/幅/高さ、
+  クライアント幅/高さ、フレームウィンドウの位置/サイズ、画面幅/高さを数値式として解釈する。
+  公式 HTML5 ランタイムの式番号 0〜14 のうち、9（WindowTitle）は文字列、6（画面色深度）と
+  10（背景色）は未対応。ウィンドウ幅/高さは装飾込みのウィンドウサイズ、クライアント幅/高さと
+  フレームウィンドウの幅/高さはクライアント領域のサイズで近似する（フレームの X/Y は
+  ウィンドウ位置で代用）。
 - 単項マイナス/プラス（Fusion では二項の減算/加算と同じ token id）と、`RANDOMRANGE` の引数区切り
   (`-1:-3`)・閉じ括弧 (`-1:-2`) の並びも解釈する。
 
@@ -220,6 +231,9 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | id | 意味 |
 |---|---|
 | -1:0 | SKIP（何もしない） |
+| -1:3 / -1:4 / -1:5 | SETVARG / SUBVARG / ADDVARG。code 49 の short は 0 始まり、code 52 の式は 1 始まりで評価する |
+| -1:27〜-1:38 | SETVARG / ADDVARG / SUBVARG の int / double 系。パラメータの意味は -1:3〜-1:5 と同じ |
+| -1:19 | SETGLOBALSTRING。code 45 の文字列式をグローバル文字列へ代入する |
 | -1:6 / -1:7 | GRPACTIVATE / GRPDEACTIVATE |
 | -1:14 / -1:15 | STARTLOOP / STOPLOOP。名前は文字列式、回数は式。0 未満は未対応 |
 | -3:2 | GOLEVEL。code 26 の short は 0 始まりのフレーム番号、式は 1 始まりとして解釈 |
@@ -229,6 +243,10 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | -6:0 / -6:1 | HIDECURSOR / SHOWCURSOR。Godot の `Input.set_mouse_mode` を HIDDEN / VISIBLE にする |
 | -7:0 / -7:4 / -7:6 | SETSCORE / ADDSCORE / SUBSCORE。フレーム内のスコア Label を更新する（プレイヤー別の値は未対応） |
 | -7:1 / -7:5 / -7:7 | SETLIVES / ADDLIVES / SUBLIVES。フレーム内のライフ Label を更新する |
+| -7:2 / -7:3 | NOINPUT / RESTINPUT。プレイヤー（ObjectInfo 0〜3）の入力マスクを止める / 戻す |
+| -7:8 | SETINPUT。code 22 の制御種別（0〜5 が対応）をプレイヤーに設定する |
+| -7:9 | SETINPUTKEY。code 22 のキー index 0〜7 と、code 14/44 のキーコードをプレイヤーに設定する |
+| -7:10 | SETPLAYERNAME。code 45 の文字列式をプレイヤー名にする |
 | -2:0 | PLAYSAMPLE。code 6 などのサンプルハンドルを音声バンクの sound に解決し、`AudioStreamPlayer` プールで再生する。解決できない・原物保存の形式なら未対応 |
 | -2:1 | STOPSAMPLE。同じサンプルの再生を止める |
 | -2:2 | PLAYMUSIC。音楽バンクの music に解決して専用プレイヤーで再生する |
@@ -259,6 +277,7 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 37:31 / 37:32 / 37:33 | 拡張オブジェクトのアルテラブル値（汎用 id） |
 | 37:35 / 37:36 | 拡張オブジェクトのフラグ（汎用 id） |
 | 37:80〜37:86 | Move Safely 2 固有。Prepare / Commence / Stop and push out / Add object（対象とステップ）/ Stop and keep in obstacle / Set Distance / Release。Set Distance は保護中の全オブジェクトの 1 ステップ距離を設定する（拡張の文字列表 25050「01Set Distance %s」、パラメータ説明「Pixel Distance of each 'step'」） |
+| 34:83 / 34:84 | Window Control の Set Width / Set Height。code 22 の式をウィンドウサイズとして `DisplayServer.window_set_size` に渡す。ヘッドレスでは実際に変わらないため `windowRequests` に残す。`adjust frame size` の第 2 パラメータは未解釈 |
 
 Q&A の実行:
 
@@ -331,7 +350,7 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
   （`not-implemented` / `parameters` / `target` / `mask` / `extension-expression`）ごとに 1 件出す。
   params は `{ objectType, id, count, reason }`。
 - 条件もアクションも対応済みだが式が解釈できない場合は `reason: "parameters"`。
-  未実装の拡張オブジェクト式（38:135 など）を含む場合は `reason: "extension-expression"`。
+  未実装の拡張オブジェクト式を含む場合は `reason: "extension-expression"`。
 - グループ参照など対象を解決できない場合は `reason: "target"`。
 - フレームにクイック背景や画像のない障害物があり、背景の衝突形状を実行時に作れない場合は、
   そのフレームの背景衝突条件を `reason: "mask"` にする。
@@ -343,29 +362,29 @@ Counter の初期値・最小・最大はカウンターオブジェクトから
 
 ## 実測（veterok.mfa, 342 イベント行 / 884 条件 / 691 アクション）
 
-P4 初期実装の前後:
+P4 初期実装から最終状態までの前後:
 
 | 項目 | 変更前 | 変更後 |
 |---|---:|---:|
-| 実行可能なイベント行 | 192 / 342（56.1%） | **251 / 342（73.4%）** |
+| 実行可能なイベント行 | 192 / 342（56.1%） | **252 / 342（73.7%）** |
 | 条件の意味実装 | 755 / 884（85.4%） | **884 / 884（100%）** |
-| アクションの意味実装 | 648 / 691（93.8%） | **690 / 691（99.9%）** |
-| 実行された行の条件出現 | 473 / 884（53.5%） | **793 / 884（89.7%）** |
-| 実行された行のアクション出現 | 450 / 691（65.1%） | **600 / 691（86.8%）** |
+| アクションの意味実装 | 648 / 691（93.8%） | **691 / 691（100%）** |
+| 実行された行の条件出現 | 473 / 884（53.5%） | **794 / 884（89.8%）** |
+| 実行された行のアクション出現 | 450 / 691（65.1%） | **601 / 691（87.0%）** |
 
-- イベント行: 342 行のうち実行可能が **251 行（73.4%）**。REMARK コメント 58、GROUP/ENDGROUP 32、
-  未対応 1。
+- イベント行: 342 行のうち実行可能が **252 行（73.7%）**。REMARK コメント 58、GROUP/ENDGROUP 32、
+  未対応 0。
 - 条件: **884 / 884** に意味を実装。うち REMARK 58 と GROUP/ENDGROUP 32 を除く挙動条件は
   794 / 794（100%）。実行された行の条件出現は 793 / 884（89.7%）。
-- アクション: **690 / 691（99.9%）** に意味を実装。うち SKIP 90 を除く挙動アクションは
-  600 / 601（99.8%）。実行された行のアクション出現は 600 / 691（86.8%）。
+- アクション: **691 / 691（100%）** に意味を実装。うち SKIP 90 を除く挙動アクションは
+  601 / 601（100%）。実行された行のアクション出現は 601 / 691（87.0%）。
 - すべてのフレームで `eventsRead=true`。実行可能行が 1 つ以上あるため `W_EVENTS_NOT_EXECUTED` は出ない。
 - フレーム別の実行可能行は 4/4、7/12、6/8、234/318。フレーム 2・3 の残りはコメントのみ。
 
 未対応の内訳:
 
-- アクション 2:33（1 件）。式に含まれる拡張 38:135（Clickteam 移動コントローラー）の式を
-  まだ解釈しないため。条件の未対応は 0 件。
+- 未対応の条件・アクションは無い。Clickteam Movement Controller の 38:135 は DistObjects と
+  同定し、2:33 の式を実行できるようにした。
 - 背景衝突の条件は、クイック背景や画像のない障害物を含むフレームでは `reason: "mask"` になる。
   3 サンプルはどちらも該当しない。
 - グループ（qualifier）参照は 3 サンプルともすべて解決した。組み込み qualifier のように
@@ -399,7 +418,7 @@ CEvent 列）→ `SJBO`（UInt32 件数 + EventObject 列）→ `!DNE`。CEvent 
 `veterok.mfa` の実測:
 
 - イベント 1 件。条件は `-3:-1`（START）、アクションは `34:83` / `34:84`（Window Control、
-  TypeName `LTCW`、拡張 handle 2）の 2 件。アクションは未対応なので実行行は 0。
+  TypeName `LTCW`、拡張 handle 2）の 2 件。どちらも式で幅・高さを計算し、実行行は 1 / 1。
 - `SJBO` は 1 件。Handle 0、ObjectType 2、ItemType 34、名前「ウィンドウコントロール」。
 - `Platformer Engine.mfa` / `Template.mfa` はサイズ 0。
 
@@ -424,26 +443,58 @@ IR は `ProjectIR.globalEvents` に `events` / `eventObjects` / `eventQualifiers
 アクションの意味はフレームと同じ `semantics.ts` で判定する。未対応は `W_EVENT_*` を
 `sourceId=global` で出す。生ブロックは `game/custom/events/global.bin` に保存する。
 
-合成 MFU2 の `synthetic-global-events` 受入ケースは、ALWAYS → Logic のアルテラブル値 0 を
-1 にするグローバル 1 行を Godot で実行し、値が 1 になることを確認している。実ファイルで
-実行可能なグローバルイベントはまだ見つかっていない（veterok の 1 行は未対応アクションのみ）。
+合成 MFU2 の `synthetic-global-events` 受入ケースは、グローバル値/文字列・入力・Window
+Control・Clickteam Movement Controller の距離式を含む 1 行を Godot で実行し、値と実行時
+要求を確認している。`global-persistence` ケースでは GOLEVEL で実際にフレームを切り替え、
+移動先でもグローバル値が保持されることを確認している。veterok のグローバル 1 行も
+実行できる（実行行 1 / 1、条件 1 / 1、アクション 2 / 2）。
+
+### グローバル状態の保存先
+
+グローバル値・文字列、プレイヤー操作、入力マスク、プレイヤー名は、各フレームの
+`EventRuntime` ではなく `game/runtime/app_state.gd` の static 変数に置く。GDScript の
+static 変数は `change_scene_to_file` をまたいで残るため、フレームを切り替えても状態が消えない。
+`EventRuntime._ready` は初回だけ初期値で埋め、2 フレーム目以降は既存の値を使う。
+`get_runtime_info()` は `globals` のほか、`inputEnabled` / `playerNames` / `playerControls` /
+`windowRequests` を返す。
+
+### メニューバーと振る舞い
+
+プロジェクトのメニューバーは `CMenuBar`（ヘッダー 20 バイト + 項目 + アクセラレータ）を読み、
+`MenuBarRecord` → `ProjectIR.menu` → `report/menu.json` に出す。項目はフラグ、必要なら id、
+NUL 終端の UTF-16LE 名、子項目を持つ。`Parent` フラグ（0x0010）が無い項目だけが id を持ち、
+`Footer`（0x0080）で兄弟列の終端を示す。アクセラレータは 8 バイト（shift / key / command）。
+メニューコマンドと MENU 系の条件・アクションは未実装なので、Godot のメニューにはせず
+`W_UNSUPPORTED_ELEMENT`（`menu-bar`）を出して `report/menu.json` に残す。
+
+オブジェクトの COICommon の behavior blob が `KLBE` / `EBLK` で始まる場合は、グローバル
+イベントと同じ CEvent リーダーで読み、`ProjectIR.behaviours` と `report/events.json` の
+`behaviours` に名前・イベント数・条件/アクション数・イベントオブジェクト数・タグ・truncated を
+出す。生データは `game/custom/events/behaviours/NNNN.bin` に保存し、`rawPath` も報告する。
+実行はしないため `W_UNSUPPORTED_ELEMENT`（`behaviour-events`）を出す。`SPRG` /
+`NJBO` / `TYAL` 以降はエディタ用として止める。veterok は 16 件（全件イベントプログラム付き）、
+Platformer Engine は 9 件（全件付き）を読む。
 
 未対応・制限:
 
 - `SPRG` / `NJBO` / `TYAL` はエディタ用で、最初の未知タグで読むのを止める。読めたイベントは
   保持し、`W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）を出す。
-- 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは読まない。これはグローバルプログラムとは
-  別物（veterok のフレーム内に 16 個ある）。
+- 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは読んでレポートするが、実行はしない
+  （veterok のフレーム内に 16 個ある）。振る舞いデータの `SPRG` / `NJBO` / `TYAL` 以降は
+  エディタ用として止める。
 - ObjectType 2 の照合は `ItemType` と `Name`。同名・同型が 1 フレームに複数ある場合は
   全部を対象にする。Fusion 内部の実際のキーは公開資料では確認できていない。
 - 実行順はフレームイベントの後。Fusion 本体との突き合わせはしていない。
-- フレームの「グローバルイベントを実行しない」フラグは未確認で、適用していない。
-- 未対応の拡張アクション（veterok の 34:83 / 34:84 など）は実行しない。
+- フレームの「グローバルイベントを実行しない」フラグ（0x0400、NoGlobalEvents）は
+  `FrameIR.excludesGlobalEvents` として適用し、`report/events.json` にも出す。
+- 34:83 / 34:84（Window Control の幅・高さ）は対応した。その他の Window Control アクションは
+  未対応。
 
 ## 追加ラウンド（スコア/ライフ・Q&A・フレーム遷移・入力）
 
-veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 / 884、アクション 690 / 691** で、
-2:33 の 38:135 が唯一の未対応として残る。以下の機能は 3 サンプルには出現せず（スコア/ライフの
+このラウンド時点の veterok のイベント対応数は **251 / 342 行、条件 884 / 884、アクション 690 / 691**
+で、2:33 の 38:135 が唯一の未対応として残っていた（38:135 と 34:83 / 34:84 は次の追加ラウンドで
+対応した。現在の値は上記「実測」を参照）。以下の機能は 3 サンプルには出現せず（スコア/ライフの
 システムアクション、Q&A のイベント、カーソルアクション、プレイヤー操作条件）、
 合成フィクスチャと追加したテストで検証した。
 
@@ -474,8 +525,8 @@ veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 
 
 未対応・近似:
 
-- `38:135` Clickteam Movement Controller の式は意味が不明なため未対応（`reason:
-  "extension-expression"`）。CTFAK のクラス実装が無く、公開表にも無い。推測で 0 にしない。
+- `38:135` はこのラウンドでは未対応だったが、次の追加ラウンドで公式式ツリーから
+  `DistObjects` と同定し、実装した。
 - Q&A の質問中の一時停止（Fusion の pause/resume）は行わず、他のイベントも動き続ける。
   Q&A のボタンの見た目（レリーフ・回答側の配置フラグ）は再現しない。
 - フレーム遷移は形状（ディゾルブ・ボックスなど）を ColorRect のフェードで近似する。
@@ -484,15 +535,43 @@ veterok のイベント対応数は前回と同じ **251 / 342 行、条件 884 
 - プレイヤー操作は `JOYPUSHED` / `JOYPRESSED` にだけ反映する。Fusion の内蔵移動エンジン
   （プラットフォーム等）は未実装なので、オブジェクトの移動には使われない。
 
+## 追加ラウンド（Window Control・入力・CMC・NoGlobalEvents）
+
+最終状態は veterok で **252 / 342 行（73.7%）、条件 884 / 884、アクション 691 / 691**。
+残る 90 行は REMARK コメント 58 と GROUP/ENDGROUP 32 で、未対応 ID は無い。グローバル
+イベントも 1 行・2 アクションとも実行できる。追加したもの:
+
+- グローバル値/文字列の書き換え: `-1:3` / `-1:4` / `-1:5`、`-1:27`〜`-1:38`、`-1:19`。
+  short（code 49）は 0 始まり、式（code 52 / 59）は 1 始まり。
+- Window Control: 34:83 Set Width / 34:84 Set Height と数値式 34:82〜34:94。
+  ヘッドレスでは `DisplayServer.window_set_size` が効かないため、要求を
+  `windowRequests` に残す。`adjust frame size` は未解釈。
+- プレイヤー入力: `-7:2` / `-7:3` / `-7:8` / `-7:9` / `-7:10`。入力マスク・control type・
+  キー・プレイヤー名を実行時に更新する。
+- Clickteam Movement Controller: `38:135` を `DistObjects(fixed1, fixed2)` と同定し、
+  2 オブジェクトの原点間距離を返す。移動エンジンは未対応。
+- NoGlobalEvents（フレームフラグ 0x0400）を `FrameIR.excludesGlobalEvents` として適用。
+- グローバル値/文字列・プレイヤー操作・入力マスク・プレイヤー名を
+  `game/runtime/app_state.gd` の static 変数に置き、GOLEVEL でフレームを切り替えても保持する。
+  `global-persistence` 受入ケースで実際に GOLEVEL を実行して確認した。
+- `get_runtime_info()` に `inputEnabled` / `playerNames` / `windowRequests` を追加。
+  受入の `verify_events.gd` は `--allow-scene-switch` で `current_scene` を設定し、フレーム
+  切替後のランタイムを読む。
+
+検証: `npm run typecheck`、`npm run test`（225 件）、`npm run build`、`npm run check:dist`、
+`npx playwright test`（14 件）、Godot 受入は合成 7 件 + 実ファイル 3 本（veterok /
+Platformer Engine / Template）がすべて PASS。
+
 ## 残っている作業
 
 1. 背景衝突の一般化: クイック背景・画像のない障害物の形状化、Fusion のレイヤー 0 固定マスクと
    背景スプライトの区別、回転/拡大/透明色キー、`2:-13` の no-repeat、Active 同士の画像マスク。
-2. 未実装の拡張式（2:33 の 38:135 など）。Clickteam Movement Controller の式表は CTFAK にも公開資料にも無い。
+2. 未実装の拡張式（Window Control の文字列式など）。Clickteam Movement Controller の 38:135 は
+   `DistObjects` として実装済みだが、移動エンジンそのものは未対応。
 3. グループ選択と個別定義選択の混在時の厳密な選択規則、スロットに現れない組み込み qualifier。
-4. Move Safely 2 の `37:85` Set Distance は追加ラウンドで実装済み。フレームをまたぐスコア/ライフの保持とプレイヤー別の値。
+4. Move Safely 2 の `37:85` Set Distance は追加ラウンドで実装済み。スコア/ライフのプレイヤー別の値。
 5. SETPOS/CREATE の親選択が複数の場合のペアリング、フレーム・レイヤー境界のスクロール制約。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。
-8. グローバルイベントのエディタ用 `SPRG` / `NJBO` / `TYAL`、振る舞い用イベント、
-   実行可能なグローバルイベントを持つ実サンプル。
+8. メニューの Godot 出力と MENU 系の条件・アクション、振る舞い用イベントの実行、
+   グローバルイベント/振る舞いのエディタ用 `SPRG` / `NJBO` / `TYAL` チャンク。

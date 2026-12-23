@@ -344,6 +344,7 @@ function decodePayload(
     case 26:
     case 31:
     case 43:
+    case 49:
     case 50:
     case 57:
     case 58:

@@ -30,6 +30,8 @@ export interface ProjectIR {
   readonly instances: readonly InstanceIR[];
   /** Project-level global values/strings, when the reader decoded them. */
   readonly globals?: ProjectGlobalsIR;
+  /** Project menu bar, when the reader decoded one. */
+  readonly menu?: MenuBarIR;
   /** Application-level player control bindings, when the reader decoded them. */
   readonly playerControls?: readonly PlayerControlIR[];
   /**
@@ -37,8 +39,28 @@ export interface ProjectIR {
    * conditions and actions address the frame's objects through the shortcut
    * table in `eventObjects` (or qualifiers). The events use the same shape as
    * frame events, including the editor level.
-   */
+  */
   readonly globalEvents?: GlobalEventsIR;
+  /**
+   * Event programs embedded in object behaviors. They are parsed and reported
+   * but not executed yet.
+   */
+  readonly behaviours?: readonly BehaviourIR[];
+}
+
+export interface BehaviourIR {
+  readonly id: string;
+  readonly ownerDefinitionId: string;
+  readonly name: string;
+  readonly dataSize: number;
+  readonly hasEventBlock: boolean;
+  readonly eventCount: number;
+  readonly conditionCount: number;
+  readonly actionCount: number;
+  readonly eventObjectCount: number;
+  readonly eventsRead: boolean;
+  readonly truncated: boolean;
+  readonly tags: readonly string[];
 }
 
 /** A `SJBO` entry: an object shortcut or qualifier used by global events. */
@@ -99,6 +121,26 @@ export interface GlobalValueIR {
   readonly name: string;
   readonly kind: 'int' | 'float' | 'string';
   readonly value: number | string;
+}
+
+export interface MenuItemIR {
+  readonly flags: number;
+  readonly id?: number;
+  readonly name: string;
+  readonly children?: readonly MenuItemIR[];
+}
+
+export interface MenuAcceleratorIR {
+  readonly shift: number;
+  readonly key: number;
+  readonly command: number;
+}
+
+export interface MenuBarIR {
+  readonly items: readonly MenuItemIR[];
+  readonly accelerators: readonly MenuAcceleratorIR[];
+  readonly windowMenuIndex?: number;
+  readonly images?: readonly { readonly id: number; readonly handle: number }[];
 }
 
 export type AssetIR = ImageAssetIR | AudioAssetIR;
@@ -393,6 +435,11 @@ export interface FrameIR {
   readonly fadeOut?: TransitionIR;
   /** Frame flag 0x0008: show the frame name in the window caption. */
   readonly showTitleInWindow?: boolean;
+  /**
+   * Frame flag 0x0400 ("Exclude global events"). When true this frame's event
+   * program runs without the project-level global program.
+   */
+  readonly excludesGlobalEvents?: boolean;
   readonly sourceRange?: ByteRange;
 }
 

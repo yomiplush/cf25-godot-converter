@@ -1230,3 +1230,110 @@ describe('background collision mask completeness', () => {
     expect(background?.conditions[1]).toMatchObject({ supported: false, reason: 'mask' });
   });
 });
+
+describe('extension object expressions', () => {
+  it('compiles Window Control getters and a Clickteam Movement Controller call', () => {
+    const base = eventIr();
+    const ir: ProjectIR = {
+      ...base,
+      definitions: [
+        ...base.definitions,
+        {
+          id: 'object:window',
+          kind: 'empty',
+          name: 'Window',
+          sourceType: 'type-34',
+          extensionName: 'Window Control',
+          extensionFile: 'kcwctrl.mfx',
+        },
+        {
+          id: 'object:cmc',
+          kind: 'empty',
+          name: 'CMC',
+          sourceType: 'type-38',
+          extensionName: 'Clickteam Movement Controller',
+          extensionFile: 'clickteam-movement-controller.mfx',
+        },
+      ],
+    };
+    const windowExpression: EventExpressionIR[] = [
+      constantExpression(800),
+      op(2),
+      { objectType: -1, id: -1 },
+      {
+        objectType: 34,
+        id: 82,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:window',
+      },
+      op(4),
+      {
+        objectType: 34,
+        id: 87,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:window',
+      },
+      { objectType: -1, id: -2 },
+    ];
+    const compiledWindow = compileNumericExpression(windowExpression, ir);
+    expect(compiledWindow?.kind).toBe('expression');
+    if (compiledWindow?.kind === 'expression') {
+      expect(compiledWindow.expression.program.filter((entry) => typeof entry !== 'number' && entry.op === 'window')).toEqual([
+        { op: 'window', id: 2 },
+        { op: 'window', id: 7 },
+      ]);
+    }
+
+    const cmcExpression: EventExpressionIR[] = [
+      {
+        objectType: 38,
+        id: 135,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:cmc',
+      },
+      {
+        objectType: 2,
+        id: 12,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:8',
+      },
+      { objectType: -1, id: -3 },
+      {
+        objectType: 2,
+        id: 12,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:10',
+      },
+      { objectType: -1, id: -2 },
+    ];
+    const compiledCmc = compileNumericExpression(cmcExpression, ir);
+    expect(compiledCmc?.kind).toBe('expression');
+    if (compiledCmc?.kind === 'expression') {
+      expect(compiledCmc.expression.program).toContainEqual({
+        op: 'extensionCall',
+        objectType: 38,
+        id: 55,
+        argc: 2,
+      });
+    }
+  });
+
+  it('still rejects an extension expression on a target that is not that extension', () => {
+    const base = eventIr();
+    const tokens: EventExpressionIR[] = [
+      {
+        objectType: 34,
+        id: 82,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:8',
+      },
+    ];
+    expect(compileNumericExpression(tokens, base)).toBeUndefined();
+  });
+});

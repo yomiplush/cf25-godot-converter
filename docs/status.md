@@ -162,7 +162,9 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 
 ## P4: イベント実行 — 部分合格
 
-Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行する。veterok では 342 行中 **251 行（73.4%）** が実行可能。イベントの木構造・OR・子イベント・高速ループ・CREATE・アニメーション条件/操作・フレーム切替に加え、**グループ（qualifier）参照・背景との衝突・Move Safely 2 の On Safety と保護オブジェクト移動・GetFixed** を扱う。条件は 884/884 に意味を実装したが、未実行の行が 1 本残る（アクション 2:33 の式に拡張 38:135 を含む）。
+Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行する。veterok では 342 行中 **252 行（73.7%）** が実行可能で、残る 90 行は REMARK コメントと GROUP/ENDGROUP。条件 884/884・アクション 691/691 に意味を実装し、グローバルイベントの 1 行（START → Window Control の幅・高さ）も実行できる。イベントの木構造・OR・子イベント・高速ループ・CREATE・アニメーション条件/操作・フレーム切替に加え、**グループ（qualifier）参照・背景との衝突・Move Safely 2・Window Control・Clickteam Movement Controller の距離式・プレイヤー入力** を扱う。
+
+> この下の「P4 初期実装」の数字は当時のもの。最新の実測は「追加ラウンド: グローバルイベント実行・ウィンドウ制御・メニュー/振る舞い」にある。
 
 実装したもの:
 
@@ -470,6 +472,9 @@ node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
 （veterok: 実行可能 251 / 342 行、条件 884 / 884、アクション 690 / 691）。追加した機能は
 いずれも 3 サンプルのイベントには出現せず、合成フィクスチャと Godot 受入で検証した。
 
+> この節の数字は当時のもの。38:135 と Window Control のアクション、メニュー、
+> 振る舞いイベントは後の追加ラウンドで対応した。
+
 ### 実装したもの
 
 - `src/profiles/mfu2.ts`: フレームの CTransition を `dllName` / `moduleName` / `moduleId` /
@@ -594,6 +599,10 @@ node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
 持ち、その 1 行は Window Control の未対応アクション 2 件を含むため実行は 0 行。実行系の経路は
 合成 MFU2 と Godot 受入ケースで検証した。
 
+> この節の残件のうち、Window Control のアクション 2 件、NoGlobalEvents フラグ、
+> メニューバー、振る舞い用イベントブロック、実行可能なグローバルイベントは、
+> 下の「追加ラウンド: グローバルイベント実行・ウィンドウ制御・メニュー/振る舞い」で対応した。
+
 ### 実装したもの
 
 - **リーダー (`src/profiles/mfu2.ts`, `src/profiles/mfu2-events.ts`)**: プロジェクトヘッダの
@@ -649,7 +658,8 @@ node tools/test-fixtures.ts --real="/tmp/mfa-samples/Template.mfa"
 | `Platformer Engine.mfa` | サイズ 0 | 変化なし |
 | `Template.mfa` | サイズ 0 | 変化なし |
 
-3 サンプルの `W_UNSUPPORTED_ELEMENT` は 0 件のまま（`I_PLACEHOLDER_OBJECTS` は info）。
+このラウンドでは 3 サンプルの `W_UNSUPPORTED_ELEMENT` は 0 件だった（メニューと振る舞いの
+警告は次の追加ラウンドで追加した。`I_PLACEHOLDER_OBJECTS` は info）。
 グローバルイベント以外の残件は従来どおり（veterok の 2:33、Template の
 `W_EVENTS_NOT_EXECUTED`、Platformer のフォント近似）。
 
@@ -747,6 +757,114 @@ level 9 は level 6 より 0.3% 小さいだけでは時間が 1.5 倍。level 4
   グローバル文字列の表示は現在も読まない（グローバル文字列の値そのものは読んで実行式で使う）。
 - プレビューを諦めても、Godot の `project.godot` の viewport と `ColorRect` のサイズは
   フレーム寸法そのまま。数千万画素のフレームを Godot 上で表示した場合の性能は未確認。
+
+## 追加ラウンド: グローバルイベント実行・ウィンドウ制御・メニュー/振る舞い（2026-12-23） — 部分合格
+
+veterok の唯一の未実行行だったアクション 2:33 の式と、実行可能なグローバルイベント 1 行を
+実行できるようにした。あわせて Window Control のアクション 34:83 / 34:84、プレイヤー入力の
+システムアクション、NoGlobalEvents フラグ、メニューバー、オブジェクトに埋め込まれた振る舞いの
+イベントブロックを追加した。
+
+### 実装したもの
+
+- **グローバル値・文字列**: `-1:3` SETVARG / `-1:4` SUBVARG / `-1:5` ADDVARG、
+  `-1:27`〜`-1:38` の int/double 系、`-1:19` SETGLOBALSTRING を `semantics.ts` に追加。
+  code 49 の short は 0 始まり、code 52 / 59 の式は 1 始まりで、実行時に -1 する。
+  グローバル値・文字列・プレイヤー操作・入力マスク・プレイヤー名は
+  `game/runtime/app_state.gd` の static な保存先に置き、`change_scene_to_file` をまたぐ。
+- **Window Control**: 公式の `kcwctrl.mfx`（v3.0.228）のアクション表とヘルプから、
+  34:83 = Set Width、34:84 = Set Height（どちらも code 22 の式パラメータ）を確認。
+  数値式 34:82〜34:94（WindowWidth / WindowHeight / ClientWidth / ClientHeight /
+  FrameWinXSize / FrameWinYSize など）を `expressions.ts` の `{ op: "window", id }` に追加。
+  Godot では `DisplayServer.window_set_size` を呼ぶ。ヘッドレスの Window は 0×0 を返して
+  大きさを変えないため、実行した要求を `get_runtime_info().windowRequests` に残して検証する。
+- **プレイヤー入力**: `-7:2` NOINPUT / `-7:3` RESTINPUT / `-7:8` SETINPUT /
+  `-7:9` SETINPUTKEY / `-7:10` SETPLAYERNAME を追加。入力マスク、control type、8 キー、
+  プレイヤー名を実行時に更新し、`get_runtime_info()` に `inputEnabled` / `playerNames` を追加。
+- **Clickteam Movement Controller**: 公式の `clickteam-movement-controller.mfx` の式ツリーから、
+  38:135（拡張式の通し番号 55）が `DistObjects(fixed1, fixed2)` であることを確認。
+  2 つの fixed value が指すオブジェクトの原点間距離を `Node2D.position.distance_to` で返す。
+  移動エンジンそのものは実装しない。
+- **NoGlobalEvents**: フレームのフラグ 0x0400 を `FrameIR.excludesGlobalEvents` にし、
+  そのフレームではグローバルプログラムを実行しない。`report/events.json` のフレームに
+  `excludesGlobalEvents` を出す。
+- **メニューバー**: `CMenuBar` / `CMenuItem` / `CAccel` を再帰的に読む `MenuBarRecord` を追加。
+  `Mfu2Project.menu` → `ProjectIR.menu` に載せ、`report/menu.json` に項目・アクセラレータ・
+  メニュー画像を出す。メニューコマンドはまだ Godot のメニューとして出力しないため、
+  `W_UNSUPPORTED_ELEMENT`（`menu-bar`）を出す。
+- **振る舞いに埋め込まれたイベント**: オブジェクトの COICommon の behavior blob が
+  `KLBE` / `EBLK` で始まる場合、グローバルイベントと同じリーダーで読み、名前・サイズ・
+  イベント数・条件/アクション数・イベントオブジェクト数・タグ・truncated を
+  `ProjectIR.behaviours` と `report/events.json` の `behaviours` に出す。生データは
+  `game/custom/events/behaviours/NNNN.bin` に保存し、`rawPath` を報告する。実行はしないので
+  `W_UNSUPPORTED_ELEMENT`（`behaviour-events`）を出す。`SPRG` / `NJBO` / `TYAL` 以降は
+  エディタ用として止める（`eventsRead=true` でも `truncated` になることがある）。
+- **実行時情報**: `get_runtime_info()` に `inputEnabled` / `playerNames` /
+  `windowRequests` を追加。`windowRequests` は `{ kind, value }` の配列。既存の
+  `playerControls` は更新後の値を返す。
+- **受入**: `synthetic-global-events` にグローバル値/文字列、入力、Window Control、
+  Clickteam Movement Controller の距離式を追加。`global-persistence` を新設し、`GOLEVEL` で
+  実際にシーンを切り替えた先のフレームでもグローバル値が保持されることを確認する。
+  `verify_events.gd` に `--allow-scene-switch` を追加し、`current_scene` を設定して
+  GOLEVEL を実行させる。
+
+### 実測（veterok.mfa, 342 行 / 884 条件 / 691 アクション）
+
+| 項目 | 前 | 後 |
+|---|---:|---:|
+| 実行可能なイベント行 | 251 / 342 | **252 / 342** |
+| 条件の意味実装 | 884 / 884 | **884 / 884** |
+| アクションの意味実装 | 690 / 691 | **691 / 691** |
+| 実行された行の条件出現 | 793 / 884 | **794 / 884** |
+| 実行された行のアクション出現 | 600 / 691 | **601 / 691** |
+| グローバルイベントの実行行 | 0 / 1 | **1 / 1** |
+
+- 実行できない 90 行は REMARK コメント 58 と GROUP/ENDGROUP 32。未対応 ID の警告は無い。
+- Platformer Engine は 3 / 7 行（残りは REMARK）、条件 7/7・アクション 7/7 のまま。
+  Template はイベント無し。
+- 3 サンプルのメニューバーはすべて同じ 3 トップレベル・合計 19 項目・アクセラレータ 9 件で、
+  読み取りとレポートだけ行う。veterok は 16 件の振る舞い、Platformer は 9 件の振る舞いを読み、
+  うちイベントプログラム付きは veterok 16 件・Platformer 9 件。Template に振る舞いは無い。
+  このため `W_UNSUPPORTED_ELEMENT` は 3 サンプルとも `menu-bar` 19 件、振る舞いは
+  veterok 16 件・Platformer 9 件になる。
+
+Godot 受入は合成 7 件 + 実ファイル 3 本（同一コマンドでは合成 7 件 + real 1 件）。
+`veterok.mfa` は 94 シーン・564 テクスチャ・1113 ノード・events=4、Platformer Engine は
+14 シーン・18 テクスチャ・536 ノード、Template は 2 シーン・7 ノードで PASS。
+
+### 実行した検証
+
+```sh
+npm run typecheck
+npm run test        # 225 tests passed（前回 217 + 今回 8）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed（Chromium 7 + Firefox 7）
+node tools/test-fixtures.ts --real=/tmp/veterok.mfa
+node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
+node tools/test-fixtures.ts --real=/tmp/Template.mfa
+```
+
+### 残っていること・制限
+
+- Window Control は幅と高さのアクションだけ。`adjust frame size` パラメータの意味は未確認で
+  無視する。最前面・フォーカス・位置移動などのアクションは未実装。ヘッドレスでは
+  `window_set_size` が実際に効かないため、受入は `windowRequests` で確認している。
+- Clickteam Movement Controller は `DistObjects` だけ。移動エンジン（Path / Direction /
+  Speed など）は実装しない。引数の fixed value が 0 のときの「最後に選択されたオブジェクト」
+  フォールバックは実装していない。基準点は原点で、ヘルプの基準点の定義とは照合していない。
+- メニューは解析・レポートのみ。`MenuBar` 生成と MENU 系の条件・アクションは未実装。
+- 振る舞いのイベントは解析・レポートのみで、アニメーションやトリガーとして実行しない。
+  振る舞いデータの `SPRG` / `NJBO` / `TYAL` 以降は読まない。
+- グローバルイベントをフレームイベントの後に実行する順序は、Fusion 本体と照合していない
+  （合成フィクスチャと veterok の受入では動作を確認）。フレームの NoGlobalEvents は実装した。
+- スコア・ライフのアクションはプレイヤー code をまだ値に適用しない（フレーム内の Label を
+  更新する）。プレイヤー別のスコア/ライフは未対応。
+- 文字列式は現時点で文字列リテラルとグローバル文字列を中心に扱う。SETGLOBALSTRING の
+  code 45 以外の生パラメータ形式は未確認。
+- グローバル値の式参照（code 52 / 59）と short（code 49）は実ファイルで確認できたが、
+  自動テストの一部は合成入力で確認している。クリックチーム公式の拡張ヘルプ・メタデータは
+  調査用に取得しただけで、成果物には同梱しない。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 

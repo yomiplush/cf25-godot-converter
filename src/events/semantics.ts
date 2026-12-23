@@ -159,7 +159,18 @@ export interface RuntimeAction {
     | 'playSample'
     | 'stopSample'
     | 'playMusic'
-    | 'stopMusic';
+    | 'stopMusic'
+    | 'setGlobal'
+    | 'addGlobal'
+    | 'subGlobal'
+    | 'setGlobalString'
+    | 'setWindowWidth'
+    | 'setWindowHeight'
+    | 'noInput'
+    | 'restInput'
+    | 'setInput'
+    | 'setInputKey'
+    | 'setPlayerName';
   readonly target?: string;
   readonly target2?: string;
   readonly valueIndex?: number;
@@ -168,6 +179,17 @@ export interface RuntimeAction {
   readonly value?: number;
   /** Runtime numeric expression for the primary value when not constant. */
   readonly expression?: RuntimeExpression;
+  /** Project global value/string index (0-based) for global actions. */
+  readonly globalIndex?: number;
+  /** Runtime global-index expression; Fusion's expression form is 1-based. */
+  readonly globalIndexExpression?: RuntimeExpression;
+  /** Constant/string-expression value for SETGLOBALSTRING and SETPLAYERNAME. */
+  readonly stringValue?: string;
+  readonly stringExpression?: RuntimeExpression;
+  /** Player index (0..3) for score/lives/input system actions. */
+  readonly player?: number;
+  /** Fusion virtual-key code for SETINPUTKEY. */
+  readonly key?: number;
   readonly direction?: number;
   readonly directionExpression?: RuntimeExpression;
   /** Random direction choices from a Fusion direction bit mask. */
@@ -313,10 +335,26 @@ const CONDITION_HANDLERS = new Set([
 
 const ACTION_HANDLERS = new Set([
   '-1:0', // SKIP (no-op)
+  '-1:3', // SETVARG (global value)
+  '-1:4', // SUBVARG
+  '-1:5', // ADDVARG
   '-1:6', // GRPACTIVATE
   '-1:7', // GRPDEACTIVATE
   '-1:14', // STARTLOOP
   '-1:15', // STOPLOOP
+  '-1:19', // SETGLOBALSTRING
+  '-1:27', // SETVARGINT
+  '-1:28', // SETVARG
+  '-1:29', // SETVARGDBL
+  '-1:30', // SETVARG
+  '-1:31', // ADDVARGINT
+  '-1:32', // ADDVARG
+  '-1:33', // ADDVARGDBL
+  '-1:34', // ADDVARG
+  '-1:35', // SUBVARGINT
+  '-1:36', // SUBVARG
+  '-1:37', // SUBVARGDBL
+  '-1:38', // SUBVARG
   '-2:0', // PLAY SAMPLE
   '-2:1', // STOP SAMPLE
   '-2:2', // PLAY MUSIC
@@ -331,10 +369,15 @@ const ACTION_HANDLERS = new Set([
   '-6:1', // SHOW CURSOR
   '-7:0', // SET SCORE
   '-7:1', // SET LIVES
+  '-7:2', // NO INPUT
+  '-7:3', // RESTORE INPUT
   '-7:4', // ADD TO SCORE
   '-7:5', // ADD TO LIVES
   '-7:6', // SUBTRACT FROM SCORE
   '-7:7', // SUBTRACT FROM LIVES
+  '-7:8', // SET INPUT
+  '-7:9', // SET INPUT KEY
+  '-7:10', // SET PLAYER NAME
   '4:80', // Q&A: ASK QUESTION
   '7:80', // Set counter
   '7:81', // Add counter
@@ -382,7 +425,28 @@ const ACTION_HANDLERS = new Set([
   '37:84', // Move Safely 2: Stop and keep in obstacle
   '37:85', // Move Safely 2: Set Distance
   '37:86', // Move Safely 2: Release protected objects
+  '34:83', // Window Control: extension action 3 (set window width)
+  '34:84', // Window Control: extension action 4 (set window height)
 ]);
+
+/** Global-value action ids and their operation; strings are separate (-1:19). */
+const GLOBAL_VALUE_ACTIONS: Readonly<Record<string, 'setGlobal' | 'addGlobal' | 'subGlobal'>> = {
+  '-1:3': 'setGlobal',
+  '-1:4': 'subGlobal',
+  '-1:5': 'addGlobal',
+  '-1:27': 'setGlobal',
+  '-1:28': 'setGlobal',
+  '-1:29': 'setGlobal',
+  '-1:30': 'setGlobal',
+  '-1:31': 'addGlobal',
+  '-1:32': 'addGlobal',
+  '-1:33': 'addGlobal',
+  '-1:34': 'addGlobal',
+  '-1:35': 'subGlobal',
+  '-1:36': 'subGlobal',
+  '-1:37': 'subGlobal',
+  '-1:38': 'subGlobal',
+};
 
 export const SUPPORTED_CONDITION_KEYS: readonly string[] = [...CONDITION_HANDLERS].sort();
 export const SUPPORTED_ACTION_KEYS: readonly string[] = [...ACTION_HANDLERS].sort();
@@ -428,10 +492,9 @@ export function evaluateNumericExpression(
 }
 
 /**
- * Distinguishes an unknown extension-object expression (for example the
- * Clickteam Movement Controller token 38:135) from a malformed or unavailable
- * parameter. The converter reports the former with its own reason so the
- * unsupported row is not mistaken for a parameter-decoding failure.
+ * Distinguishes an unknown extension-object expression from a malformed or
+ * unavailable parameter. The converter reports the former with its own reason
+ * so the unsupported row is not mistaken for a parameter-decoding failure.
  */
 function expressionFailureReason(
   expressions: readonly EventExpressionIR[] | undefined,
@@ -439,8 +502,11 @@ function expressionFailureReason(
   if (expressions === undefined) return 'parameters';
   for (const expression of expressions) {
     if (expression.objectType < 32) continue;
-    // Move Safely 2 expressions 37:80..37:85 are understood; any other
-    // extension-object expression has no implemented meaning.
+    // Move Safely 2 expressions 37:80..37:85 are understood; Window Control
+    // expressions 34:80..34:94 (numeric getters and composition) are
+    // understood; Clickteam Movement Controller 38:135 is the documented
+    // "distance between two objects" expression. Any other extension-object
+    // expression has no implemented meaning.
     if (
       expression.objectType === 37 &&
       expression.id >= 80 &&
@@ -448,6 +514,14 @@ function expressionFailureReason(
     ) {
       continue;
     }
+    if (
+      expression.objectType === 34 &&
+      expression.id >= 80 &&
+      expression.id <= 94
+    ) {
+      continue;
+    }
+    if (expression.objectType === 38 && expression.id === 135) continue;
     return 'extension-expression';
   }
   return 'parameters';
@@ -694,6 +768,46 @@ function targetMoveSafely2(item: EventItemIR, ir: ProjectIR): ResolvedTarget | u
   const definitions = definitionsOf(target, ir);
   if (definitions === undefined || !definitions.every(isMoveSafely2)) return undefined;
   return target;
+}
+
+function isWindowControl(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  return file === 'kcwctrl.mfx' || file === 'kcwctrl';
+}
+
+function targetWindowControl(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || !definitions.every(isWindowControl)) return undefined;
+  return target;
+}
+
+/**
+ * The first parameter of the global-value actions is either a 16/32-bit
+ * index (PARAM_VARGLOBAL / OLDPARAM_VARGLO, 0-based) or a numeric expression
+ * whose result is the 1-based global number (PARAM_VARGLOBAL_EXP). The
+ * reference runtime subtracts one only in the expression form.
+ */
+function globalIndexSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly globalIndex?: number } & { readonly globalIndexExpression?: RuntimeExpression }) | undefined {
+  const parameter = findParameter(item, 49, 34, 52, 59);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 49) {
+    return parameter.short === undefined ? undefined : { globalIndex: parameter.short };
+  }
+  if (parameter.code === 34) {
+    return parameter.int === undefined ? undefined : { globalIndex: parameter.int };
+  }
+  const compiled = compileNumericExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  if (compiled.kind === 'constant') {
+    return { globalIndex: Math.trunc(compiled.value) - 1 };
+  }
+  return { globalIndexExpression: compiled.expression };
 }
 
 interface PositionTarget {
@@ -1126,6 +1240,121 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   const unsupported = (reason: SupportReason): OccurrenceAnalysis => ({ supported: false, reason });
 
   if (key === '-1:0') return { supported: true };
+
+  const globalKind = GLOBAL_VALUE_ACTIONS[key];
+  if (globalKind !== undefined) {
+    const index = globalIndexSupport(action, ir);
+    if (index === undefined) return unsupported('parameters');
+    const values = ir.globals?.values;
+    if (
+      index.globalIndex !== undefined &&
+      (index.globalIndex < 0 || values === undefined || index.globalIndex >= values.length)
+    ) {
+      return unsupported('parameters');
+    }
+    const value = compileValue(findParameter(action, 22, 15, 23, 27, 28), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: { kind: globalKind, ...index, ...value },
+    };
+  }
+
+  if (key === '-1:19') {
+    const index = globalIndexSupport(action, ir);
+    if (index === undefined) return unsupported('parameters');
+    const strings = ir.globals?.strings;
+    if (
+      index.globalIndex !== undefined &&
+      (index.globalIndex < 0 || strings === undefined || index.globalIndex >= strings.length)
+    ) {
+      return unsupported('parameters');
+    }
+    const text = stringSupport(action, ir, 45);
+    if (text === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setGlobalString',
+        ...index,
+        ...(text.value === undefined ? {} : { stringValue: text.value }),
+        ...(text.expression === undefined ? {} : { stringExpression: text.expression }),
+      },
+    };
+  }
+
+  if (key === '-7:2' || key === '-7:3') {
+    const player = action.objectInfo ?? 0;
+    if (player < 0 || player > 3) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: { kind: key === '-7:2' ? 'noInput' : 'restInput', player },
+    };
+  }
+
+  if (key === '-7:8') {
+    const player = action.objectInfo ?? 0;
+    if (player < 0 || player > 3) return unsupported('parameters');
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    if (value.value !== undefined && (value.value < 0 || value.value > 5)) {
+      return unsupported('parameters');
+    }
+    return {
+      supported: true,
+      compiled: { kind: 'setInput', player, ...value },
+    };
+  }
+
+  if (key === '-7:9') {
+    const player = action.objectInfo ?? 0;
+    if (player < 0 || player > 3) return unsupported('parameters');
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    if (value.value !== undefined && (value.value < 0 || value.value > 7)) {
+      return unsupported('parameters');
+    }
+    const keyParameter = findParameter(action, 14, 44);
+    if (keyParameter?.key === undefined) return unsupported('parameters');
+    if (!SUPPORTED_FUSION_KEYS.has(keyParameter.key)) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: { kind: 'setInputKey', player, key: keyParameter.key, ...value },
+    };
+  }
+
+  if (key === '-7:10') {
+    const player = action.objectInfo ?? 0;
+    if (player < 0 || player > 3) return unsupported('parameters');
+    const text = stringSupport(action, ir, 45);
+    if (text === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setPlayerName',
+        player,
+        ...(text.value === undefined ? {} : { stringValue: text.value }),
+        ...(text.expression === undefined ? {} : { stringExpression: text.expression }),
+      },
+    };
+  }
+
+  if (key === '34:83' || key === '34:84') {
+    const target = targetWindowControl(action, ir);
+    if (target === undefined) return unsupported('target');
+    const valueParameter = findParameter(action, 22);
+    const value = compileValue(valueParameter, ir);
+    if (value === undefined) {
+      return unsupported(expressionFailureReason(valueParameter?.expressions));
+    }
+    return {
+      supported: true,
+      compiled: {
+        kind: key === '34:83' ? 'setWindowWidth' : 'setWindowHeight',
+        ...value,
+      },
+    };
+  }
 
   if (key === '-6:0' || key === '-6:1') {
     return {
