@@ -14,6 +14,13 @@ import { analyzeProjectEvents } from '../events/semantics.ts';
 import { buildEventRuntimeData, type RuntimeLayout } from '../events/runtime-data.ts';
 import { planActiveAnimations, type PlannedAnimation } from './animations.ts';
 import {
+  MENU_DATA_PATH,
+  MENU_RUNTIME_GD,
+  MENU_RUNTIME_RESOURCE_PATH,
+  MENU_RUNTIME_SCRIPT_PATH,
+} from './menu-runtime.ts';
+import { buildRuntimeMenuData, type RuntimeMenuData } from './menu-data.ts';
+import {
   EVENT_DATA_PATH,
   EVENT_RUNTIME_GD,
   EVENT_RUNTIME_RESOURCE_PATH,
@@ -250,6 +257,12 @@ export function buildGodotProject(
       .filter((frame) => globalProgramActive || frame.stats.executableLines > 0)
       .map((frame) => frame.frameId),
   );
+  for (const behaviour of analysis.behaviours ?? []) {
+    if (behaviour.stats.executableLines > 0 && behaviour.frameId !== undefined) {
+      framesWithProgram.add(behaviour.frameId);
+    }
+  }
+  const menuData = ir.menu === undefined ? undefined : buildRuntimeMenuData(ir.menu);
   const framesWithFx = new Set(
     ir.frames
       .filter(
@@ -755,6 +768,7 @@ export function buildGodotProject(
       issues,
       attachRuntime: framesWithProgram.has(frame.id),
       attachFrameFx: framesWithFx.has(frame.id),
+      ...(menuData === undefined ? {} : { menu: menuData }),
     });
     layouts.push({ frameId: frame.id, instanceNodePaths: built.instanceNodePaths });
     files.push({
@@ -783,11 +797,32 @@ export function buildGodotProject(
       sourceIds: runtimeData.frames.map((frame) => frame.frameId),
       state: 'runtime',
     });
+  }
+  if (runtimeData.frames.length > 0 || menuData !== undefined) {
     files.push({
       path: EVENT_STATE_SCRIPT_PATH,
       bytes: encodeText(EVENT_STATE_GD),
       mediaType: 'text/plain',
-      sourceIds: runtimeData.frames.map((frame) => frame.frameId),
+      sourceIds:
+        runtimeData.frames.length > 0
+          ? runtimeData.frames.map((frame) => frame.frameId)
+          : [ir.id],
+      state: 'runtime',
+    });
+  }
+  if (menuData !== undefined) {
+    files.push({
+      path: MENU_RUNTIME_SCRIPT_PATH,
+      bytes: encodeText(MENU_RUNTIME_GD),
+      mediaType: 'text/plain',
+      sourceIds: [ir.id],
+      state: 'runtime',
+    });
+    files.push({
+      path: MENU_DATA_PATH,
+      bytes: encodeText(`${JSON.stringify(menuData, null, 2)}\n`),
+      mediaType: 'application/json',
+      sourceIds: [ir.id],
       state: 'runtime',
     });
   }
@@ -863,6 +898,7 @@ interface FrameBuildContext {
   readonly issues: Issue[];
   readonly attachRuntime: boolean;
   readonly attachFrameFx: boolean;
+  readonly menu?: RuntimeMenuData;
 }
 
 function buildFrameScene(
@@ -1111,6 +1147,61 @@ function buildFrameScene(
       type: 'Node',
       siblingIndex: layerSibling,
     });
+    layerSibling += 1;
+    if (state === 'native') state = 'runtime';
+  }
+
+  if (context.menu !== undefined) {
+    const scriptId = resourceId('Script', MENU_RUNTIME_RESOURCE_PATH, used);
+    extResources.push({
+      type: 'Script',
+      path: MENU_RUNTIME_RESOURCE_PATH,
+      id: scriptId,
+    });
+    nodes.push({
+      name: 'MenuLayer',
+      type: 'CanvasLayer',
+      parent: '.',
+      props: [
+        ['script', extResource(scriptId)],
+        ['layer', num(60)],
+      ],
+    });
+    expectedNodes.push({
+      path: `${rootName}/MenuLayer`,
+      type: 'CanvasLayer',
+      siblingIndex: layerSibling,
+    });
+    layerSibling += 1;
+    nodes.push({
+      name: 'MenuBar',
+      type: 'MenuBar',
+      parent: 'MenuLayer',
+      props: [
+        ['offset_left', num(0)],
+        ['offset_top', num(0)],
+        ['offset_right', num(frameSize.width)],
+        ['offset_bottom', num(32)],
+      ],
+    });
+    expectedNodes.push({
+      path: `${rootName}/MenuLayer/MenuBar`,
+      type: 'MenuBar',
+      siblingIndex: 0,
+    });
+    for (const [menuIndex] of context.menu.items.entries()) {
+      const popupName = `Menu_${String(menuIndex + 1).padStart(4, '0')}`;
+      nodes.push({
+        name: popupName,
+        type: 'PopupMenu',
+        parent: 'MenuLayer/MenuBar',
+      });
+      expectedNodes.push({
+        path: `${rootName}/MenuLayer/MenuBar/${popupName}`,
+        type: 'PopupMenu',
+        siblingIndex: menuIndex,
+      });
+    }
     if (state === 'native') state = 'runtime';
   }
 

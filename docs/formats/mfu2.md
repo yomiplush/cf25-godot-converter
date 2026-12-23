@@ -25,7 +25,7 @@
 | project | 著者・版・会社・著作権、画面サイズ、フラグ、初期スコア・ライフ、フレームレート、ビルド種別、各種パス | 読む |
 | playerControls | プレイヤー数、各プレイヤーの control type、キー配列 | 読む（IR と実行 JSON に載せる） |
 | installer | サイズ指定の不透明ブロック | スキップ |
-| menu | `CMenuBar`（項目・アクセラレータ）と MDI ウィンドウメニュー・メニュー画像 | 読む。`report/menu.json` に出すが Godot のメニューにはしない |
+| menu | `CMenuBar`（項目・アクセラレータ）と MDI ウィンドウメニュー・メニュー画像 | 読む。各フレームの `MenuLayer`/`MenuBar`、`runtime/menu_runtime.gd`、`custom/ui/menu.json` として出力し、MENUSELECTED / MENUCHECKED / MENUENABLED / MENUVISIBLE と MENU* アクションを実行する。メニュー画像は出力しない（`menu-images`） |
 | globals | グローバル値・文字列（CValue） | 読む |
 | globalEvents | `CGlobalEvents`（UInt32 サイズ + イベントプログラム） | 読む（下記）。veterok は 959 バイト、他 2 本は 0 |
 | qualifiers | 修飾子名と handle | 読む |
@@ -138,8 +138,9 @@ IR は `ProjectIR.globalEvents` に `events`（フレームと同じ `EventIR`�
 
 エディタ用の `SPRG` / `NJBO` / `TYAL` は最初の未知のタグで止める。読めたイベントは保持し、
 `W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）で報告する。拡張オブジェクトの
-behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで解析し、
-`ProjectIR.behaviours` と `report/events.json` に出す（実行はしない）。`veterok.mfa` の
+behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで解析し、所有者インスタンスごとの
+オブジェクトスコープで実行する。`ProjectIR.behaviours` に所有者・frameId・イベント・対象
+グループを載せ、`report/events.json` に統計と行ごとの未対応を出す。`veterok.mfa` の
 フレーム内には 16 個あり、いずれもプロジェクトのグローバルイベントではない。
 
 ### メニューバー（CMenuBar）
@@ -163,8 +164,14 @@ behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで�
 `\tF2` のようなショートカット表記が含まれ、空名の項目は区切り線。
 
 `Mfu2Project.menu` → `ProjectIR.menu` に項目・アクセラレータ・MDI ウィンドウメニュー index・
-メニュー画像を持たせる。`report/menu.json` に件数と中身を出し、Godot のメニューとしては
-出力しないため `W_UNSUPPORTED_ELEMENT`（`menu-bar`）を出す。
+メニュー画像を持たせる。ビルドは各フレームに `MenuLayer` / `MenuBar` とトップレベルごとの
+`PopupMenu` を出し、`runtime/menu_runtime.gd` が `custom/ui/menu.json` から項目・区切り線・
+サブメニュー・初期 disabled/checked・アクセラレータを構築する。`MENUSELECTED`（トリガー）/
+`MENUCHECKED` / `MENUENABLED` / `MENUVISIBLE` と `MENUACTIVATE` / `MENUDEACTIVATE` /
+`MENUCHECK` / `MENUNCHECK` / `MENUSHOW` / `MENUHIDE` / `SENDMENUCMD` を実行し、パース済み
+メニューに無い id は `W_EVENT_*`（理由 `target`）に残す。`report/menu.json` に件数・中身・
+出力先を出す。メニュー画像は未文書化のため `menu-images` として警告する。項目列が読めない
+`CMenuBar` はメニューを出力せず、`W_UNSUPPORTED_ELEMENT`（`menu-bar`）で止める。
 
 ### 振る舞いに埋め込まれたイベント
 
@@ -174,9 +181,12 @@ behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで�
 `SJBO` / `!DNE` のリーダーで読む。解析結果は `ProjectIR.behaviours` と
 `report/events.json` の `behaviours` に名前・データサイズ・イベント数・条件/アクション数・
 イベントオブジェクト数・タグ・truncated を出す。生データは
-`game/custom/events/behaviours/NNNN.bin` に保存し、`rawPath` も報告する。実行はしないため
-`W_UNSUPPORTED_ELEMENT`（`behaviour-events`）を出す。veterok は 16 件、Platformer Engine は
-9 件を持ち、すべてイベントプログラムを含む。Template は 0 件。
+`game/custom/events/behaviours/NNNN.bin` に保存し、`rawPath` も報告する。所有者定義の
+インスタンスごとにイベントを実行する。`SJBO` の Flags bit 0（0x0001）が「このオブジェクト」
+を表し、保存された名前が古くても所有者へ解決する。`eventsRead` が false のプログラムは
+`behaviour-events-not-read` として警告する。veterok は 16 件、Platformer Engine は 9 件を
+持ち、すべてイベントプログラムを含む（実行可能行は veterok 17/41、Platformer 38/139）。
+Template は 0 件。
 
 ### オブジェクト
 
@@ -375,13 +385,13 @@ Label 1 つに近似している。
 | `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像 / フォント 1 / 音声 0、`complete` |
 | `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張 / 効果音 19（すべて WAV PCM）/ フォント 0、`complete` |
 
-`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・536 ノード**の位置と描画順が期待値と一致した（ZIP 257,712 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・7 ノード（ZIP 8,064 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1113 ノード**が一致し、ZIP は 937,257 バイト（効果音 19 件の `.wav`、グローバルイベントの `global.bin`、振る舞いの生データ、`app_state.gd` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、40 イベント行が実行される（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
+`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・546 ノード**の位置と描画順が期待値と一致した（ZIP 272,386 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・17 ノード（ZIP 12,073 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1138 ノード**が一致し、ZIP は 946,010 バイト（効果音 19 件の `.wav`、グローバルイベントの `global.bin`、振る舞いの生データ、`app_state.gd`、メニューの `runtime/menu_runtime.gd` と `custom/ui/menu.json` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、フレームイベントは 342 行中 252 行、振る舞いイベントは 16 件・41 行中 17 行が実行可能（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
 
 旧 `MMF2`（`mfaBuild` 4 / editor build 257）の手元サンプル 8 件も `complete` まで読めた。`mfaBuild >= 5` は実ファイル未確認。
 
 ## 未実装と次の一手
 
-- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。プロジェクトの `CGlobalEvents` も同じ CEvent / EventObject で読み、各フレームのイベントの後に実行する（上記）。veterok は 342 行中 252 行が実行可能で、条件 884/884・アクション 691/691 に意味を実装した。振る舞い用の埋め込みイベントは解析して `report/events.json` に出すが実行しない。メニューバーは解析・レポートのみ。`SPRG` / `NJBO` / `TYAL` は未解析。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけでなく、オブジェクト式・グローバル値/文字列・Window Control の式・Clickteam Movement Controller の `DistObjects` を実行時に評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
+- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。プロジェクトの `CGlobalEvents` も同じ CEvent / EventObject で読み、各フレームのイベントの後に実行する（上記）。veterok は 342 行中 252 行が実行可能で、条件 884/884・アクション 691/691 に意味を実装した。振る舞い用の埋め込みイベントは所有者インスタンスごとに実行し、メニューバーは Godot の MenuBar として出力して MENU* 条件・アクションを実行する。`SPRG` / `NJBO` / `TYAL` は未解析。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけでなく、オブジェクト式・グローバル値/文字列・Window Control の式・Clickteam Movement Controller の `DistObjects` を実行時に評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
 - **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォントは未対応。フレーム遷移は `FrameFx` の ColorRect フェードで近似する（上記）。
 - **音声の未対応形式**: 非 PCM WAV（ADPCM など）、MIDI、Ogg Opus、FLAC、MP3、トラッカー形式、Amiga IFF、未判別のバイト列は原物保存。Ogg Vorbis は実装したが実ファイル未確認。音楽バンクは 3 サンプルとも 0 件で、実データでの再生は未確認。
 - **フォントの近似**: `ATNF` は LOGFONTW 参照のみで、埋め込みフォントとビットマップフォントは未対応。Label では下線・打ち消し線・文字集合・行間・複数段落を扱わず、`SystemFont` が実行環境に無い場合はフォールバックする。

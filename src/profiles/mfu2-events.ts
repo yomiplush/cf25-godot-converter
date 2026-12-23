@@ -146,6 +146,13 @@ export interface EventObjectRecord {
   readonly itemType: number;
   readonly name: string;
   readonly typeName: string;
+  /**
+   * Event-object flags. In behavior-embedded event programs, bit 0 marks the
+   * shortcut that stands for the behavior's owning object ("this object"): the
+   * stored name can be stale (a copied behavior), so the flag is authoritative.
+   * Omitted when zero, which is the common case for frame and global tables.
+   */
+  readonly flags?: number;
   /** Real frame object handle, for editor entries that describe one. */
   readonly frameHandle?: number;
   readonly instanceHandle?: number;
@@ -282,9 +289,28 @@ function readParameters(
       expressionCursor += dataSize;
     }
     parameters.push({ code, comparison, expressions });
-    if (!terminated || expressionCursor !== parameterEnd) {
+    if (!terminated || expressionCursor > parameterEnd) {
       truncated = true;
       break;
+    }
+    if (expressionCursor !== parameterEnd) {
+      // Behavior-embedded event programs written by some Fusion builds store
+      // zero padding inside an expression parameter after the terminating
+      // (0, 0) token (18 bytes in the observed veterok/Platformer blobs).
+      // The declared parameter envelope is still consistent, so skip padding
+      // only when every remaining byte is zero; nonzero unknown data stays a
+      // truncation instead of being guessed.
+      let paddingOnly = true;
+      for (let index = expressionCursor; index < parameterEnd; index += 1) {
+        if ((bytes[index] ?? 0) !== 0) {
+          paddingOnly = false;
+          break;
+        }
+      }
+      if (!paddingOnly) {
+        truncated = true;
+        break;
+      }
     }
     cursor = parameterEnd;
   }
@@ -647,7 +673,8 @@ function readEventObjects(
     if (typeName === null) return null;
     cursor = typeName.next;
     if (cursor + 2 > end) return null;
-    cursor += 2; // flags
+    const flags = view.getUint16(cursor, true);
+    cursor += 2;
     let frameHandle: number | undefined;
     let instanceHandle: number | undefined;
     let systemQualifier: number | undefined;
@@ -676,6 +703,7 @@ function readEventObjects(
       itemType,
       name: name.text,
       typeName: typeName.text,
+      ...(flags === 0 ? {} : { flags }),
       ...(frameHandle === undefined ? {} : { frameHandle }),
       ...(instanceHandle === undefined ? {} : { instanceHandle }),
       ...(systemQualifier === undefined ? {} : { systemQualifier }),

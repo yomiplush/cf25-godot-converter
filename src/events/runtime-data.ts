@@ -13,6 +13,7 @@ import type {
   ProjectIR,
 } from '../ir/types.ts';
 import type {
+  BehaviourEventAnalysis,
   EventAnalysis,
   EventLineAnalysis,
   FrameEventAnalysis,
@@ -37,6 +38,14 @@ export interface EventRuntimeNode {
   readonly triggers?: readonly string[];
 }
 
+/** An object-scoped behavior program, run for each alive owner instance. */
+export interface EventRuntimeBehaviour {
+  readonly id: string;
+  readonly ownerDefinitionId: string;
+  readonly name: string;
+  readonly program: readonly EventRuntimeNode[];
+}
+
 export interface EventRuntimeFrame {
   readonly frameId: string;
   readonly frameIndex: number;
@@ -45,6 +54,7 @@ export interface EventRuntimeFrame {
   readonly height: number;
   readonly program: readonly EventRuntimeNode[];
   readonly definitions: readonly Record<string, unknown>[];
+  readonly behaviours?: readonly EventRuntimeBehaviour[];
   readonly instances: readonly {
     readonly id: string;
     readonly definitionId: string;
@@ -165,6 +175,13 @@ function compileTree(nodes: readonly LineTree[]): EventRuntimeNode[] {
         triggers.add(`safety:${condition.target}`);
       }
       if (
+        condition.kind === 'menuSelected' &&
+        condition.menuId !== undefined &&
+        !condition.negate
+      ) {
+        triggers.add(`menu:${condition.menuId}`);
+      }
+      if (
         (condition.kind === 'qExact' || condition.kind === 'qFalse' || condition.kind === 'qEqual') &&
         condition.target !== undefined
       ) {
@@ -224,25 +241,34 @@ function compileProgram(lines: readonly EventLineAnalysis[]): EventRuntimeNode[]
  */
 const GLOBAL_GROUP_ID_OFFSET = 0x40000000;
 
-function namespaceGlobalGroups(nodes: readonly EventRuntimeNode[]): EventRuntimeNode[] {
+function namespaceGroups(
+  nodes: readonly EventRuntimeNode[],
+  offset: number,
+): EventRuntimeNode[] {
   return nodes.map((node) => {
     const actions = node.actions?.map((action) =>
       action.kind === 'groupActivate' || action.kind === 'groupDeactivate'
-        ? { ...action, groupId: (action.groupId ?? 0) + GLOBAL_GROUP_ID_OFFSET }
+        ? { ...action, groupId: (action.groupId ?? 0) + offset }
         : action,
     );
     const children =
-      node.children === undefined ? undefined : namespaceGlobalGroups(node.children);
+      node.children === undefined ? undefined : namespaceGroups(node.children, offset);
     return {
       ...node,
-      ...(node.kind === 'group'
-        ? { groupId: (node.groupId ?? 0) + GLOBAL_GROUP_ID_OFFSET }
-        : {}),
+      ...(node.kind === 'group' ? { groupId: (node.groupId ?? 0) + offset } : {}),
       ...(actions === undefined ? {} : { actions }),
       ...(children === undefined ? {} : { children }),
     };
   });
 }
+
+function namespaceGlobalGroups(nodes: readonly EventRuntimeNode[]): EventRuntimeNode[] {
+  return namespaceGroups(nodes, GLOBAL_GROUP_ID_OFFSET);
+}
+
+/** Behavior group ids live in a separate range so they cannot share state. */
+const BEHAVIOUR_GROUP_ID_BASE = 0x20000000;
+const BEHAVIOUR_GROUP_ID_STEP = 0x00010000;
 
 function runtimeDefinition(
   definition: DefinitionIR,
@@ -414,15 +440,69 @@ export function buildEventRuntimeData(
           definitions: qualifier.definitionIds,
         }));
 
+  const behaviourById = new Map((ir.behaviours ?? []).map((behaviour) => [behaviour.id, behaviour]));
+  const behaviourAnalysesByFrame = new Map<string, BehaviourEventAnalysis[]>();
+  for (const behaviourAnalysis of analysis.behaviours ?? []) {
+    if (behaviourAnalysis.stats.executableLines === 0) continue;
+    let frameId = behaviourAnalysis.frameId;
+    if (frameId === undefined) {
+      const behaviour = behaviourById.get(behaviourAnalysis.behaviourId);
+      const prefix = behaviour?.ownerDefinitionId.split('/')[0];
+      if (prefix !== undefined && ir.frames.some((frame) => frame.id === prefix)) frameId = prefix;
+    }
+    if (frameId === undefined) continue;
+    const list = behaviourAnalysesByFrame.get(frameId) ?? [];
+    list.push(behaviourAnalysis);
+    behaviourAnalysesByFrame.set(frameId, list);
+  }
+
   for (const frame of ir.frames) {
     const frameAnalysis = analysis.frames.find((entry) => entry.frameId === frame.id);
     if (frameAnalysis === undefined) continue;
+    const layout = layoutByFrame.get(frame.id);
+    if (layout === undefined) continue;
     const frameProgram =
       frameAnalysis.stats.executableLines > 0 ? compileProgram(frameAnalysis.lines) : [];
     const frameGlobalProgram = frame.excludesGlobalEvents === true ? [] : globalProgram;
-    if (frameProgram.length === 0 && frameGlobalProgram.length === 0) continue;
-    const layout = layoutByFrame.get(frame.id);
-    if (layout === undefined) continue;
+    const behaviourPrograms: EventRuntimeBehaviour[] = [];
+    const behaviourTargetGroups: {
+      key: string;
+      name: string;
+      itemType: number;
+      definitions: readonly string[];
+    }[] = [];
+    for (const [behaviourPosition, behaviourAnalysis] of (
+      behaviourAnalysesByFrame.get(frame.id) ?? []
+    ).entries()) {
+      const behaviour = behaviourById.get(behaviourAnalysis.behaviourId);
+      if (behaviour === undefined) continue;
+      const behaviourProgram = namespaceGroups(
+        compileProgram(behaviourAnalysis.lines),
+        BEHAVIOUR_GROUP_ID_BASE + behaviourPosition * BEHAVIOUR_GROUP_ID_STEP,
+      );
+      if (behaviourProgram.length === 0) continue;
+      behaviourPrograms.push({
+        id: behaviour.id,
+        ownerDefinitionId: behaviour.ownerDefinitionId,
+        name: behaviour.name,
+        program: behaviourProgram,
+      });
+      for (const qualifier of behaviour.eventQualifiers ?? []) {
+        behaviourTargetGroups.push({
+          key: qualifierTargetKey(qualifier.id),
+          name: qualifier.name,
+          itemType: qualifier.itemType,
+          definitions: qualifier.definitionIds,
+        });
+      }
+    }
+    if (
+      frameProgram.length === 0 &&
+      frameGlobalProgram.length === 0 &&
+      behaviourPrograms.length === 0
+    ) {
+      continue;
+    }
     const program = [...frameProgram, ...frameGlobalProgram];
     const definitionIds = new Set<string>();
     const layerIndexById = new Map(frame.layers.map((layer, index) => [layer.id, index]));
@@ -452,11 +532,16 @@ export function buildEventRuntimeData(
         definitions: qualifier.definitionIds,
       })),
       ...(frameGlobalProgram.length === 0 ? [] : globalTargetGroups),
+      ...behaviourTargetGroups,
     ];
     for (const group of targetGroups) {
       for (const definitionId of group.definitions) definitionIds.add(definitionId);
     }
     targetIds(program, definitionIds);
+    for (const behaviour of behaviourPrograms) {
+      definitionIds.add(behaviour.ownerDefinitionId);
+      targetIds(behaviour.program, definitionIds);
+    }
     const definitions: Record<string, unknown>[] = [];
     for (const definitionId of [...definitionIds].sort()) {
       const entry = definitionById.get(definitionId);
@@ -478,6 +563,7 @@ export function buildEventRuntimeData(
       height: frame.size?.height ?? ir.frameSize.height,
       program,
       definitions,
+      ...(behaviourPrograms.length === 0 ? {} : { behaviours: behaviourPrograms }),
       instances,
       ...(targetGroups.length === 0 ? {} : { targetGroups }),
       layerPaths: frame.layers.map((_, index) => `Layer_${String(index + 1).padStart(4, '0')}`),

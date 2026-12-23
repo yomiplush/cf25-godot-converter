@@ -739,6 +739,88 @@ function readEvents(
   return events;
 }
 
+function readEventObjectListIR(
+  value: unknown,
+  collector: Collector,
+  path: string,
+): GlobalEventObjectIR[] {
+  if (value === undefined) return [];
+  const rawObjects = readArray(value, collector, path) ?? [];
+  const eventObjects: GlobalEventObjectIR[] = [];
+  for (const [objectIndex, rawObject] of rawObjects.entries()) {
+    const objectPath = `${path}[${objectIndex}]`;
+    if (!isRecord(rawObject)) {
+      collector.fail('E_IR_INVALID', { path: objectPath, expected: 'object' }, `ir:${objectPath}`);
+      continue;
+    }
+    const handle = readInt(rawObject['handle'], collector, `${objectPath}.handle`, 0, 4294967295);
+    const objectType = readInt(rawObject['objectType'], collector, `${objectPath}.objectType`, 0, 65535);
+    const itemType = readInt(rawObject['itemType'], collector, `${objectPath}.itemType`, 0, 65535);
+    const name = readString(rawObject['name'], collector, `${objectPath}.name`, limitValue('maxPathBytes'));
+    const typeName = readString(rawObject['typeName'], collector, `${objectPath}.typeName`, limitValue('maxPathBytes'));
+    const flags = readOptionalInt(rawObject['flags'], collector, `${objectPath}.flags`, 0, 65535);
+    const frameHandle = readOptionalInt(rawObject['frameHandle'], collector, `${objectPath}.frameHandle`, 0, 4294967295);
+    const instanceHandle = readOptionalInt(rawObject['instanceHandle'], collector, `${objectPath}.instanceHandle`, 0, 4294967295);
+    const systemQualifier = readOptionalInt(rawObject['systemQualifier'], collector, `${objectPath}.systemQualifier`, 0, 65535);
+    if (handle === null || objectType === null || itemType === null || name === null || typeName === null) continue;
+    eventObjects.push({
+      handle,
+      objectType,
+      itemType,
+      name,
+      typeName,
+      ...(flags === undefined ? {} : { flags }),
+      ...(frameHandle === undefined ? {} : { frameHandle }),
+      ...(instanceHandle === undefined ? {} : { instanceHandle }),
+      ...(systemQualifier === undefined ? {} : { systemQualifier }),
+    });
+  }
+  return eventObjects;
+}
+
+function readEventQualifierListIR(
+  value: unknown,
+  collector: Collector,
+  path: string,
+  definitionIds: readonly string[],
+): GlobalEventQualifierIR[] {
+  if (value === undefined) return [];
+  const rawQualifiers = readArray(value, collector, path) ?? [];
+  const qualifiers: GlobalEventQualifierIR[] = [];
+  for (const [qualifierIndex, rawQualifier] of rawQualifiers.entries()) {
+    const qualifierPath = `${path}[${qualifierIndex}]`;
+    if (!isRecord(rawQualifier)) {
+      collector.fail('E_IR_INVALID', { path: qualifierPath, expected: 'object' }, `ir:${qualifierPath}`);
+      continue;
+    }
+    const id = readInt(rawQualifier['id'], collector, `${qualifierPath}.id`, 0, 65535);
+    const qualifier = readInt(rawQualifier['qualifier'], collector, `${qualifierPath}.qualifier`, 0, 65535);
+    const itemType = readInt(rawQualifier['itemType'], collector, `${qualifierPath}.itemType`, -32768, 32767);
+    const name = readString(rawQualifier['name'], collector, `${qualifierPath}.name`, 256);
+    const members = readOptionalStringArray(rawQualifier['definitionIds'], collector, `${qualifierPath}.definitionIds`);
+    const handle = readOptionalInt(rawQualifier['handle'], collector, `${qualifierPath}.handle`, 0, 4294967295);
+    if (id === null || qualifier === null || itemType === null || name === null || members === undefined) continue;
+    for (const [memberIndex, member] of members.entries()) {
+      if (!definitionIds.includes(member)) {
+        collector.fail(
+          'E_UNRESOLVED_REFERENCE',
+          { path: `${qualifierPath}.definitionIds[${memberIndex}]`, target: member },
+          `ir:${qualifierPath}`,
+        );
+      }
+    }
+    qualifiers.push({
+      id,
+      qualifier,
+      name,
+      itemType,
+      definitionIds: members,
+      ...(handle === undefined ? {} : { handle }),
+    });
+  }
+  return qualifiers;
+}
+
 function readActiveAnimations(
   value: unknown,
   collector: Collector,
@@ -1551,6 +1633,7 @@ export function validateIr(document: unknown): IrValidation {
         const itemType = readInt(rawObject['itemType'], collector, `${objectPath}.itemType`, 0, 65535);
         const name = readString(rawObject['name'], collector, `${objectPath}.name`, limitValue('maxPathBytes'));
         const typeName = readString(rawObject['typeName'], collector, `${objectPath}.typeName`, limitValue('maxPathBytes'));
+        const flags = readOptionalInt(rawObject['flags'], collector, `${objectPath}.flags`, 0, 65535);
         const frameHandle = readOptionalInt(rawObject['frameHandle'], collector, `${objectPath}.frameHandle`, 0, 4294967295);
         const instanceHandle = readOptionalInt(rawObject['instanceHandle'], collector, `${objectPath}.instanceHandle`, 0, 4294967295);
         const systemQualifier = readOptionalInt(rawObject['systemQualifier'], collector, `${objectPath}.systemQualifier`, 0, 65535);
@@ -1561,6 +1644,7 @@ export function validateIr(document: unknown): IrValidation {
           itemType,
           name,
           typeName,
+          ...(flags === undefined ? {} : { flags }),
           ...(frameHandle === undefined ? {} : { frameHandle }),
           ...(instanceHandle === undefined ? {} : { instanceHandle }),
           ...(systemQualifier === undefined ? {} : { systemQualifier }),
@@ -1667,6 +1751,25 @@ export function validateIr(document: unknown): IrValidation {
           rawBehaviour['tags'] === undefined
             ? []
             : readOptionalStringArray(rawBehaviour['tags'], collector, `${path}.tags`) ?? [];
+        const frameId =
+          rawBehaviour['frameId'] === undefined
+            ? undefined
+            : readString(rawBehaviour['frameId'], collector, `${path}.frameId`, 128) ?? undefined;
+        const behaviourEvents =
+          rawBehaviour['events'] === undefined
+            ? undefined
+            : readEvents(rawBehaviour['events'], collector, `${path}.events`, definitionIds) ?? undefined;
+        const eventObjects = readEventObjectListIR(
+          rawBehaviour['eventObjects'],
+          collector,
+          `${path}.eventObjects`,
+        );
+        const eventQualifiers = readEventQualifierListIR(
+          rawBehaviour['eventQualifiers'],
+          collector,
+          `${path}.eventQualifiers`,
+          definitionIds,
+        );
         if (rawBehaviour['hasEventBlock'] !== undefined && typeof rawBehaviour['hasEventBlock'] !== 'boolean') {
           collector.fail('E_IR_INVALID', { path: `${path}.hasEventBlock`, expected: 'boolean' }, `ir:${path}`);
         }
@@ -1695,9 +1798,17 @@ export function validateIr(document: unknown): IrValidation {
             `ir:${path}`,
           );
         }
+        if (frameId !== undefined && !frameIds.includes(frameId)) {
+          collector.fail(
+            'E_UNRESOLVED_REFERENCE',
+            { path: `${path}.frameId`, target: frameId },
+            `ir:${path}`,
+          );
+        }
         behaviours.push({
           id,
           ownerDefinitionId,
+          ...(frameId === undefined ? {} : { frameId }),
           name,
           dataSize,
           hasEventBlock: rawBehaviour['hasEventBlock'] === true,
@@ -1708,6 +1819,9 @@ export function validateIr(document: unknown): IrValidation {
           eventsRead: rawBehaviour['eventsRead'] === true,
           truncated: rawBehaviour['truncated'] === true,
           tags,
+          ...(behaviourEvents === undefined ? {} : { events: behaviourEvents }),
+          ...(eventObjects.length === 0 ? {} : { eventObjects }),
+          ...(eventQualifiers.length === 0 ? {} : { eventQualifiers }),
         });
       }
     }

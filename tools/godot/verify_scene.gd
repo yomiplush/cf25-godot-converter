@@ -42,6 +42,10 @@ func _initialize() -> void:
 			result["errors"].append("scene did not instantiate: " + str(scene_path))
 			continue
 		get_root().add_child(instance)
+		# MenuLayer builds its PopupMenu items in _ready, which has not run yet
+		# during this synchronous SceneTree initialization. Ask it to build now
+		# so the menu contents can be compared without advancing the runtime.
+		_prepare_menus(instance)
 		var dump: Array = []
 		_dump(instance, "", dump)
 		result["scenes"][scene_path] = dump
@@ -95,6 +99,13 @@ func _initialize() -> void:
 	_finish(result, 0)
 
 
+func _prepare_menus(node: Node) -> void:
+	if node.has_method("build_menu"):
+		node.call("build_menu")
+	for child in node.get_children():
+		_prepare_menus(child)
+
+
 func _dump(node: Node, prefix: String, out: Array) -> void:
 	var node_path := str(node.name) if prefix == "" else prefix + "/" + str(node.name)
 	var entry := {
@@ -135,6 +146,8 @@ func _dump(node: Node, prefix: String, out: Array) -> void:
 			_round(rect_color.b),
 			_round(rect_color.a),
 		]
+	if node is MenuBar:
+		entry["menuBar"] = _dump_menu_bar(node as MenuBar)
 	out.append(entry)
 	for child in node.get_children():
 		_dump(child, node_path, out)
@@ -161,6 +174,41 @@ func _dump_label(label: Label) -> Dictionary:
 		info["fontItalic"] = system_font.font_italic
 		info["fontWeight"] = system_font.font_weight
 	return info
+
+
+func _dump_menu_bar(bar: MenuBar) -> Dictionary:
+	var menus: Array = []
+	for index in range(bar.get_menu_count()):
+		var popup := bar.get_menu_popup(index)
+		if popup == null:
+			continue
+		menus.append({
+			"title": bar.get_menu_title(index),
+			"disabled": bar.is_menu_disabled(index),
+			"items": _dump_popup_menu(popup),
+		})
+	return {"menus": menus}
+
+
+func _dump_popup_menu(popup: PopupMenu) -> Array:
+	var items: Array = []
+	for index in range(popup.item_count):
+		var item := {
+			"text": popup.get_item_text(index),
+			"id": popup.get_item_id(index),
+			"checked": popup.is_item_checked(index),
+			"disabled": popup.is_item_disabled(index),
+			"separator": popup.is_item_separator(index),
+			"accelerator": popup.get_item_accelerator(index),
+		}
+		var submenu_name := popup.get_item_submenu(index)
+		if submenu_name != "":
+			item["submenu"] = submenu_name
+			var submenu := popup.get_node_or_null(submenu_name)
+			if submenu is PopupMenu:
+				item["children"] = _dump_popup_menu(submenu as PopupMenu)
+		items.append(item)
+	return items
 
 
 func _dump_sprite_frames(animated: AnimatedSprite2D) -> Dictionary:

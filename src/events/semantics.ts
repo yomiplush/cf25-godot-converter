@@ -69,7 +69,11 @@ export interface RuntimeCondition {
     | 'onSafety'
     | 'qExact'
     | 'qFalse'
-    | 'qEqual';
+    | 'qEqual'
+    | 'menuSelected'
+    | 'menuChecked'
+    | 'menuEnabled'
+    | 'menuVisible';
   readonly negate: boolean;
   readonly target?: string;
   readonly target2?: string;
@@ -90,6 +94,8 @@ export interface RuntimeCondition {
   readonly animationIndex?: number;
   readonly animationExpression?: RuntimeExpression;
   readonly loopName?: string;
+  /** Menu command id for MENUSELECTED / MENUCHECKED / MENUENABLED. */
+  readonly menuId?: number;
 }
 
 export interface RuntimeAction {
@@ -170,7 +176,15 @@ export interface RuntimeAction {
     | 'restInput'
     | 'setInput'
     | 'setInputKey'
-    | 'setPlayerName';
+    | 'setPlayerName'
+    | 'forEachObject'
+    | 'menuEnable'
+    | 'menuDisable'
+    | 'menuCheck'
+    | 'menuUncheck'
+    | 'menuShow'
+    | 'menuHide'
+    | 'menuCommand';
   readonly target?: string;
   readonly target2?: string;
   readonly valueIndex?: number;
@@ -214,6 +228,8 @@ export interface RuntimeAction {
   readonly createTarget?: string;
   readonly createPosition?: EventPositionIR;
   readonly objectInstances?: number;
+  /** Menu command id for MENU* actions. */
+  readonly menuId?: number;
 }
 
 export interface OccurrenceAnalysis {
@@ -275,8 +291,23 @@ export interface GlobalEventAnalysis {
   readonly unsupported: readonly UnsupportedSummary[];
 }
 
+/**
+ * Object-scoped behavior event programs. The runtime runs each program once
+ * per alive instance of `ownerDefinitionId`, so the same line can execute for
+ * every instance while its target keys stay frame-scoped definition ids.
+ */
+export interface BehaviourEventAnalysis {
+  readonly behaviourId: string;
+  readonly ownerDefinitionId: string;
+  readonly frameId?: string;
+  readonly lines: readonly EventLineAnalysis[];
+  readonly stats: EventLineStats;
+  readonly unsupported: readonly UnsupportedSummary[];
+}
+
 export interface EventAnalysis {
   readonly frames: readonly FrameEventAnalysis[];
+  readonly behaviours?: readonly BehaviourEventAnalysis[];
   readonly totals: {
     readonly eventLines: number;
     readonly executableLines: number;
@@ -304,6 +335,11 @@ const CONDITION_HANDLERS = new Set([
   '-1:-16', // ONLOOP
   '-1:-24', // OR
   '-1:-25', // OR LOGICAL
+  '-1:-14', // MENUSELECTED
+  '-1:-17', // MENUCHECKED
+  '-1:-18', // MENUENABLED
+  '-1:-19', // MENUVISIBLE
+  '-1:-42', // STARTCHILDEVENT (behavior editor marker)
   '-3:-1', // START
   '-4:-8', // EVERY2
   '-6:-1', // KBPRESSKEY
@@ -312,6 +348,7 @@ const CONDITION_HANDLERS = new Set([
   '7:-81', // Counter comparison
   '2:-27', // Compare alterable value
   '2:-26', // Compare fixed value
+  '2:-41', // On loop (object-scoped; started by For Each)
   '2:-25', // Alterable flag is set
   '2:-24', // Alterable flag is reset
   '2:-23', // Is overlapping a background/obstacle
@@ -340,7 +377,14 @@ const ACTION_HANDLERS = new Set([
   '-1:5', // ADDVARG
   '-1:6', // GRPACTIVATE
   '-1:7', // GRPDEACTIVATE
+  '-1:8', // MENUACTIVATE
+  '-1:9', // MENUDEACTIVATE
+  '-1:10', // MENUCHECK
+  '-1:11', // MENUNCHECK
+  '-1:12', // MENUSHOW
+  '-1:13', // MENUHIDE
   '-1:14', // STARTLOOP
+  '-1:18', // SENDMENUCMD
   '-1:15', // STOPLOOP
   '-1:19', // SETGLOBALSTRING
   '-1:27', // SETVARGINT
@@ -411,6 +455,7 @@ const ACTION_HANDLERS = new Set([
   '2:43', // Set deceleration
   '2:57', // Bring to front
   '2:58', // Send to back
+  '2:76', // For each object (scoped loop)
   '2:59', // Move before another object
   '2:60', // Move after another object
   '37:31', // Extension: set alterable value
@@ -464,6 +509,23 @@ export const SUPPORTED_FUSION_KEYS: ReadonlySet<number> = new Set([
 
 function keyOf(objectType: number, id: number): string {
   return `${objectType}:${id}`;
+}
+
+function menuHasCommand(ir: ProjectIR, id: number): boolean {
+  if (ir.menu === undefined || id <= 0) return false;
+  const visit = (items: NonNullable<ProjectIR['menu']>['items']): boolean => {
+    for (const item of items) {
+      if (item.id === id) return true;
+      if (item.children !== undefined && visit(item.children)) return true;
+    }
+    return false;
+  };
+  return visit(ir.menu.items);
+}
+
+function menuCommandId(item: EventItemIR): number | undefined {
+  const parameter = findParameter(item, 48);
+  return parameter?.int;
 }
 
 function occurrenceReason(reason: SupportReason): SupportReason {
@@ -950,6 +1012,49 @@ function conditionSupport(
       return {
         supported: true,
         compiled: { kind: 'onLoop', negate: false, loopName: name.value },
+      };
+    }
+    case '-1:-42':
+      // Fusion's behavior editor inserts this marker before nested behavior
+      // programs. It is not a run-time condition; the line is a comment
+      // when its only action is SKIP.
+      return { supported: true, compiled: { kind: 'never', negate } };
+    case '-1:-14': {
+      const id = menuCommandId(condition);
+      if (id === undefined) return unsupported('parameters');
+      if (!menuHasCommand(ir, id)) return unsupported('target');
+      return { supported: true, compiled: { kind: 'menuSelected', negate, menuId: id } };
+    }
+    case '-1:-17':
+    case '-1:-18': {
+      const id = menuCommandId(condition);
+      if (id === undefined) return unsupported('parameters');
+      if (!menuHasCommand(ir, id)) return unsupported('target');
+      return {
+        supported: true,
+        compiled: {
+          kind: key === '-1:-17' ? 'menuChecked' : 'menuEnabled',
+          negate,
+          menuId: id,
+        },
+      };
+    }
+    case '-1:-19':
+      if (ir.menu === undefined) return unsupported('target');
+      return { supported: true, compiled: { kind: 'menuVisible', negate } };
+    case '2:-41': {
+      const name = stringSupport(condition, ir, 45);
+      const target = targetActive(condition, ir);
+      if (target === undefined) return unsupported('target');
+      if (name === undefined || name.value === undefined) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'onLoop',
+          negate: false,
+          loopName: name.value,
+          target: target.key,
+        },
       };
     }
     case '-3:-1':
@@ -1523,6 +1628,50 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
         ...(name.expression === undefined ? {} : { loopNameExpression: name.expression }),
       },
     };
+  }
+
+  if (key === '2:76') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const name = stringSupport(action, ir, 45);
+    if (name === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'forEachObject',
+        target: target.key,
+        ...(name.value === undefined ? {} : { loopName: name.value }),
+        ...(name.expression === undefined ? {} : { loopNameExpression: name.expression }),
+      },
+    };
+  }
+
+  if (
+    key === '-1:8' ||
+    key === '-1:9' ||
+    key === '-1:10' ||
+    key === '-1:11' ||
+    key === '-1:18'
+  ) {
+    const id = menuCommandId(action);
+    if (id === undefined) return unsupported('parameters');
+    if (!menuHasCommand(ir, id)) return unsupported('target');
+    const kind =
+      key === '-1:8'
+        ? 'menuEnable'
+        : key === '-1:9'
+          ? 'menuDisable'
+          : key === '-1:10'
+            ? 'menuCheck'
+            : key === '-1:11'
+              ? 'menuUncheck'
+              : 'menuCommand';
+    return { supported: true, compiled: { kind, menuId: id } };
+  }
+
+  if (key === '-1:12' || key === '-1:13') {
+    if (ir.menu === undefined) return unsupported('target');
+    return { supported: true, compiled: { kind: key === '-1:12' ? 'menuShow' : 'menuHide' } };
   }
 
   if (key === '-3:2') {
@@ -2144,10 +2293,36 @@ export function analyzeProjectEvents(ir: ProjectIR): EventAnalysis {
             unsupported: summarizeUnsupported(lines),
           };
         })();
-  const analysis: EventAnalysis =
-    globalEventAnalysis === undefined
-      ? { frames, totals }
-      : { frames, totals, global: globalEventAnalysis };
+  const behaviourAnalysis =
+    ir.behaviours === undefined
+      ? undefined
+      : (() => {
+          const frameById = new Map(ir.frames.map((frame) => [frame.id, frame]));
+          return ir.behaviours.map((behaviour): BehaviourEventAnalysis => {
+            const frame =
+              (behaviour.frameId === undefined ? undefined : frameById.get(behaviour.frameId)) ??
+              ir.frames.find((candidate) =>
+                behaviour.ownerDefinitionId.startsWith(`${candidate.id}/`),
+              );
+            const lines = (behaviour.events ?? []).map((event) =>
+              analyzeLine(event, ir, frame),
+            );
+            return {
+              behaviourId: behaviour.id,
+              ownerDefinitionId: behaviour.ownerDefinitionId,
+              ...(frame === undefined ? {} : { frameId: frame.id }),
+              lines,
+              stats: buildLineStats(lines),
+              unsupported: summarizeUnsupported(lines),
+            };
+          });
+        })();
+  const analysis: EventAnalysis = {
+    frames,
+    totals,
+    ...(globalEventAnalysis === undefined ? {} : { global: globalEventAnalysis }),
+    ...(behaviourAnalysis === undefined ? {} : { behaviours: behaviourAnalysis }),
+  };
   EVENT_ANALYSIS_CACHE.set(ir, analysis);
   return analysis;
 }

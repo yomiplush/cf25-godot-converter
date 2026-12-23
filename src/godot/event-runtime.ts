@@ -32,6 +32,9 @@ static var strings: Array = []
 static var player_controls: Array = []
 static var input_enabled: Array = [true, true, true, true]
 static var player_names: Array = ["", "", "", ""]
+static var menu_checked: Dictionary = {}
+static var menu_enabled: Dictionary = {}
+static var menu_visible: bool = true
 static var initialized: bool = false
 
 
@@ -43,6 +46,9 @@ static func ensure(initial_values: Array, initial_strings: Array, initial_contro
 	player_controls = initial_controls.duplicate(true)
 	input_enabled = [true, true, true, true]
 	player_names = ["", "", "", ""]
+	menu_checked = {}
+	menu_enabled = {}
+	menu_visible = true
 	initialized = true
 `;
 
@@ -99,6 +105,10 @@ var _camera: Camera2D = null
 var _display_center: Vector2 = Vector2.ZERO
 var _requested_frame: int = -1
 var _pending_scene_path: String = ""
+var _behaviours: Array = []
+var _behaviour_contexts: Array = []
+var _menu_dispatch_depth: int = 0
+var _menu_layer: Node = null
 
 
 func _ready() -> void:
@@ -152,6 +162,10 @@ func _ready() -> void:
 	_load_instances(_frame_data.get("instances", []))
 	_program = _frame_data.get("program", [])
 	_collect_groups(_program)
+	_behaviours = _frame_data.get("behaviours", [])
+	for behaviour in _behaviours:
+		if typeof(behaviour) == TYPE_DICTIONARY:
+			_collect_groups(behaviour.get("program", []))
 	_loaded = true
 
 
@@ -181,7 +195,27 @@ func _process(delta: float) -> void:
 	_delta_ms = delta * 1000.0
 	_update_joy_states()
 	_run_program(_program, {})
+	_run_behaviours()
 	_loop_count += 1
+
+
+func _run_behaviours() -> void:
+	for behaviour in _behaviours:
+		if typeof(behaviour) != TYPE_DICTIONARY:
+			continue
+		var owner_definition := str(behaviour.get("ownerDefinitionId", ""))
+		if owner_definition.is_empty():
+			continue
+		var behaviour_program = behaviour.get("program", [])
+		for instance_id in _all_alive(owner_definition):
+			_behaviour_contexts.append({
+				"program": behaviour_program,
+				"owner": owner_definition,
+				"ownerInstance": instance_id,
+				"behaviourId": str(behaviour.get("id", "")),
+			})
+			_run_program(behaviour_program, {owner_definition: [instance_id]})
+			_behaviour_contexts.pop_back()
 
 
 func _load_definitions(definitions: Array) -> void:
@@ -460,13 +494,61 @@ func _node_owns_trigger(node: Dictionary) -> bool:
 		if kind in ["qexact", "qfalse", "qequal"] and condition_kind in ["qExact", "qFalse", "qEqual"]:
 			if kind == condition_kind.to_lower() and str(condition.get("target", "")) == name:
 				return true
+		if kind == "menu" and condition_kind == "menuSelected":
+			if str(int(condition.get("menuId", 0))) == name:
+				return true
 	return false
 
 
 func _run_trigger(kind: String, name: String, seed_selected: Dictionary = {}) -> void:
 	_trigger_stack.append({"kind": kind, "name": name})
-	_run_trigger_nodes(_program, seed_selected)
+	if kind == "loop" and not _behaviour_contexts.is_empty():
+		# Fast loops and object-scoped "on loop" conditions belong to the
+		# behavior program that started them. Frame and global events remain a
+		# single program, as before.
+		var context: Dictionary = _behaviour_contexts[_behaviour_contexts.size() - 1]
+		var context_seed := _copy_selection(seed_selected)
+		if context_seed.is_empty():
+			var owner := str(context.get("owner", ""))
+			if not owner.is_empty():
+				context_seed[owner] = [str(context.get("ownerInstance", ""))]
+		_run_trigger_nodes(context.get("program", []), context_seed)
+	else:
+		# A trigger raised from main-program code must route loop actions to the
+		# main program even when an outer behavior trigger is still on the stack.
+		_behaviour_contexts.append({
+			"program": _program,
+			"owner": "",
+			"ownerInstance": "",
+			"behaviourId": "",
+		})
+		_run_trigger_nodes(_program, seed_selected)
+		_behaviour_contexts.pop_back()
+		if kind != "loop":
+			_run_behaviour_triggers(kind, name, seed_selected)
 	_trigger_stack.pop_back()
+
+
+func _run_behaviour_triggers(kind: String, name: String, extra_seed: Dictionary) -> void:
+	for behaviour in _behaviours:
+		if typeof(behaviour) != TYPE_DICTIONARY:
+			continue
+		var owner_definition := str(behaviour.get("ownerDefinitionId", ""))
+		if owner_definition.is_empty():
+			continue
+		var behaviour_program = behaviour.get("program", [])
+		for instance_id in _all_alive(owner_definition):
+			var seed := _copy_selection(extra_seed)
+			if not seed.has(owner_definition):
+				seed[owner_definition] = [instance_id]
+			_behaviour_contexts.append({
+				"program": behaviour_program,
+				"owner": owner_definition,
+				"ownerInstance": instance_id,
+				"behaviourId": str(behaviour.get("id", "")),
+			})
+			_run_trigger_nodes(behaviour_program, seed)
+			_behaviour_contexts.pop_back()
 
 
 func _run_trigger_nodes(program: Variant, inherited_selected: Dictionary) -> void:
@@ -604,6 +686,18 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 			return _negate(matched, negate)
 		"qExact", "qFalse", "qEqual":
 			return _negate(_question_condition_matches(kind, condition, selected), negate)
+		"menuSelected":
+			var menu_trigger := _current_trigger()
+			var menu_matched := false
+			if not menu_trigger.is_empty() and str(menu_trigger.get("kind", "")) == "menu":
+				menu_matched = str(menu_trigger.get("name", "")) == str(int(condition.get("menuId", 0)))
+			return _negate(menu_matched, negate)
+		"menuChecked":
+			return _negate(_menu_is_checked(int(condition.get("menuId", 0))), negate)
+		"menuEnabled":
+			return _negate(_menu_is_enabled(int(condition.get("menuId", 0))), negate)
+		"menuVisible":
+			return _negate(_menu_is_visible(), negate)
 		"start":
 			return _negate(_loop_count < 2, negate)
 		"every":
@@ -1408,6 +1502,12 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 		if kind == "groupActivate" or kind == "groupDeactivate":
 			_group_active[int(action.get("groupId", 0))] = kind == "groupActivate"
 			continue
+		if kind == "menuEnable" or kind == "menuDisable" or kind == "menuCheck" or kind == "menuUncheck" or kind == "menuShow" or kind == "menuHide" or kind == "menuCommand":
+			_execute_menu_action(kind, action)
+			continue
+		if kind == "forEachObject":
+			_for_each_object_action(action, selected)
+			continue
 		if kind == "hideCursor":
 			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
 			continue
@@ -1461,6 +1561,97 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 			if state.is_empty() or not bool(state.get("alive", false)):
 				continue
 			_apply_action(kind, action, instance_id, state, selected, target)
+
+
+func _execute_menu_action(kind: String, action: Dictionary) -> void:
+	if kind == "menuCommand":
+		_run_menu_command(int(action.get("menuId", 0)))
+		return
+	var layer = _menu_node()
+	if layer == null:
+		return
+	var id := int(action.get("menuId", 0))
+	match kind:
+		"menuEnable":
+			if layer.has_method("set_menu_item_enabled"):
+				layer.call("set_menu_item_enabled", id, true)
+		"menuDisable":
+			if layer.has_method("set_menu_item_enabled"):
+				layer.call("set_menu_item_enabled", id, false)
+		"menuCheck":
+			if layer.has_method("set_menu_item_checked"):
+				layer.call("set_menu_item_checked", id, true)
+		"menuUncheck":
+			if layer.has_method("set_menu_item_checked"):
+				layer.call("set_menu_item_checked", id, false)
+		"menuShow":
+			if layer.has_method("set_menu_bar_visible"):
+				layer.call("set_menu_bar_visible", true)
+		"menuHide":
+			if layer.has_method("set_menu_bar_visible"):
+				layer.call("set_menu_bar_visible", false)
+
+
+func _for_each_object_action(action: Dictionary, selected: Dictionary) -> void:
+	var target := str(action.get("target", ""))
+	var loop_name := _loop_name_of(action, selected, {}, target)
+	if loop_name.is_empty():
+		return
+	var ids: Array
+	if selected.has(target):
+		ids = selected[target]
+	else:
+		ids = _all_alive(target)
+		selected[target] = ids
+	for instance_id in ids:
+		var state: Dictionary = _instances.get(instance_id, {})
+		if state.is_empty() or not bool(state.get("alive", false)):
+			continue
+		_run_trigger("loop", loop_name, {target: [instance_id]})
+
+
+func _run_menu_command(id: int) -> void:
+	if id <= 0 or _menu_dispatch_depth >= 8:
+		return
+	_menu_dispatch_depth += 1
+	_run_trigger("menu", str(id))
+	_menu_dispatch_depth -= 1
+
+
+## Called by the generated MenuLayer when a PopupMenu item is selected.
+func on_menu_command(id: int) -> void:
+	_run_menu_command(id)
+
+
+func _menu_node() -> Node:
+	if _menu_layer != null and is_instance_valid(_menu_layer):
+		return _menu_layer
+	var parent := get_parent()
+	if parent == null:
+		return null
+	_menu_layer = parent.get_node_or_null("MenuLayer")
+	return _menu_layer
+
+
+func _menu_is_checked(id: int) -> bool:
+	var layer = _menu_node()
+	if layer == null or not layer.has_method("is_menu_item_checked"):
+		return false
+	return bool(layer.call("is_menu_item_checked", id))
+
+
+func _menu_is_enabled(id: int) -> bool:
+	var layer = _menu_node()
+	if layer == null or not layer.has_method("is_menu_item_enabled"):
+		return false
+	return bool(layer.call("is_menu_item_enabled", id))
+
+
+func _menu_is_visible() -> bool:
+	var layer = _menu_node()
+	if layer == null or not layer.has_method("is_menu_bar_visible"):
+		return false
+	return bool(layer.call("is_menu_bar_visible"))
 
 
 func _execute_system_number_action(kind: String, action: Dictionary, selected: Dictionary) -> void:
@@ -2658,5 +2849,6 @@ func get_runtime_info() -> Dictionary:
 		"inputEnabled": _input_enabled.duplicate(),
 		"playerNames": _player_names.duplicate(),
 		"windowRequests": _window_requests.duplicate(true),
+		"menu": _menu_node().get_debug_state() if _menu_node() != null and _menu_node().has_method("get_debug_state") else {},
 	}
 `;

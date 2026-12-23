@@ -164,7 +164,7 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 
 Fusion のイベントを IR に載せ、対応した条件・アクションだけを Godot の同梱 GDScript で実行する。veterok では 342 行中 **252 行（73.7%）** が実行可能で、残る 90 行は REMARK コメントと GROUP/ENDGROUP。条件 884/884・アクション 691/691 に意味を実装し、グローバルイベントの 1 行（START → Window Control の幅・高さ）も実行できる。イベントの木構造・OR・子イベント・高速ループ・CREATE・アニメーション条件/操作・フレーム切替に加え、**グループ（qualifier）参照・背景との衝突・Move Safely 2・Window Control・Clickteam Movement Controller の距離式・プレイヤー入力** を扱う。
 
-> この下の「P4 初期実装」の数字は当時のもの。最新の実測は「追加ラウンド: グローバルイベント実行・ウィンドウ制御・メニュー/振る舞い」にある。
+> この下の「P4 初期実装」の数字は当時のもの。最新の実測は「追加ラウンド: メニュー出力と振る舞いイベント実行」にある。
 
 実装したもの:
 
@@ -760,6 +760,9 @@ level 9 は level 6 より 0.3% 小さいだけでは時間が 1.5 倍。level 4
 
 ## 追加ラウンド: グローバルイベント実行・ウィンドウ制御・メニュー/振る舞い（2026-12-23） — 部分合格
 
+> この節のメニューと振る舞いの記述は、次の「追加ラウンド: メニュー出力と振る舞いイベント実行」で
+> 置き換えた。以下の実測はこの時点の記録として残す。
+
 veterok の唯一の未実行行だったアクション 2:33 の式と、実行可能なグローバルイベント 1 行を
 実行できるようにした。あわせて Window Control のアクション 34:83 / 34:84、プレイヤー入力の
 システムアクション、NoGlobalEvents フラグ、メニューバー、オブジェクトに埋め込まれた振る舞いの
@@ -865,6 +868,130 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 - グローバル値の式参照（code 52 / 59）と short（code 49）は実ファイルで確認できたが、
   自動テストの一部は合成入力で確認している。クリックチーム公式の拡張ヘルプ・メタデータは
   調査用に取得しただけで、成果物には同梱しない。
+
+## 追加ラウンド: メニュー出力と振る舞いイベント実行（2026-12-23） — 部分合格
+
+メニューバーを Godot の MenuBar として出力し、MENU 系の条件・アクションを実行する。
+オブジェクトに埋め込まれた振る舞いのイベントプログラムは、所有者インスタンスごとの
+オブジェクトスコープで実行する。前節の一括警告 `menu-bar` と `behaviour-events` は、
+それぞれメニューを出力したことと振る舞いを実行したことで解消した。
+
+### 実装したもの
+
+- **メニュー出力**: 各フレームに `MenuLayer`（CanvasLayer）→ `MenuBar` → トップレベルごとの
+  `PopupMenu` を出し、`runtime/menu_runtime.gd` が `custom/ui/menu.json` から
+  タイトル・項目・区切り線・サブメニュー・初期の disabled（フラグ 0x0001）/checked（0x0008）を
+  構築する。項目名の `&` はニーモニックとして除去し、タブ以降のショートカット文字列は
+  `CAccel` の command id と照合して Godot の `PopupMenu` のアクセラレータに写す。
+  `CAccel.fVirt` は WinAPI の ACCEL に従い、0x01 仮想キー、0x04 Shift、0x08 Ctrl、0x10 Alt
+  として扱い、未文書化の 0x80 は無視する。3 サンプルの F1 / F2 / F8 / Ctrl+P / Ctrl+Y /
+  Ctrl+S / Ctrl+M / Alt+Enter / Alt+F4 はすべて対応する `Key` に写した。
+- **メニュー状態とイベント**: `MENUSELECTED` はメニューコマンド id が一致したときに発火する
+  トリガー、`MENUCHECKED` / `MENUENABLED` / `MENUVISIBLE` は現在のメニュー状態の条件。
+  `MENUACTIVATE` / `MENUDEACTIVATE` / `MENUCHECK` / `MENUNCHECK` / `MENUSHOW` / `MENUHIDE` /
+  `SENDMENUCMD` をアクションとして実行する。メニュー状態は `app_state.gd` の static 変数に
+  置き、`GOLEVEL` をまたいで保持する。パース済みメニューに無い id は対象未解決として
+  `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED`（理由 `target`）に残す。
+  メニュー画像（`CMenuImage`）は構造が未文書化のため出力せず、`menu-images` として報告する。
+- **振る舞いの所有者**: 振る舞いのイベント用ショートカット `SJBO` の Flags の bit 0
+  （0x0001）が「このオブジェクト」を表す。イベント側に保存された名前は、振る舞いを別の
+  オブジェクトへコピーしたときに古いまま残ることがあるため、名前ではなくフラグを優先して
+  所有者定義へ結び付ける（実例: veterok の `GR_Giblet` の自己消滅は名前が `GR_16blood`）。
+- **振る舞いの実行**: `ProjectIR.behaviours` に `frameId`、`events`、`eventObjects`、
+  `eventQualifiers` を載せ、実行 JSON の各フレームに `behaviours` として
+  `{ ownerDefinitionId, name, program }` を出す。`EventRuntime` はフレーム/グローバル
+  プログラムの後に、所有者定義の生存インスタンスごとに 1 回ずつプログラムを実行し、
+  所有者インスタンスを選択の初期値にする。所有者フレーム内のショートカット、フレーム内
+  ハンドル、qualifier（ObjectType 3）、複数一致するショートカットを定義 ID / 合成
+  target group に解決する。振る舞いの qualifier はフレーム側 qualifier の後、グローバルは
+  振る舞いの後に採番する。振る舞い内のグループ id は `0x20000000 + index * 0x10000` で
+  フレーム/グローバルと分離する。
+- **振る舞い固有のイベント ID**: 条件 `2:-41`（オブジェクトの On loop）とアクション
+  `2:76`（For Each object、ループ名つき）を、振る舞い内のループとして実行する。
+  `STARTCHILDEVENT`（`-1:-42`）は振る舞いエディタが入れる目印で、SKIP だけの行はコメントと
+  して扱う。メニュー・Q&A・Move Safely 2 のトリガーも振る舞いプログラムへ配信する。
+- **パラメータのゼロ詰め**: 一部の Fusion ビルドの振る舞いイベントは、式パラメータの終端
+  `(0, 0)` の後ろに宣言サイズの範囲でゼロを詰める（実測 18 バイト）。宣言サイズの中の
+  末尾がすべて 0 のときだけ許容し、0 以外の未知データがあれば従来どおり
+  `parametersTruncated` にする。これにより Platformer の `2:-25` / `2:-24` フラグ条件と
+  `2:35` / `2:36` / `2:37` 周辺のパラメータが読めるようになった。
+- **レポート・受入**: `report/events.json` の `behaviours` に各プログラムの `stats`、
+  `unsupported`、`events` を追加した。`report/menu.json` に出力先と実行スクリプトを載せる。
+  `report/summary.md` のメニュー/振る舞いの行を実行内容に合わせた。Godot 受入に
+  `synthetic-menu-behaviour` を追加し、`verify_scene.gd` が MenuBar のタイトル・項目・
+  id・checked/disabled・アクセラレータ・サブメニューを Godot の実値から比較する。
+  `verify_events.gd` は `--menu-command=<id>` で PopupMenu の `id_pressed` を実際に発火し、
+  メニュー状態とイベント結果を比較する。
+
+### 実測
+
+メニューは 3 サンプルとも同じ 3 トップレベル・合計 19 項目・アクセラレータ 9 件で、
+すべて Godot の MenuBar として出力された。イベントから参照されるメニュー id は
+veterok の振る舞いにある 1010 で、パース済みの項目と一致する。メニュー画像は各サンプル
+1 件あり、`menu-images` として残る。
+
+| 振る舞い | 件数 | イベントプログラム | 実行行のある振る舞い | 実行行 / 全行 | 条件の対応 | アクションの対応 |
+|---|---:|---:|---:|---:|---:|---:|
+| `veterok.mfa` | 16 | 16 | 11 | **17 / 41** | 44 / 49 | 35 / 50 |
+| `Platformer Engine.mfa` | 9 | 9 | 6 | **38 / 139** | 170 / 170 | 171 / 180 |
+| `Template.mfa` | 0 | 0 | 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+- 3 サンプルの `W_UNSUPPORTED_ELEMENT` は、前回の `menu-bar` 19 件と `behaviour-events`
+  （veterok 16 件・Platformer 9 件）から、`menu-images` 各 1 件へ変わった。
+  振る舞いの未対応条件・アクションは行単位の `W_EVENT_*` として残る。
+- veterok の残る振る舞いイベントの未対応: 条件 `2:-36`（文字列比較）、`-3:-4`
+  （QUITAPPLICATION）、アクション `-1:22`（外部プログラム）、`2:31` の拡張式、
+  `32:24` / `32:80` / `32:81` / `32:85` / `32:86`（Ini 拡張）、`33:101`（FETS 拡張）。
+- Platformer の残る振る舞いイベントの未対応: アクション `2:37`（アルテラブルフラグの反転）、
+  `2:88`（Active の未確認アクション）、Text の `3:2` / `3:3` / `3:56` / `3:88`。
+- フレームイベントの実測は変わらない（veterok 252 / 342 行、条件 884 / 884、アクション
+  691 / 691。Platformer 3 / 7 行、条件 7 / 7、アクション 7 / 7。Template はイベント無し）。
+
+Godot 受入の `synthetic-menu-behaviour` では、PopupMenu の `id_pressed(1010)` で
+MENUSELECTED が発火し、MENUCHECKED / MENUENABLED / MENUVISIBLE の状態条件を通って
+2 インスタンスのアルテラブル値 0 が 42、振る舞いの ALWAYS が 1 を 7、振る舞い側の
+MENUSELECTED が 2 を 99 になる。MENUCHECK / MENUDEACTIVATE / MENUSHOW / MENUHIDE の後は
+checked に 1011/1013、disabled に 1012/1014、visible=false になることを確認した。
+振る舞いの ALWAYS → ForEach（2:76）→ On loop（2:-41）も実行され、アルテラブル値 3 が 5 に
+なる。MenuBar のタイトル・項目・区切り線・id・checked/disabled・アクセラレータ・サブメニューは
+Godot の実値と `custom/ui/menu.json` を比較する。実ファイルは veterok 94 シーン・564 テクスチャ・
+1138 ノード（events=4）、Platformer Engine 14 シーン・18 テクスチャ・546 ノード（events=1）、
+Template 2 シーン・17 ノード（events=0）で PASS。Template もメニューは出力されるが、
+実行可能なイベントが無いため EventRuntime は付かない（`W_EVENTS_NOT_EXECUTED` は残る）。
+
+### 実行した検証
+
+```sh
+npm run typecheck
+npm run test        # 229 tests passed（前回 225 + 今回 4）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed（Chromium 7 + Firefox 7）
+node tools/test-fixtures.ts
+node tools/test-fixtures.ts --real=/tmp/veterok.mfa
+node tools/test-fixtures.ts --real="/tmp/Platformer Engine.mfa"
+node tools/test-fixtures.ts --real=/tmp/Template.mfa
+```
+
+### 残っていること・制限
+
+- メニュー画像（`CMenuImage`）は未文書化で出力しない。メニュー項目アイコンも無い。
+  トップレベルの Alt+ニーモニックはタイトルの `&` を除くだけで、キーボード操作としては
+  実装していない。項目のアクセラレータは Godot の `PopupMenu` に載せている。
+  読み取れない `CMenuBar` ブロックは従来どおり `W_UNSUPPORTED_ELEMENT`（`menu-bar`）で
+  止め、メニューを出力しない。
+- 振る舞いのイベント実行順はフレーム/グローバルの後。Fusion 本体の順序とは照合していない。
+  所有者の複数インスタンスがあるときは、所有者参照を持たない行もインスタンスごとに実行する。
+- 振る舞いイベントの対応 ID は上記の残件のとおり。イベントプログラムの `SPRG` / `NJBO` /
+  `TYAL` 以降のエディタチャンクは読まない（STVE が読めていればイベントは実行する）。
+  STVE を読めない振る舞いは生データを保存し、`behaviour-events-not-read` として報告する。
+- 振る舞いの所有者を名前一致だけで解決するフォールバックは、フラグ bit 0 が無いファイル向け。
+  複数一致は合成 target group にする。
+- `MENUSELECTED` の選択は PopupMenu の信号から同期に実行し、`SENDMENUCMD` も再入を
+  8 段までに制限して同期に実行する。メニューイベントがフレーム実行のどの時点で走るかは
+  Fusion 本体と照合していない。
+- パラメータ末尾のゼロ詰めは末尾がすべて 0 のときだけ受理する。0 以外の未知データが
+  続く場合は従来どおり未対応として残す。
 
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 

@@ -230,14 +230,22 @@ function renderSummary(
   }
   if (ir.menu !== undefined) {
     lines.push(
-      `- メニューバー: トップレベル ${ir.menu.items.length} 件 / 項目 ${countMenuItems(ir.menu.items)} 件 / アクセラレータ ${ir.menu.accelerators.length} 件を読み取りました。Godot のメニューとしては出力しません（report/menu.json）`,
+      `- メニューバー: トップレベル ${ir.menu.items.length} 件 / 項目 ${countMenuItems(ir.menu.items)} 件 / アクセラレータ ${ir.menu.accelerators.length} 件を Godot の MenuBar として全フレームに出力し、MENUSELECTED と MENU* 条件/アクションを実行します（report/menu.json）`,
     );
   }
   if (ir.behaviours !== undefined && ir.behaviours.length > 0) {
     const withEvents = ir.behaviours.filter((behaviour) => behaviour.hasEventBlock);
     const linesWithEvents = withEvents.reduce((sum, behaviour) => sum + behaviour.eventCount, 0);
+    const behaviourAnalysis = eventAnalysis.behaviours ?? [];
+    const executableLines = behaviourAnalysis.reduce(
+      (sum, behaviour) => sum + behaviour.stats.executableLines,
+      0,
+    );
+    const executableBehaviours = behaviourAnalysis.filter(
+      (behaviour) => behaviour.stats.executableLines > 0,
+    ).length;
     lines.push(
-      `- 振る舞い: ${ir.behaviours.length} 件（イベントプログラム付き ${withEvents.length} 件、${linesWithEvents} 行）。解析だけ行い、実行はしません（report/events.json の behaviours）`,
+      `- 振る舞い: ${ir.behaviours.length} 件（イベントプログラム付き ${withEvents.length} 件、${linesWithEvents} 行のうち ${executableLines} 行を ${executableBehaviours} 件の振る舞いで所有者インスタンスごとに実行）。未対応の条件/アクションは行単位で report/events.json に記録します`,
     );
   }
   lines.push(`- 検証: ${VERIFICATION_LABELS.ja[verification.godot]}`);

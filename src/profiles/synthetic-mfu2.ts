@@ -619,6 +619,8 @@ export interface SyntheticEventObjectSpec {
   readonly itemType: number;
   readonly name: string;
   readonly typeName: string;
+  /** Event-object flags; 0x0001 marks a behavior's owning object. */
+  readonly flags?: number;
   readonly frameHandle?: number;
   readonly instanceHandle?: number;
   readonly systemQualifier?: number;
@@ -791,7 +793,7 @@ export function buildSyntheticEventArea(options: {
     objectsWriter.u16(object.itemType);
     objectsWriter.cstring(object.name, unicode);
     objectsWriter.cstring(object.typeName, unicode);
-    objectsWriter.u16(0); // flags
+    objectsWriter.u16(object.flags ?? 0);
     if (object.objectType === 1) {
       objectsWriter.u32(object.frameHandle ?? 0);
       objectsWriter.u32(object.instanceHandle ?? 0xffffffff);

@@ -31,6 +31,7 @@ import {
   syntheticTestJpeg,
   syntheticTestWav,
 } from '../src/profiles/synthetic-mfu2.ts';
+import type { RuntimeMenuItem } from '../src/godot/menu-data.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const FIXTURE_JSON = join(ROOT, 'fixtures', 'demo-project.json');
@@ -85,6 +86,26 @@ interface GodotNode {
   readonly color?: readonly [number, number, number, number];
   readonly offsetRight?: number;
   readonly offsetBottom?: number;
+  readonly menuBar?: GodotMenuBar;
+}
+
+interface GodotMenuItem {
+  readonly text: string;
+  readonly id: number;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly separator: boolean;
+  readonly accelerator: number;
+  readonly submenu?: string;
+  readonly children?: readonly GodotMenuItem[];
+}
+
+interface GodotMenuBar {
+  readonly menus: readonly {
+    readonly title: string;
+    readonly disabled: boolean;
+    readonly items: readonly GodotMenuItem[];
+  }[];
 }
 
 interface GodotDump {
@@ -92,6 +113,110 @@ interface GodotDump {
   readonly textures: Record<string, { width: number; height: number; samples: number[][] }>;
   readonly audio: Record<string, { class: string; length: number }>;
   readonly errors: string[];
+}
+
+const MENU_ACCEL_CTRL = 268435456;
+const MENU_ACCEL_ALT = 67108864;
+const MENU_ACCEL_SHIFT = 33554432;
+
+function expectedMenuAccelerator(item: RuntimeMenuItem): number {
+  const accelerator = item.accelerator;
+  if (accelerator === undefined) return 0;
+  return (
+    accelerator.key |
+    (accelerator.ctrl ? MENU_ACCEL_CTRL : 0) |
+    (accelerator.alt ? MENU_ACCEL_ALT : 0) |
+    (accelerator.shift ? MENU_ACCEL_SHIFT : 0)
+  );
+}
+
+function compareMenuItems(
+  problems: string[],
+  label: string,
+  actual: readonly GodotMenuItem[],
+  expected: readonly RuntimeMenuItem[],
+): void {
+  if (actual.length !== expected.length) {
+    problems.push(
+      `${label}: expected ${expected.length} menu item(s), Godot has ${actual.length}`,
+    );
+    return;
+  }
+  for (const [index, wanted] of expected.entries()) {
+    const found = actual[index];
+    if (found === undefined) continue;
+    const path = `${label}/item${index + 1}`;
+    if (wanted.separator === true) {
+      if (!found.separator) problems.push(`${path}: expected a separator`);
+      continue;
+    }
+    if (found.separator) {
+      problems.push(`${path}: unexpected separator`);
+      continue;
+    }
+    if (found.text !== (wanted.label ?? '')) {
+      problems.push(
+        `${path}: expected text ${JSON.stringify(wanted.label ?? '')}, got ${JSON.stringify(found.text)}`,
+      );
+    }
+    if ((wanted.disabled === true) !== found.disabled) {
+      problems.push(
+        `${path}: expected disabled=${String(wanted.disabled === true)} but Godot reports ${String(found.disabled)}`,
+      );
+    }
+    if (wanted.children !== undefined && wanted.children.length > 0) {
+      if (found.submenu === undefined) {
+        problems.push(`${path}: expected a submenu`);
+      } else {
+        compareMenuItems(problems, path, found.children ?? [], wanted.children);
+      }
+      continue;
+    }
+    if (wanted.id !== undefined && found.id !== wanted.id) {
+      problems.push(`${path}: expected id ${wanted.id}, got ${found.id}`);
+    }
+    if ((wanted.checked === true) !== found.checked) {
+      problems.push(
+        `${path}: expected checked=${String(wanted.checked === true)} but Godot reports ${String(found.checked)}`,
+      );
+    }
+    const accelerator = expectedMenuAccelerator(wanted);
+    if (found.accelerator !== accelerator) {
+      problems.push(
+        `${path}: expected accelerator ${accelerator}, got ${found.accelerator}`,
+      );
+    }
+  }
+}
+
+function compareMenuBar(
+  problems: string[],
+  label: string,
+  actual: GodotMenuBar,
+  expected: readonly RuntimeMenuItem[],
+): void {
+  if (actual.menus.length !== expected.length) {
+    problems.push(
+      `${label}: expected ${expected.length} top-level menu(s), Godot has ${actual.menus.length}`,
+    );
+    return;
+  }
+  for (const [index, wanted] of expected.entries()) {
+    const found = actual.menus[index];
+    if (found === undefined) continue;
+    const path = `${label}/menu${index + 1}`;
+    if (found.title !== (wanted.label ?? '')) {
+      problems.push(
+        `${path}: expected title ${JSON.stringify(wanted.label ?? '')}, got ${JSON.stringify(found.title)}`,
+      );
+    }
+    if ((wanted.disabled === true) !== found.disabled) {
+      problems.push(
+        `${path}: expected disabled=${String(wanted.disabled === true)} but Godot reports ${String(found.disabled)}`,
+      );
+    }
+    compareMenuItems(problems, path, found.items, wanted.children ?? []);
+  }
 }
 
 function fail(message: string): never {
@@ -341,6 +466,11 @@ interface RuntimeInfoExpectation {
   readonly inputEnabled?: readonly boolean[];
   readonly playerNames?: readonly string[];
   readonly windowRequests?: readonly { readonly kind: string; readonly value: number }[];
+  readonly menu?: {
+    readonly checked: readonly number[];
+    readonly disabled: readonly number[];
+    readonly visible: boolean;
+  };
 }
 
 interface AcceptanceCase {
@@ -351,6 +481,8 @@ interface AcceptanceCase {
   readonly runtimeInfoExpectation?: RuntimeInfoExpectation;
   /** Let GOLEVEL really switch scenes; the verification reads the target frame. */
   readonly allowSceneSwitch?: boolean;
+  /** Select this menu command through the generated PopupMenu signal. */
+  readonly menuCommand?: number;
   readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
   readonly textureExpectations?: readonly {
     readonly texturePath: string;
@@ -424,6 +556,19 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     problems.push('res://main.tscn: scene was not loaded');
   }
 
+  const menuFile = outcome.files.find((file) => file.path === 'game/custom/ui/menu.json');
+  if (menuFile !== undefined) {
+    const menuData = JSON.parse(new TextDecoder().decode(menuFile.bytes)) as {
+      readonly items: readonly RuntimeMenuItem[];
+    };
+    for (const [scenePath, nodes] of Object.entries(dump.scenes)) {
+      for (const node of nodes) {
+        if (node.menuBar === undefined) continue;
+        compareMenuBar(problems, `${scenePath} ${node.path}`, node.menuBar, menuData.items);
+      }
+    }
+  }
+
   if (testCase.pixelReference !== undefined) {
     const asset = testCase.pixelReference.ir.assets[testCase.pixelReference.assetIndex];
     if (asset !== undefined && asset.kind === 'image') {
@@ -493,6 +638,11 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     const frames = Array.isArray(parsedEvents.frames) ? parsedEvents.frames : [];
     if (frames.length === 0) problems.push('events.json contains no runtime frames');
     writeFileSync(join(projectDir, 'verify_events.gd'), readFileSync(VERIFY_EVENTS_SOURCE, 'utf8'));
+    const eventArguments: string[] = [];
+    if (testCase.allowSceneSwitch === true) eventArguments.push('--allow-scene-switch');
+    if (testCase.menuCommand !== undefined) {
+      eventArguments.push(`--menu-command=${testCase.menuCommand}`);
+    }
     const eventRun = runGodot(
       [
         '--headless',
@@ -500,7 +650,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
         projectDir,
         '--script',
         'res://verify_events.gd',
-        ...(testCase.allowSceneSwitch ? ['--', '--allow-scene-switch'] : []),
+        ...(eventArguments.length === 0 ? [] : ['--', ...eventArguments]),
       ],
       `${label}: godot event runtime`,
     );
@@ -532,6 +682,11 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           inputEnabled?: unknown;
           playerNames?: unknown;
           windowRequests?: unknown;
+          menu?: {
+            checked?: unknown;
+            disabled?: unknown;
+            visible?: unknown;
+          };
         };
       }[];
     };
@@ -696,6 +851,24 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
         if (JSON.stringify(info.windowRequests) !== JSON.stringify(infoExpectation.windowRequests)) {
           problems.push(
             `runtime window requests: expected ${JSON.stringify(infoExpectation.windowRequests)}, got ${JSON.stringify(info.windowRequests)}`,
+          );
+        }
+      }
+      if (infoExpectation.menu !== undefined) {
+        const actualMenu = info.menu ?? {};
+        if (JSON.stringify(actualMenu.checked) !== JSON.stringify(infoExpectation.menu.checked)) {
+          problems.push(
+            `runtime menu checked ids: expected ${JSON.stringify(infoExpectation.menu.checked)}, got ${JSON.stringify(actualMenu.checked)}`,
+          );
+        }
+        if (JSON.stringify(actualMenu.disabled) !== JSON.stringify(infoExpectation.menu.disabled)) {
+          problems.push(
+            `runtime menu disabled ids: expected ${JSON.stringify(infoExpectation.menu.disabled)}, got ${JSON.stringify(actualMenu.disabled)}`,
+          );
+        }
+        if (Boolean(actualMenu.visible) !== infoExpectation.menu.visible) {
+          problems.push(
+            `runtime menu visibility: expected ${String(infoExpectation.menu.visible)}, got ${String(actualMenu.visible)}`,
           );
         }
       }
@@ -923,6 +1096,196 @@ async function main(): Promise<void> {
     label: 'synthetic-mfu2',
     outcome: synthetic,
     audioExpectation: [{ kind: 'playSample', path: 'res://assets/audio/a_0001.wav' }],
+  });
+
+  // Menu bar + behavior-embedded events: the menu selection comes through the
+  // generated PopupMenu signal, changes an alterable value and the menu state.
+  // The behavior program runs once per owner instance; its event-object name is
+  // stale and only its "this object" flag identifies the owner.
+  const menuEventArea = buildSyntheticEventArea({
+    events: [
+      {
+        conditions: [
+          { objectType: -1, id: -14, parameters: [{ code: 48, int: 1010 }] },
+          { objectType: -1, id: -17, parameters: [{ code: 48, int: 1013 }] },
+          { objectType: -1, id: -18, parameters: [{ code: 48, int: 1011 }] },
+          { objectType: -1, id: -19 },
+        ],
+        actions: [
+          {
+            objectType: 2,
+            id: 31,
+            objectInfo: 0,
+            parameters: [
+              { code: 50, short: 0 },
+              { code: 22, comparison: 0, literal: 42 },
+            ],
+          },
+          { objectType: -1, id: 10, parameters: [{ code: 48, int: 1011 }] },
+          { objectType: -1, id: 9, parameters: [{ code: 48, int: 1012 }] },
+          { objectType: -1, id: 12 },
+          { objectType: -1, id: 13 },
+        ],
+      },
+    ],
+    eventObjects: [
+      {
+        handle: 0,
+        objectType: 1,
+        itemType: 2,
+        name: 'Logic',
+        typeName: 'sprite',
+        frameHandle: 1,
+      },
+    ],
+  });
+  const menuBehaviourProgram = buildSyntheticGlobalEventArea({
+    events: [
+      {
+        conditions: [{ objectType: -1, id: -1 }],
+        actions: [
+          {
+            objectType: 2,
+            id: 31,
+            objectInfo: 0,
+            parameters: [
+              { code: 50, short: 1 },
+              { code: 22, comparison: 0, literal: 7 },
+            ],
+          },
+        ],
+      },
+      {
+        conditions: [
+          { objectType: -1, id: -14, parameters: [{ code: 48, int: 1010 }] },
+        ],
+        actions: [
+          {
+            objectType: 2,
+            id: 31,
+            objectInfo: 0,
+            parameters: [
+              { code: 50, short: 2 },
+              { code: 22, comparison: 0, literal: 99 },
+            ],
+          },
+        ],
+      },
+      {
+        conditions: [{ objectType: -1, id: -1 }],
+        actions: [
+          {
+            objectType: 2,
+            id: 76,
+            objectInfo: 0,
+            parameters: [
+              {
+                code: 45,
+                comparison: 0,
+                expressionTokens: [{ objectType: -1, id: 3, value: 'LoopA' }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        conditions: [
+          {
+            objectType: 2,
+            id: -41,
+            objectInfo: 0,
+            parameters: [
+              {
+                code: 45,
+                comparison: 0,
+                expressionTokens: [{ objectType: -1, id: 3, value: 'LoopA' }],
+              },
+            ],
+          },
+        ],
+        actions: [
+          {
+            objectType: 2,
+            id: 31,
+            objectInfo: 0,
+            parameters: [
+              { code: 50, short: 3 },
+              { code: 22, comparison: 0, literal: 5 },
+            ],
+          },
+        ],
+      },
+    ],
+    eventObjects: [
+      {
+        handle: 0,
+        objectType: 2,
+        itemType: 2,
+        name: 'StaleOwnerName',
+        typeName: 'sprite',
+        flags: 1,
+      },
+    ],
+  });
+  const menuBehaviour = await convertMfu2Document(
+    buildSyntheticMfu2({
+      menu: {
+        items: [
+          {
+            flags: 0x0090,
+            name: '&File',
+            children: [
+              { flags: 0, id: 1010, name: '&Open\tCtrl+O' },
+              { flags: 0, id: 0, name: '' },
+              { flags: 0x0008, id: 1013, name: '&Initially checked' },
+              { flags: 0x0001, id: 1014, name: '&Initially disabled' },
+              { flags: 0, id: 1012, name: '&Disable me' },
+              { flags: 0x0080, id: 1011, name: '&Check me' },
+            ],
+          },
+        ],
+        accelerators: [{ shift: 0x09, key: 79, command: 1010 }],
+      },
+      frames: [
+        {
+          handle: 1,
+          name: 'Menu and behavior',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 1,
+              name: 'Logic',
+              behaviours: [{ name: 'Test behavior', data: menuBehaviourProgram }],
+            },
+          ],
+          instances: [
+            { objectHandle: 1, x: 10, y: 20 },
+            { objectHandle: 1, x: 30, y: 40 },
+          ],
+          eventsBytes: menuEventArea,
+        },
+      ],
+    }),
+    { demo: false },
+  );
+  if (!menuBehaviour.ok) {
+    fail(`synthetic menu/behavior failed: ${JSON.stringify(menuBehaviour.issues)}`);
+  }
+  cases.push({
+    label: 'synthetic-menu-behaviour',
+    outcome: menuBehaviour,
+    menuCommand: 1010,
+    runtimeExpectation: [
+      { instanceId: 'frame:1/instance:1', vars: { '0': 42, '1': 7, '2': 99, '3': 5 } },
+      { instanceId: 'frame:1/instance:2', vars: { '0': 42, '1': 7, '2': 99, '3': 5 } },
+    ],
+    runtimeInfoExpectation: {
+      menu: { checked: [1011, 1013], disabled: [1012, 1014], visible: false },
+    },
   });
 
   // Project-level global events: one line sets alterable value 0 of the

@@ -9,10 +9,14 @@ extends SceneTree
 
 const FRAMES := 6
 var _allow_scene_switch := false
+var _menu_command := -1
 
 
 func _initialize() -> void:
 	_allow_scene_switch = OS.get_cmdline_user_args().has("--allow-scene-switch")
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--menu-command="):
+			_menu_command = int(argument.substr("--menu-command=".length()))
 	var packed: Variant = load("res://main.tscn")
 	if packed == null or not (packed is PackedScene):
 		_finish({"errors": ["main.tscn did not load"], "runtimes": []})
@@ -52,9 +56,25 @@ func _run(instance: Node) -> void:
 			(buttons[0] as BaseButton).pressed.emit()
 			for _index in range(2):
 				await process_frame
+	var menu_error := ""
+	if _menu_command > 0:
+		# Exercise the generated MenuBar the way a user selection does: the
+		# PopupMenu id_pressed signal is what the menu runtime connects to.
+		var menu_root: Node = instance
+		if _allow_scene_switch and current_scene != null:
+			menu_root = current_scene
+		var popup := _find_popup_with_item(menu_root, _menu_command)
+		if popup == null:
+			menu_error = "menu command %d was not found in a PopupMenu" % _menu_command
+		else:
+			popup.id_pressed.emit(_menu_command)
+			for _index in range(2):
+				await process_frame
 	var result := {"errors": [], "runtimes": []}
 	if switch_error != "":
 		result["errors"].append(switch_error)
+	if menu_error != "":
+		result["errors"].append(menu_error)
 	var runtimes: Array = []
 	_find_runtimes(scene_root, runtimes)
 	for runtime in runtimes:
@@ -95,6 +115,16 @@ func _find_buttons(node: Node, out: Array) -> void:
 		out.append(node)
 	for child in node.get_children():
 		_find_buttons(child, out)
+
+
+func _find_popup_with_item(node: Node, id: int) -> PopupMenu:
+	if node is PopupMenu and (node as PopupMenu).get_item_index(id) >= 0:
+		return node as PopupMenu
+	for child in node.get_children():
+		var found := _find_popup_with_item(child, id)
+		if found != null:
+			return found
+	return null
 
 
 func _finish(result: Dictionary) -> void:

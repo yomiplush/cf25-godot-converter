@@ -51,6 +51,8 @@ export interface ProjectIR {
 export interface BehaviourIR {
   readonly id: string;
   readonly ownerDefinitionId: string;
+  /** Frame that owns the owner definition, when known. */
+  readonly frameId?: string;
   readonly name: string;
   readonly dataSize: number;
   readonly hasEventBlock: boolean;
@@ -61,6 +63,19 @@ export interface BehaviourIR {
   readonly eventsRead: boolean;
   readonly truncated: boolean;
   readonly tags: readonly string[];
+  /**
+   * Decoded event lines. Event ids are prefixed with the behavior id so event
+   * modifier state (ONCE/NOTALWAYS/REPEAT) cannot collide with frame events.
+   */
+  readonly events?: readonly EventIR[];
+  /**
+   * Behavior event shortcuts. Bit 0 of `flags` marks the shortcut that
+   * represents the owning object; it does not necessarily carry the owner's
+   * name because Fusion copies behavior programs between objects.
+   */
+  readonly eventObjects?: readonly GlobalEventObjectIR[];
+  /** Qualifier/group targets resolved inside the owner's frame. */
+  readonly eventQualifiers?: readonly GlobalEventQualifierIR[];
 }
 
 /** A `SJBO` entry: an object shortcut or qualifier used by global events. */
@@ -72,6 +87,11 @@ export interface GlobalEventObjectIR {
   readonly itemType: number;
   readonly name: string;
   readonly typeName: string;
+  /**
+   * Event-object flags. A behavior program's bit 0 (0x0001) marks the
+   * shortcut that means "this object", i.e. the behavior's owner.
+   */
+  readonly flags?: number;
   readonly frameHandle?: number;
   readonly instanceHandle?: number;
   readonly systemQualifier?: number;

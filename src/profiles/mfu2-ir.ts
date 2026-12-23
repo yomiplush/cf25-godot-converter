@@ -32,6 +32,7 @@ import type {
   EventParameterIR,
   EventPositionIR,
   FrameIR,
+  GlobalEventObjectIR,
   GlobalEventQualifierIR,
   GlobalEventsIR,
   ImageAssetIR,
@@ -67,7 +68,9 @@ import type {
 } from './mfu2-events.ts';
 import type {
   AudioRecord,
+  BehaviourRecord,
   FontRecord,
+  FrameRecord,
   ImageRecord,
   Mfu2Project,
   ObjectRecord,
@@ -78,6 +81,18 @@ export interface PreservedBlock {
   readonly path: string;
   readonly bytes: Uint8Array;
   readonly sourceId: string;
+}
+
+/** A behavior blob collected while frames are converted, before target resolution. */
+interface PendingBehaviourProgram {
+  readonly id: string;
+  readonly ownerDefinitionId: string;
+  readonly ownerObject: ObjectRecord;
+  readonly frameId: string;
+  readonly frame: FrameRecord;
+  readonly record: BehaviourRecord;
+  readonly name: string;
+  readonly dataSize: number;
 }
 
 export interface Mfu2Conversion {
@@ -385,7 +400,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   const paletteByImage = new Map<number, { signature: string; warned: boolean }>();
   const decodedImageCache: DecodedImageCache = new Map();
   const definitions: DefinitionIR[] = [];
-  const behaviours: BehaviourIR[] = [];
+  const pendingBehaviours: PendingBehaviourProgram[] = [];
   const behaviourRawPaths = new Map<string, string>();
   let behaviourFileIndex = 0;
   const instances: InstanceIR[] = [];
@@ -452,7 +467,6 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       const definition = definitionByObjectHandle.get(object.handle);
       if (definition === undefined) continue;
       for (const [behaviourIndex, behaviour] of object.behaviours.entries()) {
-        const block = behaviour.eventBlock;
         const behaviourId = `${definition.id}/behaviour:${behaviourIndex + 1}`;
         behaviourFileIndex += 1;
         const rawPath = `game/custom/events/behaviours/${String(behaviourFileIndex).padStart(4, '0')}.bin`;
@@ -462,21 +476,15 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
           bytes: bytes.subarray(behaviour.offset, behaviour.offset + behaviour.dataSize),
           sourceId: behaviourId,
         });
-        behaviours.push({
+        pendingBehaviours.push({
           id: behaviourId,
           ownerDefinitionId: definition.id,
+          ownerObject: object,
+          frameId,
+          frame,
+          record: behaviour,
           name: behaviour.name,
           dataSize: behaviour.dataSize,
-          hasEventBlock: block !== undefined,
-          eventCount: block?.events.length ?? 0,
-          conditionCount:
-            block?.events.reduce((sum, event) => sum + event.conditions.length, 0) ?? 0,
-          actionCount:
-            block?.events.reduce((sum, event) => sum + event.actions.length, 0) ?? 0,
-          eventObjectCount: block?.eventObjects.length ?? 0,
-          eventsRead: block?.eventsRead === true,
-          truncated: block?.truncated === true,
-          tags: block?.tags ?? [],
         });
       }
     }
@@ -626,6 +634,20 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     });
   }
 
+  // Behavior programs are object-scoped: resolve their shortcuts inside the
+  // frame that owns the behavior. Their qualifier groups take ids after the
+  // frame event handles; the global program is converted afterwards so its
+  // synthetic groups cannot collide.
+  const behaviourResult = convertBehaviourPrograms(
+    pendingBehaviours,
+    definitionIdsByFrame,
+    maxFrameQualifierId + 1,
+  );
+  const behaviours = behaviourResult.behaviours;
+  if (behaviourResult.nextQualifierId - 1 > maxFrameQualifierId) {
+    maxFrameQualifierId = behaviourResult.nextQualifierId - 1;
+  }
+
   // Global events are shared by every frame. Their shortcut table is resolved
   // against all frames: a global object exists in each frame under the same
   // name and type, so all matching frame-scoped definitions go into one target
@@ -657,21 +679,26 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       ),
     );
   }
-  if (project.menu !== null) {
+  // Menus are emitted as Godot MenuBar nodes and their MENU* event conditions
+  // and actions are executed; no wholesale menu warning remains. Menu images
+  // (CMenuImage) are an undocumented structure and are still not emitted.
+  if (project.menu !== null && project.menu.images.length > 0) {
     issues.push(
       issue(
         'W_UNSUPPORTED_ELEMENT',
-        { count: countMenuItems(project.menu.items), element: 'menu-bar' },
+        { count: project.menu.images.length, element: 'menu-images' },
         { sourceId: 'mfa:menu' },
       ),
     );
   }
-  const behaviourEventPrograms = behaviours.filter((behaviour) => behaviour.hasEventBlock).length;
-  if (behaviourEventPrograms > 0) {
+  const unreadBehaviourPrograms = behaviours.filter(
+    (behaviour) => behaviour.hasEventBlock && !behaviour.eventsRead,
+  ).length;
+  if (unreadBehaviourPrograms > 0) {
     issues.push(
       issue(
         'W_UNSUPPORTED_ELEMENT',
-        { count: behaviourEventPrograms, element: 'behaviour-events' },
+        { count: unreadBehaviourPrograms, element: 'behaviour-events-not-read' },
         { sourceId: 'mfa:behaviours' },
       ),
     );
@@ -778,6 +805,9 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
   };
   const analysis = analyzeProjectEvents(ir);
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
+  const analysisByBehaviour = new Map(
+    (analysis.behaviours ?? []).map((behaviour) => [behaviour.behaviourId, behaviour]),
+  );
   let framesWithoutExecutableEvents = 0;
   for (const [frameIndex, frame] of project.frames.entries()) {
     const frameAnalysis = analysisByFrame.get(frames[frameIndex]?.id ?? '');
@@ -829,6 +859,24 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       );
     }
   }
+  for (const behaviour of analysis.behaviours ?? []) {
+    for (const summary of behaviour.unsupported) {
+      issues.push(
+        issue(
+          summary.kind === 'condition'
+            ? 'W_EVENT_CONDITION_UNSUPPORTED'
+            : 'W_EVENT_ACTION_UNSUPPORTED',
+          {
+            objectType: summary.objectType,
+            id: summary.id,
+            count: summary.count,
+            reason: summary.reason,
+          },
+          { sourceId: behaviour.behaviourId },
+        ),
+      );
+    }
+  }
   const globalReport = {
     eventsRead: project.globalEvents.eventsRead,
     truncated: project.globalEvents.truncated,
@@ -840,6 +888,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
       itemType: object.itemType,
       name: object.name,
       typeName: object.typeName,
+      ...(object.flags === undefined || object.flags === 0 ? {} : { flags: object.flags }),
       ...(object.frameHandle === undefined ? {} : { frameHandle: object.frameHandle }),
       ...(object.instanceHandle === undefined ? {} : { instanceHandle: object.instanceHandle }),
       ...(object.systemQualifier === undefined ? {} : { systemQualifier: object.systemQualifier }),
@@ -894,7 +943,18 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     global: globalReport,
     behaviours: (ir.behaviours ?? []).map((behaviour) => {
       const rawPath = behaviourRawPaths.get(behaviour.id);
-      return rawPath === undefined ? behaviour : { ...behaviour, rawPath };
+      const behaviourAnalysis = analysisByBehaviour.get(behaviour.id);
+      return {
+        ...behaviour,
+        ...(rawPath === undefined ? {} : { rawPath }),
+        ...(behaviourAnalysis === undefined
+          ? {}
+          : {
+              stats: behaviourAnalysis.stats,
+              unsupported: behaviourAnalysis.unsupported,
+              events: renderEventEntries(behaviour.events ?? [], behaviourAnalysis.lines),
+            }),
+      };
     }),
   };
   const reports = [
@@ -986,7 +1046,7 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
               `${JSON.stringify(
                 {
                   schemaVersion: 1,
-                  note: 'The CMenuBar / CMenuItem / CAccel structure is decoded and listed here. The menu is not emitted as a Godot MenuBar because menu commands and the MENU* conditions/actions are not implemented.',
+                  note: 'The CMenuBar / CMenuItem / CAccel structure is decoded and listed here. Every frame scene emits a Godot MenuBar built from this tree (runtime/menu_runtime.gd + custom/ui/menu.json). MENUSELECTED, MENUCHECKED, MENUENABLED, MENUVISIBLE and the MENU* actions address these menu ids; menu images (CMenuImage) remain unmapped.',
                   counts: {
                     topLevelItems: project.menu.items.length,
                     items: countMenuItems(project.menu.items),
@@ -994,6 +1054,11 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
                   },
                   windowMenuIndex: project.menu.windowMenuIndex,
                   images: project.menu.images,
+                  emitted: {
+                    nodes: 'MenuLayer/MenuBar in every frame scene',
+                    runtimeScript: 'res://runtime/menu_runtime.gd',
+                    data: 'res://custom/ui/menu.json',
+                  },
                   items: project.menu.items,
                   accelerators: project.menu.accelerators,
                 },
@@ -1794,6 +1859,141 @@ function convertEventItem(
  * and is emitted as a target group. The runtime only finds instances in the
  * current frame.
  */
+/**
+ * Converts behavior-embedded event programs. The event program belongs to the
+ * object definition that stored it; its shortcut table is resolved inside the
+ * owner's frame. The shortcut whose flags bit 0 is set is "this object" (the
+ * owner) even when its stored name is stale, which happens when Fusion copies
+ * a behavior between objects. Qualifier groups, and shortcuts that match
+ * several objects, become synthetic target groups.
+ */
+function convertBehaviourPrograms(
+  pending: readonly PendingBehaviourProgram[],
+  definitionIdsByFrame: ReadonlyMap<string, ReadonlyMap<number, string>>,
+  firstQualifierId: number,
+): { behaviours: BehaviourIR[]; nextQualifierId: number } {
+  let nextQualifierId = firstQualifierId;
+  const behaviours: BehaviourIR[] = [];
+  for (const entry of pending) {
+    const block = entry.record.eventBlock;
+    const objectIdByHandle = definitionIdsByFrame.get(entry.frameId);
+    const eventQualifiers: GlobalEventQualifierIR[] = [];
+    const targets = new Map<number, EventTargetResolution>();
+    const allocateQualifier = (
+      name: string,
+      itemType: number,
+      qualifier: number,
+      definitionIds: readonly string[],
+    ): number | undefined => {
+      if (nextQualifierId > 0xffff) return undefined;
+      const id = nextQualifierId;
+      nextQualifierId += 1;
+      eventQualifiers.push({ id, qualifier, name, itemType, definitionIds });
+      return id;
+    };
+    const objectsFor = (predicate: (object: ObjectRecord) => boolean): string[] => {
+      const result: string[] = [];
+      for (const object of entry.frame.objects) {
+        if (!predicate(object)) continue;
+        const id = objectIdByHandle?.get(object.handle);
+        if (id === undefined || result.includes(id)) continue;
+        result.push(id);
+      }
+      return result;
+    };
+    for (const record of block?.eventObjects ?? []) {
+      let target: EventTargetResolution | undefined;
+      if (((record.flags ?? 0) & 0x0001) !== 0) {
+        target = { definitionId: entry.ownerDefinitionId };
+      } else if (record.objectType === 3) {
+        const definitions = objectsFor(
+          (object) =>
+            object.type === record.itemType &&
+            record.systemQualifier !== undefined &&
+            object.qualifiers.includes(record.systemQualifier),
+        );
+        const qualifierId = allocateQualifier(
+          record.name,
+          record.itemType,
+          record.systemQualifier ?? 0,
+          definitions,
+        );
+        target =
+          qualifierId === undefined ? undefined : { definitionIds: definitions, qualifierId };
+      } else if (record.objectType === 1) {
+        if (record.frameHandle !== undefined) {
+          const id = objectIdByHandle?.get(record.frameHandle);
+          if (id !== undefined) target = { definitionId: id };
+        }
+      } else {
+        let definitions = objectsFor(
+          (object) => object.type === record.itemType && object.name === record.name,
+        );
+        if (
+          definitions.length === 0 &&
+          record.name === entry.ownerObject.name &&
+          record.itemType === entry.ownerObject.type
+        ) {
+          definitions = [entry.ownerDefinitionId];
+        }
+        if (definitions.length === 1 && definitions[0] !== undefined) {
+          target = { definitionId: definitions[0] };
+        } else if (definitions.length > 1) {
+          const qualifierId = allocateQualifier(
+            record.name,
+            record.itemType,
+            record.systemQualifier ?? record.handle % 65536,
+            definitions,
+          );
+          target =
+            qualifierId === undefined ? undefined : { definitionIds: definitions, qualifierId };
+        }
+      }
+      if (target !== undefined) targets.set(record.handle, target);
+    }
+    const resolve: EventTargetResolver = (handle) =>
+      handle === undefined ? undefined : targets.get(handle);
+    const events =
+      block !== undefined && block.eventsRead
+        ? block.events.map((event, eventIndex) =>
+            convertEvent(event, eventIndex, entry.id, resolve),
+          )
+        : undefined;
+    const eventObjects: GlobalEventObjectIR[] = (block?.eventObjects ?? []).map((record) => ({
+      handle: record.handle,
+      objectType: record.objectType,
+      itemType: record.itemType,
+      name: record.name,
+      typeName: record.typeName,
+      ...(record.flags === undefined || record.flags === 0 ? {} : { flags: record.flags }),
+      ...(record.frameHandle === undefined ? {} : { frameHandle: record.frameHandle }),
+      ...(record.instanceHandle === undefined ? {} : { instanceHandle: record.instanceHandle }),
+      ...(record.systemQualifier === undefined ? {} : { systemQualifier: record.systemQualifier }),
+    }));
+    behaviours.push({
+      id: entry.id,
+      ownerDefinitionId: entry.ownerDefinitionId,
+      frameId: entry.frameId,
+      name: entry.name,
+      dataSize: entry.dataSize,
+      hasEventBlock: block !== undefined,
+      eventCount: block?.events.length ?? 0,
+      conditionCount:
+        block?.events.reduce((sum, event) => sum + event.conditions.length, 0) ?? 0,
+      actionCount:
+        block?.events.reduce((sum, event) => sum + event.actions.length, 0) ?? 0,
+      eventObjectCount: block?.eventObjects.length ?? 0,
+      eventsRead: block?.eventsRead === true,
+      truncated: block?.truncated === true,
+      tags: block?.tags ?? [],
+      ...(events === undefined || events.length === 0 ? {} : { events }),
+      ...(eventObjects.length === 0 ? {} : { eventObjects }),
+      ...(eventQualifiers.length === 0 ? {} : { eventQualifiers }),
+    });
+  }
+  return { behaviours, nextQualifierId };
+}
+
 function convertGlobalEvents(
   project: Mfu2Project,
   definitionIdsByFrame: ReadonlyMap<string, ReadonlyMap<number, string>>,
@@ -1863,6 +2063,7 @@ function convertGlobalEvents(
       itemType: record.itemType,
       name: record.name,
       typeName: record.typeName,
+      ...(record.flags === undefined || record.flags === 0 ? {} : { flags: record.flags }),
       ...(record.frameHandle === undefined ? {} : { frameHandle: record.frameHandle }),
       ...(record.instanceHandle === undefined ? {} : { instanceHandle: record.instanceHandle }),
       ...(record.systemQualifier === undefined ? {} : { systemQualifier: record.systemQualifier }),

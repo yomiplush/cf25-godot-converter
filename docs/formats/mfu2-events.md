@@ -93,7 +93,10 @@ EvOb handle（`id`）、qualifier id、名前、itemType、メンバー定義 ID
 
 条件・アクションの後ろにはパラメータが `UInt16 size, UInt16 code` の包みで並ぶ。
 式を持つ code では、包みの中身が `Int16 comparison` + CExpression の列で、
-`objectType == 0` かつ `id == 0` で終端する。
+`objectType == 0` かつ `id == 0` で終端する。一部の Fusion ビルドが振る舞いイベントに書く
+パラメータは、この終端の後ろに宣言サイズの範囲でゼロを詰める（実測 18 バイト）。リーダーは
+残りがすべて 0 のときだけ詰め物として許容し、0 以外のデータが残れば従来どおり
+`parametersTruncated` にする。
 
 式トークン（CExpression）は `Int16 objectType, Int16 id, UInt16 dataSize` で始まる。
 `objectType == -1` は組み込み式で、`id` が式の種類。`objectType > 0` または `-7` では
@@ -225,6 +228,11 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 37:-27 | 拡張オブジェクトのアルテラブル値比較 | 汎用 id。Move Safely 2 など |
 | 37:-25 / 37:-24 | 拡張オブジェクトのフラグ | 汎用 id |
 | 37:-81 | Move Safely 2 の On Safety | 保護オブジェクトを 1 ステップ動かすたびに発火するトリガー |
+| -1:-14 | MENUSELECTED | メニューコマンド id が選択されたときに発火するトリガー。パース済みメニューに無い id は未対応 |
+| -1:-17 / -1:-18 | MENUCHECKED / MENUENABLED | メニュー項目の checked / enabled 状態。id は MENUSELECTED と同じ |
+| -1:-19 | MENUVISIBLE | メニューバーが表示されているか |
+| 2:-41 | オブジェクトの On loop | 振る舞い内の For Each（2:76）が回す名前つきループ。対象は Active またはそのグループ |
+| -1:-42 | STARTCHILDEVENT | 振る舞いエディタが入れる目印。SKIP だけの行はコメントとして扱う |
 
 対応したアクション:
 
@@ -235,7 +243,11 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | -1:27〜-1:38 | SETVARG / ADDVARG / SUBVARG の int / double 系。パラメータの意味は -1:3〜-1:5 と同じ |
 | -1:19 | SETGLOBALSTRING。code 45 の文字列式をグローバル文字列へ代入する |
 | -1:6 / -1:7 | GRPACTIVATE / GRPDEACTIVATE |
-| -1:14 / -1:15 | STARTLOOP / STOPLOOP。名前は文字列式、回数は式。0 未満は未対応 |
+| -1:8 / -1:9 | MENUACTIVATE / MENUDEACTIVATE。メニュー項目 id の enabled を変更する |
+| -1:10 / -1:11 | MENUCHECK / MENUNCHECK。メニュー項目 id の checked を変更する |
+| -1:12 / -1:13 | MENUSHOW / MENUHIDE。メニューバーの表示を変更する |
+| -1:18 | SENDMENUCMD。メニューコマンド id を MENUSELECTED として発火する（再入は 8 段まで） |
+| -1:14 / -1:15 | STARTLOOP / STOPLOOP。名前は文字列式、回数は式。0 未満は未対応。振る舞い内ではその振る舞いのプログラムのループになる |
 | -3:2 | GOLEVEL。code 26 の short は 0 始まりのフレーム番号、式は 1 始まりとして解釈 |
 | -3:6 | RESTARTLEVEL |
 | -3:7 | CDISPLAY（ディスプレイを指定位置へ中央合わせ。文字列ダイアログではない） |
@@ -271,6 +283,7 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 2:40 | SETFRAME（現在のアニメーションのフレーム index、式・short） |
 | 2:43 | SETDECELERATION（移動状態の記録） |
 | 2:57 / 2:58 | 手前へ / 奥へ |
+| 2:76 | For Each object。対象（Active またはそのグループ）の各インスタンスで、文字列式の名前つきループを回す |
 | 2:59 / 2:60 | MOVE BEFORE / MOVE AFTER（対象オブジェクトを指定） |
 | 7:80 / 7:81 / 7:82 | Counter の設定・加算・減算（動的式） |
 | 4:80 | ASK QUESTION。code 9 の CREATE パラメータから Q&A の定義と位置を解決し、実行時に Q&A インスタンスを作る |
@@ -463,27 +476,51 @@ static 変数は `change_scene_to_file` をまたいで残るため、フレー�
 プロジェクトのメニューバーは `CMenuBar`（ヘッダー 20 バイト + 項目 + アクセラレータ）を読み、
 `MenuBarRecord` → `ProjectIR.menu` → `report/menu.json` に出す。項目はフラグ、必要なら id、
 NUL 終端の UTF-16LE 名、子項目を持つ。`Parent` フラグ（0x0010）が無い項目だけが id を持ち、
-`Footer`（0x0080）で兄弟列の終端を示す。アクセラレータは 8 バイト（shift / key / command）。
-メニューコマンドと MENU 系の条件・アクションは未実装なので、Godot のメニューにはせず
-`W_UNSUPPORTED_ELEMENT`（`menu-bar`）を出して `report/menu.json` に残す。
+`Footer`（0x0080）で兄弟列の終端を示す。追加ラウンドで `CMenuItem` の
+Disabled（0x0001）と Checked（0x0008）を読み、ビルドが各フレームに
+`MenuLayer` / `MenuBar` とトップレベルごとの `PopupMenu` を出すようにした。
+`runtime/menu_runtime.gd` が `custom/ui/menu.json` からタイトル・項目・区切り線・サブメニュー・
+初期 disabled/checked・アクセラレータを構築し、`MENUSELECTED`（トリガー）/
+`MENUCHECKED` / `MENUENABLED` / `MENUVISIBLE` と `MENUACTIVATE` / `MENUDEACTIVATE` /
+`MENUCHECK` / `MENUNCHECK` / `MENUSHOW` / `MENUHIDE` / `SENDMENUCMD` を実行する。
+`CAccel` は WinAPI の fVirt（0x01 仮想キー、0x04 Shift、0x08 Ctrl、0x10 Alt。0x80 は未文書化で
+無視）として Godot の `Key` に写す。メニュー状態は `app_state.gd` の static 変数に置き、
+フレームをまたいで保持する。パース済みメニューに無い id は対象未解決として
+`W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED`（理由 `target`）に残す。
+メニュー画像（`CMenuImage`）は未文書化で出力せず、`W_UNSUPPORTED_ELEMENT`（`menu-images`）を出す。
 
 オブジェクトの COICommon の behavior blob が `KLBE` / `EBLK` で始まる場合は、グローバル
 イベントと同じ CEvent リーダーで読み、`ProjectIR.behaviours` と `report/events.json` の
-`behaviours` に名前・イベント数・条件/アクション数・イベントオブジェクト数・タグ・truncated を
-出す。生データは `game/custom/events/behaviours/NNNN.bin` に保存し、`rawPath` も報告する。
-実行はしないため `W_UNSUPPORTED_ELEMENT`（`behaviour-events`）を出す。`SPRG` /
-`NJBO` / `TYAL` 以降はエディタ用として止める。veterok は 16 件（全件イベントプログラム付き）、
-Platformer Engine は 9 件（全件付き）を読む。
+`behaviours` に名前・イベント数・条件/アクション数・イベントオブジェクト数・タグ・truncated・
+stats・unsupported・events を出す。生データは `game/custom/events/behaviours/NNNN.bin` に
+保存し、`rawPath` も報告する。各 `SJBO` の Flags bit 0（0x0001）は「このオブジェクト」を
+表し、保存された名前が古くても所有者定義へ解決する（実例: veterok の `GR_Giblet` の自己消滅は
+名前が `GR_16blood`）。所有者フレーム内で ObjectType 1 はフレームハンドル、3 は qualifier、
+2 は ItemType と Name の一致で対象を解決し、複数一致は合成 target group にする。実行 JSON に
+`{ ownerDefinitionId, name, program }` を出し、`EventRuntime` はフレーム/グローバルプログラムの
+後に所有者インスタンスごとに 1 回実行する。振る舞い内のグループ id は
+`0x20000000 + index * 0x10000` で分離し、振る舞いの qualifier はフレームの後、グローバルは
+振る舞いの後に採番する。`eventsRead` が false のプログラムは生データを保存し
+`W_UNSUPPORTED_ELEMENT`（`behaviour-events-not-read`）にする。STVE を読めていれば、
+後続の `SPRG` / `NJBO` / `TYAL` で `truncated` になってもイベントは実行する。
+veterok は 16 件（全件イベントプログラム付き、41 行中 17 行が実行可能）、Platformer Engine は
+9 件（全件付き、139 行中 38 行が実行可能）を読む。
 
 未対応・制限:
 
 - `SPRG` / `NJBO` / `TYAL` はエディタ用で、最初の未知タグで読むのを止める。読めたイベントは
   保持し、`W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）を出す。
-- 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは読んでレポートするが、実行はしない
+- 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは所有者インスタンスごとに実行する
   （veterok のフレーム内に 16 個ある）。振る舞いデータの `SPRG` / `NJBO` / `TYAL` 以降は
-  エディタ用として止める。
+  エディタ用として止めるが、STVE を読めていればイベントは実行する。`eventsRead` が false の
+  プログラムだけを `behaviour-events-not-read` にする。
+- 振る舞いのイベント実行順はフレーム/グローバルの後。所有者の複数インスタンスがある場合、
+  所有者参照を持たない行もインスタンスごとに実行する。Fusion 本体の実行順とは照合していない。
+- メニューは出力するが、`CMenuImage` のメニュー画像・項目アイコンは出力しない。トップレベルの
+  Alt+ニーモニックは `&` を除くだけでキーボード操作にはしない。
 - ObjectType 2 の照合は `ItemType` と `Name`。同名・同型が 1 フレームに複数ある場合は
-  全部を対象にする。Fusion 内部の実際のキーは公開資料では確認できていない。
+  全部を対象にする。Fusion 内部の実際のキーは公開資料では確認できていない。振る舞いでは
+  同じショートカットでも Flags bit 0（0x0001）を「このオブジェクト」として優先する。
 - 実行順はフレームイベントの後。Fusion 本体との突き合わせはしていない。
 - フレームの「グローバルイベントを実行しない」フラグ（0x0400、NoGlobalEvents）は
   `FrameIR.excludesGlobalEvents` として適用し、`report/events.json` にも出す。
@@ -573,5 +610,6 @@ Platformer Engine / Template）がすべて PASS。
 5. SETPOS/CREATE の親選択が複数の場合のペアリング、フレーム・レイヤー境界のスクロール制約。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。
-8. メニューの Godot 出力と MENU 系の条件・アクション、振る舞い用イベントの実行、
-   グローバルイベント/振る舞いのエディタ用 `SPRG` / `NJBO` / `TYAL` チャンク。
+8. グローバルイベント/振る舞いのエディタ用 `SPRG` / `NJBO` / `TYAL` チャンク、
+   未対応のメニュー画像（`CMenuImage`）、残る振る舞いイベントの未対応アクション
+   （veterok の拡張・Platformer の Text/Active 固有アクション）。
