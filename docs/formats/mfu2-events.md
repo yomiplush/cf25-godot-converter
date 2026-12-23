@@ -148,11 +148,18 @@ Window Control の `{ op: "window", id }`、拡張関数の
   2 つの fixed value が指すオブジェクトの原点間距離を、実行時に返す。
   移動エンジンそのものは実装しない。
 - Window Control（型 34、`kcwctrl.mfx`）の式 34:82〜34:94 のうち、ウィンドウ位置/幅/高さ、
-  クライアント幅/高さ、フレームウィンドウの位置/サイズ、画面幅/高さを数値式として解釈する。
-  公式 HTML5 ランタイムの式番号 0〜14 のうち、9（WindowTitle）は文字列、6（画面色深度）と
-  10（背景色）は未対応。ウィンドウ幅/高さは装飾込みのウィンドウサイズ、クライアント幅/高さと
+  クライアント幅/高さ、フレームウィンドウの位置/サイズ、画面幅/高さ、画面色深度（6）、
+  背景色（10）を数値式として解釈する。ウィンドウタイトル（9）は文字列式で、プロジェクト名を
+  返す。画面色深度は Godot に相当する API が無いため 32、背景色はフレームの背景 RGB から
+  計算する。ウィンドウ幅/高さは装飾込みのウィンドウサイズ、クライアント幅/高さと
   フレームウィンドウの幅/高さはクライアント領域のサイズで近似する（フレームの X/Y は
   ウィンドウ位置で代用）。
+- Ini（型 32、`kcini.mfx`）の式 32:80 は現在のグループ/項目の値を数値として返す。
+  Active の式 2:19（アルテラブル文字列、index は 16 ビット）と 2:83（現在の角度）、
+  Text の式 3:40 / 3:41（幅/高さ）も解釈する。
+- システム式 `-1:4`（Str$）、`-1:38`（GetCommandLine、空文字）、`-1:39`（GetCommandItem、空文字）と、
+  文字列同士の `+` 連結を追加した。GetCommandLine / GetCommandItem は Android ランタイムと
+  同じく空文字を返す（コマンドラインはゲームに渡らない）。
 - 単項マイナス/プラス（Fusion では二項の減算/加算と同じ token id）と、`RANDOMRANGE` の引数区切り
   (`-1:-3`)・閉じ括弧 (`-1:-2`) の並びも解釈する。
 
@@ -172,6 +179,7 @@ Window Control の `{ op: "window", id }`、拡張関数の
 | 39 | グループ参照 | `groupPointer` |
 | 40,41,63 | 文字列 | `string` |
 | 6,7,35,36 | サンプル/音楽 | `sample: { handle, flags, name? }`。Int16 handle、UInt16 flags、長さ付き名前（MFA では UTF-16LE） |
+| 24 | 色 | `color: [R, G, B]`（4 バイト目は読み捨て。後ろのゼロ詰めは無視） |
 | 37 | リマーク（リッチテキスト） | 未復号 |
 
 オブジェクト参照の `objectInfo`、位置の `objectInfoParent`、CREATE の `objectInfo`、
@@ -215,6 +223,8 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | -7:-4 / -7:-6 | JOYPRESSED / JOYPUSHED | ビットマスク（左右上下 + ボタン 4 個）。実機未検証 |
 | 7:-81 | Counter の値を比較 | 比較式は動的式を含む |
 | 2:-27 | アルテラブル値の比較 | 動的式を含む。対象は Active またはそのグループ |
+| 2:-36 | アルテラブル文字列の比較 | code 61 の index または code 62 の式、code 46 の比較式。初期文字列は COICommon から読む |
+| -3:-4 | QUITAPPLICATION | アプリ終了時トリガー。Godot の `NOTIFICATION_WM_CLOSE_REQUEST` で実行し、受入用に `request_quit_trigger()` を公開する |
 | 2:-26 | 固定値の比較 | 対象は Active またはそのグループ。比較式に Move Safely 2 の GetFixed などを含められる。その他の未実装拡張式があると未対応 |
 | 2:-25 / 2:-24 | アルテラブルフラグのセット/リセット | |
 | 2:-17 / 2:-16 | X / Y 座標の比較 | 動的式を含む |
@@ -253,8 +263,8 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | -3:7 | CDISPLAY（ディスプレイを指定位置へ中央合わせ。文字列ダイアログではない） |
 | -5:0 | CREATE。生成先定義、位置、親オブジェクト、レイヤーを実行時に解決する |
 | -6:0 / -6:1 | HIDECURSOR / SHOWCURSOR。Godot の `Input.set_mouse_mode` を HIDDEN / VISIBLE にする |
-| -7:0 / -7:4 / -7:6 | SETSCORE / ADDSCORE / SUBSCORE。フレーム内のスコア Label を更新する（プレイヤー別の値は未対応） |
-| -7:1 / -7:5 / -7:7 | SETLIVES / ADDLIVES / SUBLIVES。フレーム内のライフ Label を更新する |
+| -7:0 / -7:4 / -7:6 | SETSCORE / ADDSCORE / SUBSCORE。ObjectInfo をプレイヤー番号として、同じ player を持つフレーム内のスコア Label だけを更新する |
+| -7:1 / -7:5 / -7:7 | SETLIVES / ADDLIVES / SUBLIVES。同じくプレイヤー番号でライフ Label を絞り込む |
 | -7:2 / -7:3 | NOINPUT / RESTINPUT。プレイヤー（ObjectInfo 0〜3）の入力マスクを止める / 戻す |
 | -7:8 | SETINPUT。code 22 の制御種別（0〜5 が対応）をプレイヤーに設定する |
 | -7:9 | SETINPUTKEY。code 22 のキー index 0〜7 と、code 14/44 のキーコードをプレイヤーに設定する |
@@ -279,12 +289,20 @@ Active（型 2）のアクション id は CTFAK の XNA ランタイム
 | 2:25 | SHUFFLE | フレーム順のシャッフルを未実装のため未対応 |
 | 2:26 / 2:27 | HIDE / SHOW |
 | 2:31 / 2:32 / 2:33 / 2:34 | アルテラブル値の設定・加算・減算・ディスパッチ（動的式） |
-| 2:35 / 2:36 | アルテラブルフラグのセット/クリア |
+| 2:35 / 2:36 / 2:37 | アルテラブルフラグのセット / クリア / 反転 |
 | 2:40 | SETFRAME（現在のアニメーションのフレーム index、式・short） |
+| 2:88 | 角度の設定。code 22 の角度を Node2D の回転に写す。2 番目のアンチエイリアス引数は無視 |
 | 2:43 | SETDECELERATION（移動状態の記録） |
 | 2:57 / 2:58 | 手前へ / 奥へ |
 | 2:76 | For Each object。対象（Active またはそのグループ）の各インスタンスで、文字列式の名前つきループを回す |
 | 2:59 / 2:60 | MOVE BEFORE / MOVE AFTER（対象オブジェクトを指定） |
+| -1:22 | EXECPROG2。プログラム名・引数・ウィンドウモードを読み、`externalRequests` に記録する。実行はしない |
+| 3:2 / 3:3 | Text オブジェクトの X / Y 座標設定（Active の 2:2 / 2:3 と同じ共通アクション） |
+| 3:56 | Text の文字色。PARAM_COLOUR（code 24）または式を RGB として扱う |
+| 3:88 | Text の文字列設定。code 45 の文字列式を Label に反映する |
+| 32:24 | 拡張オブジェクトの Destroy（汎用 id） |
+| 32:80 / 32:81 / 32:85 / 32:86 | Ini の現在グループ / 現在項目 / 文字列設定 / ファイル読み込み |
+| 33:101 | The Big Box の拡張 index 21「Kill process」。`externalRequests` に記録する |
 | 7:80 / 7:81 / 7:82 | Counter の設定・加算・減算（動的式） |
 | 4:80 | ASK QUESTION。code 9 の CREATE パラメータから Q&A の定義と位置を解決し、実行時に Q&A インスタンスを作る |
 | 37:31 / 37:32 / 37:33 | 拡張オブジェクトのアルテラブル値（汎用 id） |
@@ -304,10 +322,11 @@ Q&A の実行:
 
 スコア・ライフの実行:
 
-- `SETSCORE` などは、そのフレームの `sourceType` が `score` / `lives` の Label をすべて更新する。
-  Fusion のアプリ全体のスコア値はフレームをまたいで保持しない。`-7` アクションの ObjectInfo
-  （Player ID）と、スコア/ライフオブジェクトの Player フィールドは読むだけで使っていないため、
-  マルチプレイヤーのスコア/ライフは未対応。
+- `SETSCORE` などは、そのフレームの `sourceType` が `score` / `lives` の Label のうち、
+  `player` がアクションの ObjectInfo（Player ID）と一致するものを更新する。Score / Lives
+  オブジェクトの player フィールドはリーダーが読み、IR の `player` に載せる。
+  Fusion のアプリ全体のスコア値はフレームをまたいで保持しないため、フレームをまたぐ値の保持は
+  未対応。
 
 Active のアニメーション状態:
 
@@ -487,7 +506,10 @@ Disabled（0x0001）と Checked（0x0008）を読み、ビルドが各フレー�
 無視）として Godot の `Key` に写す。メニュー状態は `app_state.gd` の static 変数に置き、
 フレームをまたいで保持する。パース済みメニューに無い id は対象未解決として
 `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED`（理由 `target`）に残す。
-メニュー画像（`CMenuImage`）は未文書化で出力せず、`W_UNSUPPORTED_ELEMENT`（`menu-images`）を出す。
+`CMenuImage` の画像は画像バンクから復号して PNG アセットにし、`report/menu.json` に
+`assetId` を出す。画像 id がメニューコマンド id と一致する場合だけ項目アイコンを設定する。
+実サンプルは id 0xFFFE のためコマンドに一致せず、`W_UNSUPPORTED_ELEMENT`（`menu-images`）を
+残す。トップレベルのニーモニックは `menu.json` に出し、`MenuLayer` の Alt+文字で開く。
 
 オブジェクトの COICommon の behavior blob が `KLBE` / `EBLK` で始まる場合は、グローバル
 イベントと同じ CEvent リーダーで読み、`ProjectIR.behaviours` と `report/events.json` の
@@ -503,21 +525,28 @@ stats・unsupported・events を出す。生データは `game/custom/events/beh
 振る舞いの後に採番する。`eventsRead` が false のプログラムは生データを保存し
 `W_UNSUPPORTED_ELEMENT`（`behaviour-events-not-read`）にする。STVE を読めていれば、
 後続の `SPRG` / `NJBO` / `TYAL` で `truncated` になってもイベントは実行する。
-veterok は 16 件（全件イベントプログラム付き、41 行中 17 行が実行可能）、Platformer Engine は
-9 件（全件付き、139 行中 38 行が実行可能）を読む。
+veterok は 16 件（全件イベントプログラム付き、41 行中 25 行が実行可能）、Platformer Engine は
+9 件（全件付き、139 行中 44 行が実行可能）を読む。振る舞いの条件・アクションは両サンプルとも
+全件に意味がある。
 
 未対応・制限:
 
-- `SPRG` / `NJBO` / `TYAL` はエディタ用で、最初の未知タグで読むのを止める。読めたイベントは
-  保持し、`W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）を出す。
+- `SPRG` / `NJBO` / `TYAL` はエディタ用で、サイズが未文書化のため中身は読まない。ただし
+  宣言長の中で `!DNE` 終端を探し、見つかればイベントを保持したまま `truncated` にしない。
+  終端が無い場合だけ `truncated` にする。veterok / Platformer の振る舞いはすべて非 truncated。
 - 拡張オブジェクト内の振る舞い用 `KLBE` ブロックは所有者インスタンスごとに実行する
-  （veterok のフレーム内に 16 個ある）。振る舞いデータの `SPRG` / `NJBO` / `TYAL` 以降は
-  エディタ用として止めるが、STVE を読めていればイベントは実行する。`eventsRead` が false の
-  プログラムだけを `behaviour-events-not-read` にする。
+  （veterok のフレーム内に 16 個ある）。`eventsRead` が false のプログラムだけを
+  `behaviour-events-not-read` にする。
 - 振る舞いのイベント実行順はフレーム/グローバルの後。所有者の複数インスタンスがある場合、
   所有者参照を持たない行もインスタンスごとに実行する。Fusion 本体の実行順とは照合していない。
-- メニューは出力するが、`CMenuImage` のメニュー画像・項目アイコンは出力しない。トップレベルの
-  Alt+ニーモニックは `&` を除くだけでキーボード操作にはしない。
+- `CMenuImage` の画像ハンドルは復号して PNG アセットにし、`report/menu.json` に `assetId` を出す。
+  画像 id がメニューコマンド id と一致する場合だけ項目アイコンを設定する。実サンプルは id 0xFFFE で
+  どのコマンドにも一致しないため、`W_UNSUPPORTED_ELEMENT`（`menu-images`）は残る。
+- トップレベルの Alt+ニーモニックは `menu.json` の `mnemonic` に出し、`MenuLayer` の
+  `open_menu_by_mnemonic()` で開ける。Godot 受入はこのメソッドとメニューアイコンの有無を比較する。
+  実際の Alt+キー入力イベントの注入は自動化していない。
+- 旧 MMF2 のメニュー名は ANSI として読み、失敗したら UTF-16 を 1 回試す。合成 MMF2 で確認したが、
+  メニューを持つ実 MMF2 サンプルは無い。
 - ObjectType 2 の照合は `ItemType` と `Name`。同名・同型が 1 フレームに複数ある場合は
   全部を対象にする。Fusion 内部の実際のキーは公開資料では確認できていない。振る舞いでは
   同じショートカットでも Flags bit 0（0x0001）を「このオブジェクト」として優先する。
@@ -603,13 +632,53 @@ Platformer Engine / Template）がすべて PASS。
 
 1. 背景衝突の一般化: クイック背景・画像のない障害物の形状化、Fusion のレイヤー 0 固定マスクと
    背景スプライトの区別、回転/拡大/透明色キー、`2:-13` の no-repeat、Active 同士の画像マスク。
-2. 未実装の拡張式（Window Control の文字列式など）。Clickteam Movement Controller の 38:135 は
-   `DistObjects` として実装済みだが、移動エンジンそのものは未対応。
+2. 未実装の拡張式。Window Control のタイトル変更アクション、Clickteam Movement Controller の
+   移動エンジン、Ini の自動保存設定など。38:135 は `DistObjects` として実装済み。
 3. グループ選択と個別定義選択の混在時の厳密な選択規則、スロットに現れない組み込み qualifier。
-4. Move Safely 2 の `37:85` Set Distance は追加ラウンドで実装済み。スコア/ライフのプレイヤー別の値。
+4. Move Safely 2 の `37:85` Set Distance は追加ラウンドで実装済み。プレイヤー別スコア/ライフは
+   フレーム内オブジェクトのフィルタまで実装したが、フレームをまたぐアプリ全体の値は未対応。
 5. SETPOS/CREATE の親選択が複数の場合のペアリング、フレーム・レイヤー境界のスクロール制約。
 6. アルテラブルフラグの初期値、インスタンスごとの初期アルテラブル値、カウンターの表示書式。
 7. ジョイスティックとキーの実機・プラットフォーム差の確認。
-8. グローバルイベント/振る舞いのエディタ用 `SPRG` / `NJBO` / `TYAL` チャンク、
-   未対応のメニュー画像（`CMenuImage`）、残る振る舞いイベントの未対応アクション
-   （veterok の拡張・Platformer の Text/Active 固有アクション）。
+8. グローバルイベント/振る舞いのエディタ用 `SPRG` / `NJBO` / `TYAL` の中身（`!DNE` までは
+   スキップ済み）、`CMenuImage` の id 0xFFFE の意味、メニューを持つ実 MMF2 サンプルでの ANSI
+   メニュー、実ファイルでの Ini / 拡張アクションの突き合わせ。
+
+
+## 追加ラウンド（振る舞いの残件・拡張・メニュー画像・ANSI）
+
+このラウンドで振る舞いの実行可能行は veterok **25 / 41**、Platformer Engine **44 / 139** に
+増えた。未対応だった条件 `2:-36`（Compare alterable string）と `-3:-4`（QUITAPPLICATION）、
+アクション `-1:22`（外部プログラム）、`2:31` の拡張式、`2:37`（フラグ反転）、`2:88`（角度）、
+`32:24`（拡張 Destroy）、`32:80` / `32:81` / `32:85` / `32:86`（Ini）、`33:101`（The Big Box）、
+`3:2` / `3:3`（Text の X/Y）、`3:56`（文字色）、`3:88`（文字設定）を実装した。
+条件 `2:-36` の作成式 `GetCommandItem("L")` は Android ランタイムと同じく空文字を返す。
+
+拡張オブジェクトの対応:
+
+| 型 | 名前 / ファイル | 追加したもの |
+|---|---|---|
+| 32 | Ini / `kcini.mfx` | 32:80 / 81 / 85 / 86、式 32:80 |
+| 33 | The Big Box / `bigbox.mfx` | 33:101（拡張 index 21 = Kill process。要求を記録） |
+| 34 | Window Control / `kcwctrl.mfx` | 式 6 / 9 / 10 |
+| 38 | Clickteam Movement Controller | 既存の 38:135 |
+
+実行環境の制限:
+
+- `-1:22` と `33:101` は外部プロセスを起動・終了する要求を `externalRequests` に記録するだけで、
+  ゲームでは実行しない。この 2 アクションを含む行には `W_EVENT_ACTION_APPROXIMATE` を出す。
+- Ini のファイルは `user://` に読み書きする近似で、Fusion のアプリ相対パスとは異なる。
+- `2:88` は Node2D の回転で近似し、ホットスポット回転やアンチエイリアスは再現しない。
+- Text の `3:2` / `3:3` / `3:56` / `3:88` は Godot の Label と Node2D に対して実行する。
+  Fusion のテキスト整形（段落・行間・レリーフ）は再現しない。幅/高さ式 `3:40` / `3:41` は
+  定義のボックス幅/高さを返し、実行時の文字列から測った値ではない。
+
+受入:
+
+- 合成ケース `synthetic-extension-events` を追加し、Ini の値→変数、文字列比較、QUITAPPLICATION、
+  Text の文字列・色・位置、フラグ反転、角度、プレイヤー別スコア、外部プロセス要求、Ini の破棄を
+  Godot 上で確認した。
+- `synthetic-menu-behaviour` にメニュー画像（id 1010）とトップレベルの Alt ニーモニック確認を追加。
+  `verify_scene.gd` は `CMenuImage` 由来の項目アイコン、メニューのニーモニック一覧、
+  `get_mnemonic_map()` の内容を比較する。`verify_events.gd` は終了トリガーを呼び、
+  `request_quit_trigger()` の結果を比較する。

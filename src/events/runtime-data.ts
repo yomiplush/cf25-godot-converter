@@ -52,6 +52,8 @@ export interface EventRuntimeFrame {
   readonly frameName: string;
   readonly width: number;
   readonly height: number;
+  /** Frame background RGB, exposed by Window Control's background-colour getter. */
+  readonly backgroundColor?: readonly [number, number, number];
   readonly program: readonly EventRuntimeNode[];
   readonly definitions: readonly Record<string, unknown>[];
   readonly behaviours?: readonly EventRuntimeBehaviour[];
@@ -75,6 +77,8 @@ export interface EventRuntimeFrame {
 
 export interface EventRuntimeData {
   readonly schemaVersion: 1;
+  /** Application title shown by WindowTitle (Window Control expression 9). */
+  readonly title?: string;
   readonly frames: readonly EventRuntimeFrame[];
   /** Frame number (IR 1-based index) -> generated scene path, for GOLEVEL. */
   readonly frameScenes: readonly { readonly index: number; readonly path: string }[];
@@ -186,6 +190,9 @@ function compileTree(nodes: readonly LineTree[]): EventRuntimeNode[] {
         condition.target !== undefined
       ) {
         triggers.add(`${condition.kind.toLowerCase()}:${condition.target}`);
+      }
+      if (condition.kind === 'quitApplication') {
+        triggers.add('quit');
       }
     }
     for (const child of children) {
@@ -300,6 +307,9 @@ function runtimeDefinition(
       ...(definition.alterableValues === undefined
         ? {}
         : { initialAlterableValues: definition.alterableValues }),
+      ...(definition.alterableStrings === undefined
+        ? {}
+        : { initialAlterableStrings: definition.alterableStrings }),
       ...(definition.animations === undefined
         ? {}
         : {
@@ -329,7 +339,16 @@ function runtimeDefinition(
       name: definition.name,
       scenePath,
       text: definition.text,
+      width: definition.boxSize.width,
+      height: definition.boxSize.height,
       ...(definition.sourceType === undefined ? {} : { sourceType: definition.sourceType }),
+      ...(definition.player === undefined ? {} : { player: definition.player }),
+      ...(definition.alterableValues === undefined
+        ? {}
+        : { initialAlterableValues: definition.alterableValues }),
+      ...(definition.alterableStrings === undefined
+        ? {}
+        : { initialAlterableStrings: definition.alterableStrings }),
       ...(definition.initialValue === undefined ? {} : { initialValue: definition.initialValue }),
       ...(definition.counterMinimum === undefined || definition.counterMaximum === undefined
         ? {}
@@ -354,6 +373,9 @@ function runtimeDefinition(
     ...(definition.alterableValues === undefined
       ? {}
       : { initialAlterableValues: definition.alterableValues }),
+    ...(definition.alterableStrings === undefined
+      ? {}
+      : { initialAlterableStrings: definition.alterableStrings }),
     ...(definition.obstacle === undefined ? {} : { obstacle: definition.obstacle }),
     ...(definition.collision === undefined ? {} : { collision: definition.collision }),
     ...(definition.extensionName === undefined
@@ -561,6 +583,7 @@ export function buildEventRuntimeData(
       frameName: frame.name,
       width: frame.size?.width ?? ir.frameSize.width,
       height: frame.size?.height ?? ir.frameSize.height,
+      ...(frame.background === undefined ? {} : { backgroundColor: frame.background }),
       program,
       definitions,
       ...(behaviourPrograms.length === 0 ? {} : { behaviours: behaviourPrograms }),
@@ -573,6 +596,7 @@ export function buildEventRuntimeData(
 
   return {
     schemaVersion: 1,
+    title: ir.title,
     frames,
     frameScenes: ir.frames.map((frame) => ({
       index: frame.index,

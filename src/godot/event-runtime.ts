@@ -109,6 +109,25 @@ var _behaviours: Array = []
 var _behaviour_contexts: Array = []
 var _menu_dispatch_depth: int = 0
 var _menu_layer: Node = null
+var _title: String = ""
+var _external_requests: Array = []
+var _quit_handled: bool = false
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		request_quit_trigger()
+
+
+## Runs QUITAPPLICATION event lines once. The close notification calls this;
+## the acceptance harness can call it without actually closing the engine.
+func request_quit_trigger() -> void:
+	if _quit_handled:
+		return
+	_quit_handled = true
+	# Fusion delivers QUITAPPLICATION as a trigger when the application is
+	# closing. Let Godot's normal close sequence continue afterwards.
+	_run_trigger("quit", "")
 
 
 func _ready() -> void:
@@ -118,6 +137,7 @@ func _ready() -> void:
 	var parsed = JSON.parse_string(text)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
+	_title = str(parsed.get("title", ""))
 	var initial_values: Array = []
 	var initial_strings: Array = []
 	var initial_controls: Array = []
@@ -256,6 +276,9 @@ func _register_instance(
 		"alive": true,
 		"layer": layer_index,
 		"vars": {},
+		"strings": {},
+		"player": 0,
+		"ini": null,
 		"flags": 0,
 		"direction": 0,
 		"forcedDirection": -1,
@@ -296,20 +319,27 @@ func _register_instance(
 		state["msOldY"] = 0.0
 		state["msStep"] = 1
 		state["msCurrentFixed"] = 0
+	var values = definition.get("initialAlterableValues", [])
+	if typeof(values) == TYPE_ARRAY:
+		for index in range(values.size()):
+			state["vars"][index] = float(values[index])
+	var initial_strings = definition.get("initialAlterableStrings", [])
+	if typeof(initial_strings) == TYPE_ARRAY:
+		for index in range(initial_strings.size()):
+			state["strings"][index] = str(initial_strings[index])
+	state["player"] = int(definition.get("player", 0))
+	if str(definition.get("extensionFile", "")).to_lower() == "kcini.mfx":
+		state["ini"] = {"file": "", "group": "", "item": "", "sections": {}}
 	if kind == "active":
-		var values = definition.get("initialAlterableValues", [])
-		if typeof(values) == TYPE_ARRAY:
-			for index in range(values.size()):
-				state["vars"][index] = float(values[index])
 		state["animation"] = int(definition.get("initialAnimation", 0))
 		state["direction"] = int(definition.get("initialDirection", 0))
 		state["frame"] = int(definition.get("initialFrame", 0))
-	elif kind == "empty":
-		var values = definition.get("initialAlterableValues", [])
-		if typeof(values) == TYPE_ARRAY:
-			for index in range(values.size()):
-				state["vars"][index] = float(values[index])
-	if kind == "text":
+	elif kind == "text":
+		var label = node.get_node_or_null("Label")
+		if label == null:
+			label = node.get_node_or_null("QA/Question")
+		if label != null:
+			state["label"] = label
 		var source_type := str(definition.get("sourceType", ""))
 		if source_type == "counter" or source_type == "score" or source_type == "lives":
 			state["counter"] = float(definition.get("initialValue", 0.0))
@@ -319,9 +349,6 @@ func _register_instance(
 			else:
 				state["counterMinimum"] = -1.0e30
 				state["counterMaximum"] = 1.0e30
-			var label = node.get_node_or_null("Label")
-			if label != null:
-				state["label"] = label
 		var answers = definition.get("answers", [])
 		if source_type == "question-answer" and typeof(answers) == TYPE_ARRAY:
 			for answer_index in range((answers as Array).size()):
@@ -462,6 +489,8 @@ func _current_trigger() -> Dictionary:
 func _trigger_key(kind: String, name: String) -> String:
 	if kind == "loop":
 		return "loop:" + name.to_lower()
+	if kind == "quit":
+		return "quit"
 	return kind + ":" + name
 
 
@@ -497,6 +526,8 @@ func _node_owns_trigger(node: Dictionary) -> bool:
 		if kind == "menu" and condition_kind == "menuSelected":
 			if str(int(condition.get("menuId", 0))) == name:
 				return true
+		if kind == "quit" and condition_kind == "quitApplication":
+			return true
 	return false
 
 
@@ -700,6 +731,12 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 			return _negate(_menu_is_visible(), negate)
 		"start":
 			return _negate(_loop_count < 2, negate)
+		"quitApplication":
+			var quit_trigger := _current_trigger()
+			var quit_matched := false
+			if not quit_trigger.is_empty() and str(quit_trigger.get("kind", "")) == "quit":
+				quit_matched = true
+			return _negate(quit_matched, negate)
 		"every":
 			return _evaluate_every(condition, selected, node, negate)
 		"key":
@@ -718,7 +755,7 @@ func _evaluate_condition(condition: Dictionary, selected: Dictionary, node: Dict
 			if pressed_player >= 0 and pressed_player < 4:
 				pressed = int(_joy_edge[pressed_player])
 			return _negate((pressed & pressed_mask) == pressed_mask, negate)
-		"counterCompare", "varCompare", "flagSet", "flagReset", "facing", "posCompare", "fixedCompare", "animPlaying", "animEnded", "frameCompare":
+		"counterCompare", "varCompare", "flagSet", "flagReset", "facing", "posCompare", "fixedCompare", "animPlaying", "animEnded", "frameCompare", "stringCompare":
 			return _filter_target(condition, selected, negate, kind)
 		"overlap":
 			return _filter_overlap(condition, selected, negate)
@@ -819,6 +856,18 @@ func _condition_index(condition: Dictionary, selected: Dictionary, state: Dictio
 	return int(condition.get("valueIndex", condition.get("flagIndex", 0)))
 
 
+func _condition_string_index(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
+	if condition.has("indexExpression"):
+		return int(round(float(_eval_expression(condition["indexExpression"], selected, state, target))))
+	return int(condition.get("stringIndex", 0))
+
+
+func _condition_string(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> String:
+	if condition.has("stringExpression"):
+		return str(_eval_expression(condition["stringExpression"], selected, state, target))
+	return str(condition.get("stringValue", ""))
+
+
 func _condition_animation(condition: Dictionary, selected: Dictionary, state: Dictionary, target: String) -> int:
 	if condition.has("animationExpression"):
 		return int(round(float(_eval_expression(condition["animationExpression"], selected, state, target))))
@@ -874,6 +923,14 @@ func _target_matches(kind: String, condition: Dictionary, state: Dictionary, sel
 			return _compare(
 				float(values.get(index, 0.0)),
 				_condition_number(condition, selected, state, target),
+				int(condition.get("comparison", 0))
+			)
+		"stringCompare":
+			var string_index := _condition_string_index(condition, selected, state, target)
+			var strings: Dictionary = state.get("strings", {})
+			return _compare_strings(
+				str(strings.get(string_index, "")),
+				_condition_string(condition, selected, state, target),
 				int(condition.get("comparison", 0))
 			)
 		"flagSet":
@@ -1121,6 +1178,24 @@ func _state_rect(state: Dictionary) -> Rect2:
 	return Rect2(position.x, position.y, width, height)
 
 
+func _compare_strings(left: String, right: String, comparison: int) -> bool:
+	var order := left.casecmp_to(right)
+	match comparison:
+		0:
+			return order == 0
+		1:
+			return order != 0
+		2:
+			return order <= 0
+		3:
+			return order < 0
+		4:
+			return order >= 0
+		5:
+			return order > 0
+	return false
+
+
 func _compare(left: float, right: float, comparison: int) -> bool:
 	match comparison:
 		0:
@@ -1172,6 +1247,9 @@ func _eval_expression(expression: Dictionary, selected: Dictionary, current_stat
 			"binary":
 				var right = stack.pop_back() if stack.size() > 0 else 0.0
 				var left = stack.pop_back() if stack.size() > 0 else 0.0
+				if int(instruction.get("id", 0)) == 2 and (typeof(left) == TYPE_STRING or typeof(right) == TYPE_STRING):
+					stack.append(str(left) + str(right))
+					continue
 				var a := _to_number(left)
 				var b := _to_number(right)
 				match int(instruction.get("id", 0)):
@@ -1248,6 +1326,11 @@ func _eval_call(id: int, args: Array) -> Variant:
 			if index >= 0 and index < _globals_values.size():
 				return float(_globals_values[index])
 			return 0.0
+		4:
+			var number := _to_number(args[0] if args.size() > 0 else 0.0)
+			if number == floor(number):
+				return str(int(number))
+			return str(number)
 		28:
 			return float(int(_to_number(args[0] if args.size() > 0 else 0.0)))
 		29:
@@ -1270,6 +1353,10 @@ func _eval_call(id: int, args: Array) -> Variant:
 			var index := int(_to_number(args[0] if args.size() > 0 else 0.0)) - 1
 			if index >= 0 and index < _globals_strings.size():
 				return str(_globals_strings[index])
+			return ""
+		38:
+			return ""
+		39:
 			return ""
 		59:
 			var y := _to_number(args[0] if args.size() > 0 else 0.0)
@@ -1296,11 +1383,22 @@ func _eval_call(id: int, args: Array) -> Variant:
 	return 0.0
 
 
-func _eval_window_expression(expression_id: int) -> float:
+func _eval_window_expression(expression_id: int) -> Variant:
 	var position := DisplayServer.window_get_position()
 	var client_size := DisplayServer.window_get_size()
 	var window_size := DisplayServer.window_get_size_with_decorations()
 	match expression_id:
+		6:
+			# Godot does not expose the display colour depth. Fusion's Windows
+			# build reports 32 bits; the HTML5 runtime uses window.colorDepth.
+			return 32.0
+		9:
+			return _title
+		10:
+			var background = _frame_data.get("backgroundColor", [0, 0, 0])
+			if typeof(background) != TYPE_ARRAY or (background as Array).size() < 3:
+				return 0.0
+			return float((int(background[0]) << 16) | (int(background[1]) << 8) | int(background[2]))
 		0, 11:
 			return float(position.x)
 		1, 12:
@@ -1367,7 +1465,7 @@ func _first_alive_state(target: String) -> Dictionary:
 	return {}
 
 
-func _eval_object_expression(instruction: Dictionary, selected: Dictionary, current_state: Dictionary, current_target: String) -> float:
+func _eval_object_expression(instruction: Dictionary, selected: Dictionary, current_state: Dictionary, current_target: String) -> Variant:
 	var target := str(instruction.get("target", ""))
 	var expression_id := int(instruction.get("id", 0))
 	var object_type := int(instruction.get("objectType", 0))
@@ -1388,9 +1486,14 @@ func _eval_object_expression(instruction: Dictionary, selected: Dictionary, curr
 		if target_state.is_empty():
 			target_state = _first_alive_state(target)
 	if target_state.is_empty():
-		return 0.0
+		return "" if expression_id == 19 else 0.0
 	var definition: Dictionary = _definitions.get(str(target_state.get("definitionId", "")), {})
 	var node = target_state.get("node")
+	if object_type == 2 and expression_id == 19:
+		var strings: Dictionary = target_state.get("strings", {})
+		return str(strings.get(int(instruction.get("index", 0)), ""))
+	if object_type == 32 and expression_id == 80:
+		return _ini_current_value(target_state)
 	if object_type == 7:
 		match expression_id:
 			80:
@@ -1462,6 +1565,10 @@ func _eval_object_expression(instruction: Dictionary, selected: Dictionary, curr
 		16:
 			var vars: Dictionary = target_state.get("vars", {})
 			return float(vars.get(int(instruction.get("index", 0)), 0.0))
+		83:
+			if node is Node2D:
+				return fposmod(rad_to_deg((node as Node2D).rotation), 360.0)
+			return 0.0
 		25:
 			return _action_point_position(target_state, definition, true)
 		26:
@@ -1550,6 +1657,9 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 		if kind == "msPrepare" or kind == "msCommence" or kind == "msPushOut" or kind == "msAddObject" or kind == "msKeepIn" or kind == "msRelease":
 			_execute_move_safely_action(kind, action, selected)
 			continue
+		if kind == "executeProgram" or kind == "killProcess":
+			_execute_external_action(kind, action, selected)
+			continue
 		var target := str(action.get("target", ""))
 		var ids: Array
 		if selected.has(target):
@@ -1561,6 +1671,137 @@ func _execute_actions(actions: Variant, selected: Dictionary) -> void:
 			if state.is_empty() or not bool(state.get("alive", false)):
 				continue
 			_apply_action(kind, action, instance_id, state, selected, target)
+
+
+func _ini_state(state: Dictionary) -> Dictionary:
+	var ini = state.get("ini", null)
+	if typeof(ini) != TYPE_DICTIONARY:
+		ini = {"file": "", "group": "", "item": "", "sections": {}}
+		state["ini"] = ini
+	return ini
+
+
+func _ini_normalize_path(path: String) -> String:
+	var normalized := path.replace("\\\\", "/")
+	while normalized.begins_with("./"):
+		normalized = normalized.substr(2)
+	if normalized.begins_with("user://") or normalized.begins_with("res://"):
+		return normalized
+	return "user://" + normalized
+
+
+func _ini_matching_key(dict: Dictionary, name: String) -> Variant:
+	if dict.has(name):
+		return name
+	var lower := name.to_lower()
+	for key in dict.keys():
+		if str(key).to_lower() == lower:
+			return key
+	return null
+
+
+func _ini_section(sections: Dictionary, name: String) -> Dictionary:
+	var key = _ini_matching_key(sections, name)
+	if key == null:
+		return {}
+	var section = sections[key]
+	if typeof(section) != TYPE_DICTIONARY:
+		return {}
+	return section
+
+
+func _ini_sections(ini: Dictionary) -> Dictionary:
+	var sections = ini.get("sections", {})
+	if typeof(sections) != TYPE_DICTIONARY:
+		sections = {}
+		ini["sections"] = sections
+	return sections
+
+
+func _ini_get_string(ini: Dictionary, group: String, item: String) -> String:
+	var section := _ini_section(_ini_sections(ini), group)
+	if section.is_empty():
+		return ""
+	var key = _ini_matching_key(section, item)
+	if key == null:
+		return ""
+	return str(section[key])
+
+
+func _ini_current_value(state: Dictionary) -> float:
+	var ini := _ini_state(state)
+	return _ini_get_string(ini, str(ini.get("group", "")), str(ini.get("item", ""))).to_float()
+
+
+func _ini_set_string(ini: Dictionary, value: String) -> void:
+	var sections := _ini_sections(ini)
+	var group := str(ini.get("group", ""))
+	var group_key = _ini_matching_key(sections, group)
+	if group_key == null:
+		group_key = group
+		sections[group_key] = {}
+	var section = sections[group_key]
+	if typeof(section) != TYPE_DICTIONARY:
+		section = {}
+		sections[group_key] = section
+	var item := str(ini.get("item", ""))
+	var item_key = _ini_matching_key(section, item)
+	if item_key == null:
+		item_key = item
+	section[item_key] = value
+	_ini_save(ini)
+
+
+func _ini_load(ini: Dictionary) -> void:
+	var sections: Dictionary = {}
+	ini["sections"] = sections
+	var path := str(ini.get("file", ""))
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return
+	var current := ""
+	while not file.eof_reached():
+		var line := file.get_line().strip_edges()
+		if line.is_empty() or line.begins_with(";") or line.begins_with("#"):
+			continue
+		if line.begins_with("[") and line.ends_with("]"):
+			current = line.substr(1, line.length() - 2).strip_edges()
+			if not sections.has(current):
+				sections[current] = {}
+			continue
+		var separator := line.find("=")
+		if separator < 0:
+			continue
+		if not sections.has(current):
+			sections[current] = {}
+		var section = sections[current]
+		if typeof(section) == TYPE_DICTIONARY:
+			section[line.substr(0, separator).strip_edges()] = line.substr(separator + 1).strip_edges()
+
+
+func _ini_save(ini: Dictionary) -> void:
+	var path := str(ini.get("file", ""))
+	if path.is_empty():
+		return
+	if path.begins_with("user://"):
+		var base := DirAccess.open("user://")
+		if base != null:
+			var relative := path.trim_prefix("user://").get_base_dir()
+			if not relative.is_empty():
+				base.make_dir_recursive(relative)
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return
+	var sections := _ini_sections(ini)
+	for group in sections.keys():
+		file.store_line("[" + str(group) + "]")
+		var section = sections[group]
+		if typeof(section) == TYPE_DICTIONARY:
+			for item in section.keys():
+				file.store_line(str(item) + "=" + str(section[item]))
+		file.store_line("")
 
 
 func _execute_menu_action(kind: String, action: Dictionary) -> void:
@@ -1657,12 +1898,15 @@ func _menu_is_visible() -> bool:
 func _execute_system_number_action(kind: String, action: Dictionary, selected: Dictionary) -> void:
 	var amount := _action_value(action, selected, {}, "")
 	var source_type := "score" if kind.ends_with("Score") else "lives"
+	var player := int(action.get("player", 0))
 	for instance_id in _instances.keys():
 		var state: Dictionary = _instances.get(instance_id, {})
 		if state.is_empty() or not bool(state.get("alive", false)):
 			continue
 		var definition: Dictionary = _definitions.get(str(state.get("definitionId", "")), {})
 		if str(definition.get("sourceType", "")) != source_type:
+			continue
+		if int(state.get("player", 0)) != player:
 			continue
 		var value := float(state.get("counter", 0.0))
 		if kind.begins_with("set"):
@@ -1673,6 +1917,18 @@ func _execute_system_number_action(kind: String, action: Dictionary, selected: D
 			value -= amount
 		state["counter"] = value
 		_refresh_counter(str(instance_id))
+
+
+func _execute_external_action(kind: String, action: Dictionary, selected: Dictionary) -> void:
+	# Fusion can launch or terminate external processes. The exported Godot game
+	# must not execute arbitrary programs, so the request is recorded for
+	# diagnostics instead. The report marks these lines as approximations.
+	var request := {"kind": kind}
+	request["value"] = _action_text(action, selected, "stringValue", "stringExpression")
+	if kind == "executeProgram":
+		request["arguments"] = _action_text(action, selected, "argumentValue", "argumentExpression")
+		request["windowMode"] = int(action.get("windowMode", 0))
+	_external_requests.append(request)
 
 
 func _action_text(
@@ -1953,6 +2209,43 @@ func _apply_action(kind: String, action: Dictionary, instance_id: String, state:
 							other_index += 1
 						parent.add_child(move_node)
 						parent.move_child(move_node, mini(other_index, parent.get_child_count() - 1))
+		"toggleFlag":
+			state["flags"] = int(state.get("flags", 0)) ^ (1 << _action_index(action, selected, state, target))
+		"setAngle":
+			var angle := _action_value(action, selected, state, target)
+			var angle_node = state.get("node")
+			if angle_node is Node2D:
+				(angle_node as Node2D).rotation = deg_to_rad(angle)
+			state["angle"] = fposmod(angle, 360.0)
+		"setText":
+			var text_label = state.get("label")
+			if text_label is Label:
+				(text_label as Label).text = _action_text(action, selected, "stringValue", "stringExpression")
+		"setTextColor":
+			var colour_label = state.get("label")
+			if colour_label is Label:
+				var colour := Color.WHITE
+				if action.has("color"):
+					var rgb = action["color"]
+					if typeof(rgb) == TYPE_ARRAY and (rgb as Array).size() >= 3:
+						colour = Color(float(rgb[0]) / 255.0, float(rgb[1]) / 255.0, float(rgb[2]) / 255.0, 1.0)
+				else:
+					var rgb_value := int(round(_action_value(action, selected, state, target)))
+					colour = Color8((rgb_value >> 16) & 255, (rgb_value >> 8) & 255, rgb_value & 255)
+				(colour_label as Label).add_theme_color_override("font_color", colour)
+		"iniLoadFile":
+			var ini = _ini_state(state)
+			ini["file"] = _ini_normalize_path(_action_text(action, selected, "stringValue", "stringExpression"))
+			_ini_load(ini)
+		"iniSetGroup":
+			var group_ini = _ini_state(state)
+			group_ini["group"] = _action_text(action, selected, "stringValue", "stringExpression")
+		"iniSetItem":
+			var item_ini = _ini_state(state)
+			item_ini["item"] = _action_text(action, selected, "stringValue", "stringExpression")
+		"iniSetString":
+			var string_ini = _ini_state(state)
+			_ini_set_string(string_ini, _action_text(action, selected, "stringValue", "stringExpression"))
 		"setSpeed":
 			state["speed"] = _action_value(action, selected, state, target)
 		"setDeceleration":
@@ -2811,12 +3104,32 @@ func get_debug_state() -> Dictionary:
 		if node is CanvasItem:
 			visible = (node as CanvasItem).visible
 		var sprite := _animated_sprite(state)
+		var position: Array = [0.0, 0.0]
+		if node is Node2D:
+			position = [(node as Node2D).position.x, (node as Node2D).position.y]
+		var label_text := ""
+		var label_color: Array = [0, 0, 0]
+		var label = state.get("label")
+		if label is Label:
+			label_text = (label as Label).text
+			var font_color := (label as Label).get_theme_color("font_color")
+			label_color = [
+				int(round(font_color.r * 255.0)),
+				int(round(font_color.g * 255.0)),
+				int(round(font_color.b * 255.0)),
+			]
 		result[instance_id] = {
 			"definitionId": str(state.get("definitionId", "")),
 			"alive": bool(state.get("alive", false)),
 			"visible": visible,
 			"vars": state.get("vars", {}).duplicate(true),
+			"strings": state.get("strings", {}).duplicate(true),
 			"flags": int(state.get("flags", 0)),
+			"player": int(state.get("player", 0)),
+			"position": position,
+			"labelText": label_text,
+			"labelColor": label_color,
+			"angle": fposmod(rad_to_deg((node as Node2D).rotation), 360.0) if node is Node2D else 0.0,
 			"direction": int(state.get("direction", 0)),
 			"forcedDirection": int(state.get("forcedDirection", -1)),
 			"animation": int(state.get("animation", 0)),
@@ -2849,6 +3162,8 @@ func get_runtime_info() -> Dictionary:
 		"inputEnabled": _input_enabled.duplicate(),
 		"playerNames": _player_names.duplicate(),
 		"windowRequests": _window_requests.duplicate(true),
+		"externalRequests": _external_requests.duplicate(true),
+		"title": _title,
 		"menu": _menu_node().get_debug_state() if _menu_node() != null and _menu_node().has_method("get_debug_state") else {},
 	}
 `;

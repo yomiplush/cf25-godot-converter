@@ -25,7 +25,7 @@
 | project | 著者・版・会社・著作権、画面サイズ、フラグ、初期スコア・ライフ、フレームレート、ビルド種別、各種パス | 読む |
 | playerControls | プレイヤー数、各プレイヤーの control type、キー配列 | 読む（IR と実行 JSON に載せる） |
 | installer | サイズ指定の不透明ブロック | スキップ |
-| menu | `CMenuBar`（項目・アクセラレータ）と MDI ウィンドウメニュー・メニュー画像 | 読む。各フレームの `MenuLayer`/`MenuBar`、`runtime/menu_runtime.gd`、`custom/ui/menu.json` として出力し、MENUSELECTED / MENUCHECKED / MENUENABLED / MENUVISIBLE と MENU* アクションを実行する。メニュー画像は出力しない（`menu-images`） |
+| menu | `CMenuBar`（項目・アクセラレータ）と MDI ウィンドウメニュー・メニュー画像 | 読む。各フレームの `MenuLayer`/`MenuBar`、`runtime/menu_runtime.gd`、`custom/ui/menu.json` として出力し、MENUSELECTED / MENUCHECKED / MENUENABLED / MENUVISIBLE と MENU* アクションを実行する。`CMenuImage` の画像は PNG アセットにし、id がコマンドと一致する場合だけ項目アイコンを設定する。画像 id の対応は未確定のため `menu-images` 警告を残す |
 | globals | グローバル値・文字列（CValue） | 読む |
 | globalEvents | `CGlobalEvents`（UInt32 サイズ + イベントプログラム） | 読む（下記）。veterok は 959 バイト、他 2 本は 0 |
 | qualifiers | 修飾子名と handle | 読む |
@@ -136,12 +136,13 @@ IR は `ProjectIR.globalEvents` に `events`（フレームと同じ `EventIR`�
 フレーム側と分ける。フレーム自身のイベントが 0 行でも、実行可能なグローバルイベントが
 あればそのフレームに `EventRuntime` を付ける。
 
-エディタ用の `SPRG` / `NJBO` / `TYAL` は最初の未知のタグで止める。読めたイベントは保持し、
-`W_UNSUPPORTED_ELEMENT`（`global-event-editor-chunks`）で報告する。拡張オブジェクトの
-behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで解析し、所有者インスタンスごとの
-オブジェクトスコープで実行する。`ProjectIR.behaviours` に所有者・frameId・イベント・対象
-グループを載せ、`report/events.json` に統計と行ごとの未対応を出す。`veterok.mfa` の
-フレーム内には 16 個あり、いずれもプロジェクトのグローバルイベントではない。
+エディタ用の `SPRG` / `NJBO` / `TYAL` はサイズが未文書化のため中身は読まない。ただし宣言長の中で
+`!DNE` 終端を探し、見つかればイベントを保持したまま `truncated` にしない。終端が無い場合だけ
+`truncated` にする。拡張オブジェクトの behavior blob に埋め込まれた `KLBE` イベントは別の
+リーダーで解析し、所有者インスタンスごとのオブジェクトスコープで実行する。
+`ProjectIR.behaviours` に所有者・frameId・イベント・対象グループを載せ、`report/events.json` に
+統計と行ごとの未対応を出す。`veterok.mfa` のフレーム内には 16 個あり、いずれもプロジェクトの
+グローバルイベントではない。
 
 ### メニューバー（CMenuBar）
 
@@ -166,12 +167,20 @@ behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで�
 `Mfu2Project.menu` → `ProjectIR.menu` に項目・アクセラレータ・MDI ウィンドウメニュー index・
 メニュー画像を持たせる。ビルドは各フレームに `MenuLayer` / `MenuBar` とトップレベルごとの
 `PopupMenu` を出し、`runtime/menu_runtime.gd` が `custom/ui/menu.json` から項目・区切り線・
-サブメニュー・初期 disabled/checked・アクセラレータを構築する。`MENUSELECTED`（トリガー）/
-`MENUCHECKED` / `MENUENABLED` / `MENUVISIBLE` と `MENUACTIVATE` / `MENUDEACTIVATE` /
-`MENUCHECK` / `MENUNCHECK` / `MENUSHOW` / `MENUHIDE` / `SENDMENUCMD` を実行し、パース済み
-メニューに無い id は `W_EVENT_*`（理由 `target`）に残す。`report/menu.json` に件数・中身・
-出力先を出す。メニュー画像は未文書化のため `menu-images` として警告する。項目列が読めない
-`CMenuBar` はメニューを出力せず、`W_UNSUPPORTED_ELEMENT`（`menu-bar`）で止める。
+サブメニュー・初期 disabled/checked・アクセラレータ・トップレベルのニーモニックを構築する。
+`MENUSELECTED`（トリガー）/ `MENUCHECKED` / `MENUENABLED` / `MENUVISIBLE` と
+`MENUACTIVATE` / `MENUDEACTIVATE` / `MENUCHECK` / `MENUNCHECK` / `MENUSHOW` / `MENUHIDE` /
+`SENDMENUCMD` を実行し、パース済みメニューに無い id は `W_EVENT_*`（理由 `target`）に残す。
+`CMenuImage` の画像ハンドルは画像バンクから復号して PNG アセットにし、`report/menu.json` に
+`assetId` を出す。画像 id がメニューコマンド id と一致する場合だけ `PopupMenu.set_item_icon` で
+項目アイコンを設定する。実サンプルは id が 0xFFFE でどのコマンドにも一致しないため
+`menu-images` 警告は残る。項目列が読めない `CMenuBar` はメニューを出力せず、
+`W_UNSUPPORTED_ELEMENT`（`menu-bar`）で止める。
+
+旧 MMF2 のメニュー名は ANSI の NUL 終端文字列として読み、失敗したら UTF-16 を 1 回試す。
+メニューの項目名の `&` は取り除き、トップレベルの 1 文字をニーモニックとして `menu.json` に残す。
+`MenuLayer` は Alt+文字でそのメニューを開ける。項目名の `\t` 以降はショートカット表記として
+取り除く。
 
 ### 振る舞いに埋め込まれたイベント
 
@@ -185,7 +194,7 @@ behavior blob に埋め込まれた `KLBE` イベントは別のリーダーで�
 インスタンスごとにイベントを実行する。`SJBO` の Flags bit 0（0x0001）が「このオブジェクト」
 を表し、保存された名前が古くても所有者へ解決する。`eventsRead` が false のプログラムは
 `behaviour-events-not-read` として警告する。veterok は 16 件、Platformer Engine は 9 件を
-持ち、すべてイベントプログラムを含む（実行可能行は veterok 17/41、Platformer 38/139）。
+持ち、すべてイベントプログラムを含む（実行可能行は veterok 25/41、Platformer 44/139）。
 Template は 0 件。
 
 ### オブジェクト
@@ -196,11 +205,11 @@ Template は 0 件。
 |---|---|---|
 | 0 | クイック背景 | 障害物種別・衝突種別・幅/高さ・shape・枠・塗り・色 1/2・フラグ・画像ハンドル。画像があればスプライト、画像がなく solid / gradient なら `ColorRect`、それ以外は空プレースホルダー |
 | 1 | 背景 | 障害物種別・衝突種別・画像ハンドル |
-| 2 | アクティブ | COICommon + CAnimations（アニメーション→方向→速度・ループ・フレームの画像ハンドル）。全アニメーションを IR に保持し、最初にフレームを持つ (アニメーション, 方向) を初期表示に使う |
+| 2 | アクティブ | COICommon + CAnimations（アニメーション→方向→速度・ループ・フレームの画像ハンドル）。全アニメーションを IR に保持し、最初にフレームを持つ (アニメーション, 方向) を初期表示に使う。初期アルテラブル文字列も IR に載せる |
 | 3 | 文字列 | COICommon + ボックス・フォントハンドル・色・配置フラグ・段落（本文を Label にする） |
 | 4 | Q&A | COICommon + ボックス・質問のフォント/色/フラグ・質問段落・回答のフォント/色/フラグ・回答段落列（Label 1 つ + Button 列）。回答段落ごとの flags を読み、0x0100 を「正解」として IR の `correct` に入れる |
-| 5 | スコア | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期スコアを Label にする） |
-| 6 | ライフ | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期ライフを Label にする） |
+| 5 | スコア | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期スコアを Label にし、player を IR に載せる） |
+| 6 | ライフ | COICommon + プレイヤー・画像・テキストフラグ・色・フォントハンドル・幅・高さ（プロジェクトの初期ライフを Label にし、player を IR に載せる） |
 | 7 | カウンター | COICommon + 範囲・表示設定・色 1/2・画像・フォントハンドル・幅・高さ（初期値を Label にする） |
 | 8 | フォーマット済みテキスト | COICommon + ボックス・フラグ・色・RTF 本文（プレーンテキストと最初のフォント/サイズを Label にする） |
 | 9 | サブアプリ | COICommon + パス・サイズ・フラグ（Internal ならフレームハンドル）・末尾の語（`[Sub-Application]` の Label プレースホルダー） |
@@ -208,6 +217,10 @@ Template は 0 件。
 
 公開資料の `CObjectInfo` が定義する型は 0〜9 と 32 以上の拡張で、10〜31 は表にない。
 10〜31 に当たると `E_PROFILE_UNKNOWN`（`undocumented object type`）で停止し、読めた位置を報告する。
+
+COICommon の値リスト（数値）に加え、文字列リストも読み、Active / 空プレースホルダー / Text の
+IR 定義に初期アルテラブル文字列として載せる。Score / Lives の player はリーダーが読み、
+実行時のシステムアクションのプレイヤー番号でフィルタする。
 
 ### 修飾子（qualifier）とイベント用グループ
 
@@ -385,13 +398,13 @@ Label 1 つに近似している。
 | `Platformer Engine.mfa`（ctf-examples） | `2bac02a1…` | 1 フレーム 1280x360 / 2 レイヤー / 12 オブジェクト / 82 配置 / 33 画像 / フォント 1 / 音声 0、`complete` |
 | `veterok.mfa`（第三者提供・非同梱） | `d869d9c4…` | 4 フレーム / 5 レイヤー / 89 オブジェクト / 291 配置 / 593 画像 / 6 拡張 / 効果音 19（すべて WAV PCM）/ フォント 0、`complete` |
 
-`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・18 テクスチャ・546 ノード**の位置と描画順が期待値と一致した（ZIP 272,386 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・17 ノード（ZIP 12,073 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・564 テクスチャ・1138 ノード**が一致し、ZIP は 946,010 バイト（効果音 19 件の `.wav`、グローバルイベントの `global.bin`、振る舞いの生データ、`app_state.gd`、メニューの `runtime/menu_runtime.gd` と `custom/ui/menu.json` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、フレームイベントは 342 行中 252 行、振る舞いイベントは 16 件・41 行中 17 行が実行可能（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
+`Platformer Engine.mfa` は `node tools/test-fixtures.ts --real=<path>` で Godot 4.5.2 に読み込ませ、**14 シーン・19 テクスチャ・546 ノード**の位置と描画順が期待値と一致した（ZIP 276,121 バイト。文字列の Label は `SystemFont` の `Free Pixel`、サイズ 27、中央・上下中央、白で一致）。`Template.mfa` は 2 シーン・1 テクスチャ・17 ノード（ZIP 13,214 バイト）。`veterok.mfa` も同じコマンドで **94 シーン・565 テクスチャ・1138 ノード**が一致し、ZIP は 950,068 バイト（効果音 19 件の `.wav`、グローバルイベントの `global.bin`、振る舞いの生データ、`app_state.gd`、メニューの `runtime/menu_runtime.gd` と `custom/ui/menu.json` を含む）。`veterok.mfa` は 89 オブジェクト定義と 291 配置をすべて出力し、そのうち 12 定義（配置 12 件）が拡張オブジェクトの空プレースホルダー。Fusion の Active（型 2）55 定義すべてがアニメーションを持ち、336 アニメーション・309 方向・816 フレーム参照を出力した（IR の active 定義 70 には背景系 15 を含む）。4 フレームすべてに `EventRuntime` が付き、フレームイベントは 342 行中 252 行、振る舞いイベントは 16 件・41 行中 25 行が実行可能（`PLAYSAMPLE` 34 件はすべて解決し、そのうち 2 行が実行可能）。テクスチャ数と初期アニメーション・フレーム順は Godot 上で SpriteFrames の実値と照合している。どのファイルもリポジトリには含めない（配布元のライセンスに従い、バイナリを同梱しない方針）。
 
 旧 `MMF2`（`mfaBuild` 4 / editor build 257）の手元サンプル 8 件も `complete` まで読めた。`mfaBuild >= 5` は実ファイル未確認。
 
 ## 未実装と次の一手
 
-- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。プロジェクトの `CGlobalEvents` も同じ CEvent / EventObject で読み、各フレームのイベントの後に実行する（上記）。veterok は 342 行中 252 行が実行可能で、条件 884/884・アクション 691/691 に意味を実装した。振る舞い用の埋め込みイベントは所有者インスタンスごとに実行し、メニューバーは Godot の MenuBar として出力して MENU* 条件・アクションを実行する。`SPRG` / `NJBO` / `TYAL` は未解析。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・倍精度・式）を復号する。定数式だけでなく、オブジェクト式・グローバル値/文字列・Window Control の式・Clickteam Movement Controller の `DistObjects` を実行時に評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告する。対応表・実測・制限は `docs/formats/mfu2-events.md`。
+- **イベントの実行（P4 で部分対応）**: `Evts` 内の CEvent → 条件・アクション（負値の Int16 サイズ）、`EvOb` のイベント用オブジェクト表、`Rems` / `EvEd` などのエディタブロックを読む。プロジェクトの `CGlobalEvents` も同じ CEvent / EventObject で読み、各フレームのイベントの後に実行する（上記）。veterok は 342 行中 252 行が実行可能で、条件 884/884・アクション 691/691 に意味を実装した。振る舞い用の埋め込みイベントは所有者インスタンスごとに実行し、メニューバーは Godot の MenuBar として出力して MENU* 条件・アクションを実行する。`SPRG` / `NJBO` / `TYAL` はサイズが未文書化のため中身は読まないが、宣言長の中で `!DNE` 終端を探し、見つかれば `truncated` にしない。`ObjectInfo` を `EvOb` のハンドルからフレームのオブジェクトへ解決し、パラメータ（位置・生成・キー・グループ・文字列・色・倍精度・式）を復号する。定数式だけでなく、オブジェクト式・グローバル値/文字列・Window Control の式（6 / 9 / 10 を含む）・Clickteam Movement Controller の `DistObjects`・Ini の式 32:80・Active の式 2:19 / 2:83・Text の式 3:40 / 3:41 を実行時に評価し、対応した条件・アクションを `game/custom/events/events.json` と `game/runtime/event_runtime.gd` で実行する。`CMenuImage` は画像を PNG にし、id がコマンドと一致する場合だけ項目アイコンにする。未対応の id・式・対象は `W_EVENT_CONDITION_UNSUPPORTED` / `W_EVENT_ACTION_UNSUPPORTED` としてフレームごとに報告し、外部プログラム操作は `W_EVENT_ACTION_APPROXIMATE` として記録だけを行う。対応表・実測・制限は `docs/formats/mfu2-events.md`。
 - **アニメーションの近似（P3）**: `repeat > 1` と `repeatFrom > 0` は SpriteFrames では表現できず、前者は 1 回再生、後者は無視。`minSpeed != maxSpeed` は平均 FPS。方向の欠落は最近傍で代用し、Fusion の三角関数テーブルや方向→角度の回転は使わない。アニメーション条件（`ANIMPLAYING` / `CMPFRAME` など）、アニメーション付きビットマップフォントは未対応。フレーム遷移は `FrameFx` の ColorRect フェードで近似する（上記）。
 - **音声の未対応形式**: 非 PCM WAV（ADPCM など）、MIDI、Ogg Opus、FLAC、MP3、トラッカー形式、Amiga IFF、未判別のバイト列は原物保存。Ogg Vorbis は実装したが実ファイル未確認。音楽バンクは 3 サンプルとも 0 件で、実データでの再生は未確認。
 - **フォントの近似**: `ATNF` は LOGFONTW 参照のみで、埋め込みフォントとビットマップフォントは未対応。Label では下線・打ち消し線・文字集合・行間・複数段落を扱わず、`SystemFont` が実行環境に無い場合はフォールバックする。
@@ -399,7 +412,7 @@ Label 1 つに近似している。
 - **テキストの見た目**: Label で近似する（フォントは `SystemFont`、行間・折返しは未対応で Fusion と一致しない）。フォーマット済みテキストは RTF のプレーンテキストと最初のフォント/サイズだけを使い、色・太字/斜体の途中変更・表・画像・リンクは捨てる。Q&A の質問と回答は Label / Button にし、回答クリックを QEXACT / QFALSE / QEQUAL のイベントへ接続した。質問中の一時停止とボタンのレリーフ・配置フラグは再現しない。
 - **空プレースホルダーの中身**: 拡張オブジェクトの内部処理と、画像のない Active の動作は持たない。配置と描画順だけを保持する。
 - **画像の未確認部分**: RLEW / RLET は RLE と同じストリームと仮定している（`W_APPROXIMATE` を出す）。JPEG はパススルーで、透過は適用せず静止プレビューにも描かない。RLE・パレット・JPEG の実ファイルは手元に 0 件で、合成フィクスチャのみで検証した。同じパレット画像が複数フレームで別パレットを使う場合は最初のフレームのパレットで固定し、`palette-image-shared-across-palettes` を報告する。
-- **オブジェクトの未確認部分**: クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形に近似する。サブアプリは埋め込まず `[Sub-Application]` Label にする。Q&A の回答ボタンは操作でき、Q&A の条件・アクションは実行できる（質問中の一時停止は未再現）。スコアとライフは初期値の Label で、`SETSCORE` / `ADDSCORE` / `SUBSCORE` / `SETLIVES` / `ADDLIVES` / `SUBLIVES` によるフレーム内の Label 更新に対応したが、フレームをまたぐ値とプレイヤー別の値は未対応。Q&A・スコア・フォーマット済みテキスト・サブアプリ・塗りだけのクイック背景・カーソルアクション・スコア/ライフのシステムアクションは実ファイルに 0 件で、合成フィクスチャのみで検証した。
+- **オブジェクトの未確認部分**: クイック背景の gradient は色 2 を捨てて色 1 の `ColorRect` にし、楕円・線・枠は矩形に近似する。サブアプリは埋め込まず `[Sub-Application]` Label にする。Q&A の回答ボタンは操作でき、Q&A の条件・アクションは実行できる（質問中の一時停止は未再現）。スコアとライフは初期値の Label で、`SETSCORE` / `ADDSCORE` / `SUBSCORE` / `SETLIVES` / `ADDLIVES` / `SUBLIVES` によるフレーム内の Label 更新と、player 番号による対象の絞り込みに対応したが、フレームをまたぐ値の保持は未対応。Q&A・スコア・フォーマット済みテキスト・サブアプリ・塗りだけのクイック背景・カーソルアクション・スコア/ライフのシステムアクションは実ファイルに 0 件で、合成フィクスチャのみで検証した。
 - 公開資料が定義しないオブジェクト型 10〜31 は推測せず `E_PROFILE_UNKNOWN` で停止する。
 - 大きなフレーム: 上限は `maxFrameDimension` 1,000,000 / `maxFramePixels` 10^12。32 MP を超えるフレームは Godot のシーンとサイズは出力するが、静止プレビューを `I_PREVIEW_SKIPPED` 付きで省略する。数千万画素のフレームを Godot で描画した場合の性能は未確認。
 - 旧 `MMF2` の `mfaBuild >= 5` と LCID、build 282 / 285 / 287 / 289 / 290、v7 固有の差分は未確認。

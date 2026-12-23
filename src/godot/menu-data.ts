@@ -29,6 +29,10 @@ export interface RuntimeMenuItem {
   /** Shortcut text Fusion stores after a tab in the item name, for reports. */
   readonly shortcut?: string;
   readonly accelerator?: RuntimeMenuAccelerator;
+  /** Uppercase Fusion mnemonic letter (the character after `&`). */
+  readonly mnemonic?: string;
+  /** Godot resource path of an icon matched through CMenuImage id. */
+  readonly icon?: string;
   readonly children?: readonly RuntimeMenuItem[];
 }
 
@@ -96,13 +100,24 @@ export function decodeMenuAccelerator(
   };
 }
 
-/** Removes Fusion mnemonics and splits the tab-separated shortcut label. */
-function decodeLabel(name: string): { label: string; shortcut?: string } {
+/**
+ * Removes Fusion mnemonics and splits the tab-separated shortcut label. Fusion
+ * writes `(&F)` after localized titles and `&F` in plain titles; the character
+ * immediately after the ampersand is the Alt mnemonic in both forms.
+ */
+function decodeLabel(name: string): { label: string; shortcut?: string; mnemonic?: string } {
   const tab = name.indexOf('\t');
   const title = tab >= 0 ? name.slice(0, tab) : name;
   const shortcut = tab >= 0 ? name.slice(tab + 1) : undefined;
+  const mnemonicMatch = /&([^&])/.exec(title);
+  const mnemonic =
+    mnemonicMatch === null ? undefined : mnemonicMatch[1]?.toUpperCase();
   const label = title.replace(/&/g, '');
-  return shortcut === undefined || shortcut.length === 0 ? { label } : { label, shortcut };
+  return {
+    label,
+    ...(shortcut === undefined || shortcut.length === 0 ? {} : { shortcut }),
+    ...(mnemonic === undefined ? {} : { mnemonic }),
+  };
 }
 
 function acceleratorMap(menu: MenuBarIR): ReadonlyMap<number, RuntimeMenuAccelerator> {
@@ -118,16 +133,20 @@ function acceleratorMap(menu: MenuBarIR): ReadonlyMap<number, RuntimeMenuAcceler
 function convertItem(
   item: MenuItemIR,
   accelerators: ReadonlyMap<number, RuntimeMenuAccelerator>,
+  icons: ReadonlyMap<number, string>,
 ): RuntimeMenuItem {
-  const { label, shortcut } = decodeLabel(item.name);
+  const { label, shortcut, mnemonic } = decodeLabel(item.name);
   if (label.trim().length === 0) return { separator: true };
   const disabled = (item.flags & 0x0001) !== 0;
   const checked = (item.flags & 0x0008) !== 0;
+  const icon = item.id === undefined ? undefined : icons.get(item.id);
   if (item.children !== undefined && item.children.length > 0) {
     return {
       label,
       ...(disabled ? { disabled: true } : {}),
-      children: item.children.map((child) => convertItem(child, accelerators)),
+      ...(mnemonic === undefined ? {} : { mnemonic }),
+      ...(icon === undefined ? {} : { icon }),
+      children: item.children.map((child) => convertItem(child, accelerators, icons)),
     };
   }
   const accelerator =
@@ -138,15 +157,20 @@ function convertItem(
     ...(disabled ? { disabled: true } : {}),
     ...(checked ? { checked: true } : {}),
     ...(shortcut === undefined ? {} : { shortcut }),
+    ...(mnemonic === undefined ? {} : { mnemonic }),
+    ...(icon === undefined ? {} : { icon }),
     ...(accelerator === undefined ? {} : { accelerator }),
   };
 }
 
-export function buildRuntimeMenuData(menu: MenuBarIR): RuntimeMenuData {
+export function buildRuntimeMenuData(
+  menu: MenuBarIR,
+  icons: ReadonlyMap<number, string> = new Map(),
+): RuntimeMenuData {
   const accelerators = acceleratorMap(menu);
   const items: RuntimeMenuItem[] = [];
   for (const item of menu.items) {
-    const converted = convertItem(item, accelerators);
+    const converted = convertItem(item, accelerators, icons);
     // MenuBar has no separator between top-level menus; Fusion's top-level
     // separators have no meaning to emit.
     if (converted.separator === true) continue;

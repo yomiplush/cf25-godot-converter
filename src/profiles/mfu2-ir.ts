@@ -634,6 +634,31 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     });
   }
 
+  // CMenuImage's two fields are undocumented. The samples use an id of 0xFFFE
+  // (which matches no menu command) and a valid image-bank handle. Decode the
+  // handle so the icon is not lost, but do not invent an item association.
+  if (project.menu !== null) {
+    for (const menuImage of project.menu.images) {
+      if (assetByImage.has(menuImage.handle)) continue;
+      resolveImageAsset(
+        menuImage.handle,
+        'mfa:menu',
+        `menu image ${menuImage.id}`,
+        project.banks.palette,
+        project.banks.palette,
+        imageById,
+        bytes,
+        images,
+        encodedImages,
+        assetByImage,
+        paletteByImage,
+        decodedImageCache,
+        assets,
+        issues,
+      );
+    }
+  }
+
   // Behavior programs are object-scoped: resolve their shortcuts inside the
   // frame that owns the behavior. Their qualifier groups take ids after the
   // frame event handles; the global program is converted afterwards so its
@@ -804,6 +829,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     ...(behaviours.length === 0 ? {} : { behaviours }),
   };
   const analysis = analyzeProjectEvents(ir);
+  const approximateActionCount = (lines: readonly EventLineAnalysis[]): number => {
+    let count = 0;
+    for (const line of lines) {
+      for (const action of line.actions) {
+        if (action.compiled?.kind === 'executeProgram' || action.compiled?.kind === 'killProcess') {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  };
   const analysisByFrame = new Map(analysis.frames.map((frame) => [frame.frameId, frame]));
   const analysisByBehaviour = new Map(
     (analysis.behaviours ?? []).map((behaviour) => [behaviour.behaviourId, behaviour]),
@@ -828,6 +864,16 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
         ),
       );
     }
+    const frameApproximate = approximateActionCount(frameAnalysis.lines);
+    if (frameApproximate > 0) {
+      issues.push(
+        issue(
+          'W_EVENT_ACTION_APPROXIMATE',
+          { count: frameApproximate },
+          { sourceId: frameAnalysis.frameId },
+        ),
+      );
+    }
     if (frame.eventsRange.length > 0 && frameAnalysis.stats.executableLines === 0) {
       framesWithoutExecutableEvents += 1;
     }
@@ -842,6 +888,16 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     );
   }
   if (analysis.global !== undefined) {
+    const globalApproximate = approximateActionCount(analysis.global.lines);
+    if (globalApproximate > 0) {
+      issues.push(
+        issue(
+          'W_EVENT_ACTION_APPROXIMATE',
+          { count: globalApproximate },
+          { sourceId: 'global' },
+        ),
+      );
+    }
     for (const summary of analysis.global.unsupported) {
       issues.push(
         issue(
@@ -860,6 +916,16 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
     }
   }
   for (const behaviour of analysis.behaviours ?? []) {
+    const behaviourApproximate = approximateActionCount(behaviour.lines);
+    if (behaviourApproximate > 0) {
+      issues.push(
+        issue(
+          'W_EVENT_ACTION_APPROXIMATE',
+          { count: behaviourApproximate },
+          { sourceId: behaviour.behaviourId },
+        ),
+      );
+    }
     for (const summary of behaviour.unsupported) {
       issues.push(
         issue(
@@ -1046,14 +1112,17 @@ export function mfu2ToConversion(bytes: Uint8Array, project: Mfu2Project): Mfu2C
               `${JSON.stringify(
                 {
                   schemaVersion: 1,
-                  note: 'The CMenuBar / CMenuItem / CAccel structure is decoded and listed here. Every frame scene emits a Godot MenuBar built from this tree (runtime/menu_runtime.gd + custom/ui/menu.json). MENUSELECTED, MENUCHECKED, MENUENABLED, MENUVISIBLE and the MENU* actions address these menu ids; menu images (CMenuImage) remain unmapped.',
+                  note: 'The CMenuBar / CMenuItem / CAccel structure is decoded and listed here. Every frame scene emits a Godot MenuBar built from this tree (runtime/menu_runtime.gd + custom/ui/menu.json). MENUSELECTED, MENUCHECKED, MENUENABLED, MENUVISIBLE and the MENU* actions address these menu ids. CMenuImage image handles are decoded as assets below, but the samples use id 0xFFFE, which matches no menu command; item icons are therefore not attached.',
                   counts: {
                     topLevelItems: project.menu.items.length,
                     items: countMenuItems(project.menu.items),
                     accelerators: project.menu.accelerators.length,
                   },
                   windowMenuIndex: project.menu.windowMenuIndex,
-                  images: project.menu.images,
+                  images: project.menu.images.map((image) => ({
+                    ...image,
+                    assetId: assetByImage.get(image.handle)?.id ?? null,
+                  })),
                   emitted: {
                     nodes: 'MenuLayer/MenuBar in every frame scene',
                     runtimeScript: 'res://runtime/menu_runtime.gd',
@@ -1156,7 +1225,8 @@ function imageDecodeKey(
 
 function resolveImageAsset(
   handle: number,
-  object: ObjectRecord,
+  sourceId: string,
+  pathName: string,
   framePalette: readonly (readonly [number, number, number])[],
   imageBankPalette: readonly (readonly [number, number, number])[],
   imageById: ReadonlyMap<number, ImageRecord>,
@@ -1174,8 +1244,8 @@ function resolveImageAsset(
     issues.push(
       issue(
         'E_UNRESOLVED_REFERENCE',
-        { path: object.name, target: `image:${handle}` },
-        { sourceId: `object:${object.handle}` },
+        { path: pathName, target: `image:${handle}` },
+        { sourceId },
       ),
     );
     assetByImage.set(handle, null);
@@ -1206,7 +1276,7 @@ function resolveImageAsset(
       issues.push(
         issue(
           'E_ASSET_UNSUPPORTED',
-          { path: `${object.name} (${decoded.reason})` },
+          { path: `${pathName} (${decoded.reason})` },
           { sourceId: `image:${handle}` },
         ),
       );
@@ -1267,7 +1337,7 @@ function resolveImageAsset(
       issues.push(
         issue(
           'E_ASSET_UNSUPPORTED',
-          { path: `${object.name} (${decoded.reason})` },
+          { path: `${pathName} (${decoded.reason})` },
           { sourceId: `image:${handle}` },
         ),
       );
@@ -1401,7 +1471,8 @@ function buildDefinition(
         for (const handle of direction.frames) {
           const asset = resolveImageAsset(
             handle,
-            object,
+            `object:${object.handle}`,
+            object.name,
             framePalette,
             imageBankPalette,
             imageById,
@@ -1478,7 +1549,8 @@ function buildDefinition(
     if (imageHandle !== undefined) {
       const asset = resolveImageAsset(
         imageHandle,
-        object,
+        `object:${object.handle}`,
+        object.name,
         framePalette,
         imageBankPalette,
         imageById,
@@ -1507,6 +1579,9 @@ function buildDefinition(
       ...(object.alterableValues === undefined
         ? {}
         : { alterableValues: object.alterableValues }),
+      ...(object.alterableStrings === undefined
+        ? {}
+        : { alterableStrings: object.alterableStrings }),
       ...collisionFields,
     };
     if (object.type === 0) {
@@ -1679,6 +1754,13 @@ function buildDefinition(
       ...(font === undefined ? {} : { font }),
       ...stringAlignment,
       sourceType: object.typeName,
+      ...(object.player === undefined ? {} : { player: object.player }),
+      ...(object.alterableValues === undefined
+        ? {}
+        : { alterableValues: object.alterableValues }),
+      ...(object.alterableStrings === undefined
+        ? {}
+        : { alterableStrings: object.alterableStrings }),
       ...(initialValue === undefined ? {} : { initialValue }),
       ...(object.counterMinimum === undefined ? {} : { counterMinimum: object.counterMinimum }),
       ...(object.counterMaximum === undefined ? {} : { counterMaximum: object.counterMaximum }),
@@ -1698,6 +1780,9 @@ function buildDefinition(
     ...(object.alterableValues === undefined
       ? {}
       : { alterableValues: object.alterableValues }),
+    ...(object.alterableStrings === undefined
+      ? {}
+      : { alterableStrings: object.alterableStrings }),
     ...(animations === undefined ? {} : { animations }),
     ...collisionFields,
     ...extensionFields,
@@ -1821,6 +1906,7 @@ function convertParameter(
           },
         }),
     ...(parameter.string === undefined ? {} : { string: parameter.string }),
+    ...(parameter.color === undefined ? {} : { color: parameter.color }),
     ...(parameter.sample === undefined ? {} : { sample: parameter.sample }),
   };
 }

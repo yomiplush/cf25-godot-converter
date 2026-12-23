@@ -262,7 +262,6 @@ export function buildGodotProject(
       framesWithProgram.add(behaviour.frameId);
     }
   }
-  const menuData = ir.menu === undefined ? undefined : buildRuntimeMenuData(ir.menu);
   const framesWithFx = new Set(
     ir.frames
       .filter(
@@ -334,6 +333,16 @@ export function buildGodotProject(
       state: asset.decodable ? 'native' : 'preserved',
     });
   }
+
+  const menuIcons = new Map<number, string>();
+  if (ir.menu !== undefined) {
+    for (const image of ir.menu.images ?? []) {
+      const path = assetPathById.get(`image:${image.handle}`);
+      if (path !== undefined) menuIcons.set(image.id, path);
+    }
+  }
+  const menuData =
+    ir.menu === undefined ? undefined : buildRuntimeMenuData(ir.menu, menuIcons);
 
   const definitionSceneById = new Map<string, string>();
   const definitionById = new Map(ir.definitions.map((definition) => [definition.id, definition]));

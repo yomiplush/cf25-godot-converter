@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { convertMfu2Document, type ConversionOutcome } from '../src/convert/pipeline.ts';
 import { analyzeProjectEvents } from '../src/events/semantics.ts';
+import { buildRuntimeMenuData } from '../src/godot/menu-data.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import { readMfu2 } from '../src/profiles/mfu2.ts';
 import {
@@ -64,7 +65,7 @@ const sampleMenu = {
     { shift: 0x01, key: 112, command: 1024 },
   ],
   windowMenuIndex: 3,
-  images: [{ id: 1, handle: 7 }],
+  images: [{ id: 1, handle: 1 }],
 };
 
 describe('menu bar decoding', () => {
@@ -74,6 +75,33 @@ describe('menu bar decoding', () => {
     expect(project?.menu).toEqual(sampleMenu);
     const conversion = mfu2ToConversion(bytes, project!);
     expect(conversion?.ir.menu).toEqual(sampleMenu);
+  });
+
+  it('reads legacy ANSI menu names from MMF2 containers', () => {
+    const bytes = buildSyntheticMfu2({
+      format: 'MMF2',
+      unicodeStrings: false,
+      menu: sampleMenu,
+      frames: [stage([])],
+    });
+    const read = readMfu2(bytes);
+    expect(read.project?.stage).toBe('complete');
+    expect(read.project?.menu?.items).toEqual(sampleMenu.items);
+  });
+
+  it('keeps the top-level mnemonic and maps CMenuImage ids to item icons', () => {
+    const data = buildRuntimeMenuData(
+      sampleMenu,
+      new Map([[1010, 'res://assets/images/a_0001.png']]),
+    );
+    expect(data.items[0]?.label).toBe('File');
+    expect(data.items[0]?.mnemonic).toBe('F');
+    const firstChild = data.items[0]?.children?.[0];
+    expect(firstChild).toMatchObject({
+      label: 'New',
+      mnemonic: 'N',
+      icon: 'res://assets/images/a_0001.png',
+    });
   });
 });
 
@@ -164,11 +192,16 @@ describe('menu bar emission', () => {
     expect(summary).toContain('Godot の MenuBar');
   });
 
-  it('keeps menu images reported but emits the rest of the menu', async () => {
+  it('decodes menu images and keeps the unmapped-image warning', async () => {
     const bytes = buildSyntheticMfu2({ menu: sampleMenu, frames: [stage([])] });
     const outcome = await convertMfu2Document(bytes, { demo: false });
     if (!outcome.ok) throw new Error('conversion failed');
     expect(outcome.files.some((file) => file.path === 'game/custom/ui/menu.json')).toBe(true);
+    expect(outcome.files.some((file) => file.path === 'game/assets/images/a_0001.png')).toBe(true);
+    const report = fileJson<{
+      images: { id: number; handle: number; assetId: string | null }[];
+    }>(outcome, 'report/menu.json');
+    expect(report.images[0]).toMatchObject({ id: 1, handle: 1, assetId: 'image:1' });
     expect(
       outcome.issues.some(
         (entry) =>

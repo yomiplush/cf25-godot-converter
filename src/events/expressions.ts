@@ -67,6 +67,9 @@ const BINARY_PRECEDENCE: ReadonlyMap<number, number> = new Map([
 const FUNCTIONS: ReadonlyMap<number, FunctionSpec> = new Map([
   [1, { argc: 1, args: ['number'], result: 'number' }], // RANDOM
   [2, { argc: 1, args: ['number'], result: 'number' }], // VARGLO(index)
+  [4, { argc: 1, args: ['number'], result: 'string' }], // STR$(number)
+  [38, { argc: 0, args: [], result: 'string' }], // GETCOMMANDLINE$ (empty in exported runtimes)
+  [39, { argc: 1, args: ['string'], result: 'string' }], // GETCOMMANDITEM$(item) (empty)
   [28, { argc: 1, args: ['number'], result: 'number' }], // INT
   [29, { argc: 1, args: ['number'], result: 'number' }], // ABS
   [30, { argc: 1, args: ['number'], result: 'number' }], // CEIL
@@ -130,6 +133,20 @@ function isWindowControlDefinition(definition: DefinitionIR): boolean {
   return file === 'kcwctrl.mfx' || file === 'kcwctrl';
 }
 
+function isActiveLikeDefinition(definition: DefinitionIR): boolean {
+  return (
+    definition.kind === 'active' ||
+    (definition.kind === 'empty' && definition.sourceType === 'active')
+  );
+}
+
+function isIniDefinition(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  const name = definition.extensionName?.toLowerCase() ?? '';
+  return file === 'kcini.mfx' || file === 'kcini' || name === 'ini';
+}
+
 function isClickteamMovementControllerDefinition(definition: DefinitionIR): boolean {
   if (definition.kind === 'text') return false;
   const file = definition.extensionFile?.toLowerCase() ?? '';
@@ -138,12 +155,11 @@ function isClickteamMovementControllerDefinition(definition: DefinitionIR): bool
 
 /**
  * Window Control expression ids (already with the extension's 80 base
- * removed) that return a number and that the runtime can evaluate. The
- * official HTML5 runtime defines 0..14; 9 (WindowTitle) is a string and
- * 6 (screen depth) / 10 (background colour) are not implemented here.
+ * removed) that return a number. The official HTML5 runtime defines 0..14;
+ * 9 (WindowTitle) is a string and is handled separately.
  */
 const WINDOW_CONTROL_NUMBER_EXPRESSIONS: ReadonlySet<number> = new Set([
-  0, 1, 2, 3, 4, 5, 7, 8, 11, 12, 13, 14,
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14,
 ]);
 
 /** True when an expression can carry the final value expected by the caller. */
@@ -255,10 +271,61 @@ function compileTokens(
       if (project !== undefined && definitions.length !== targetIds.length) return undefined;
       if (token.objectType === 34 && token.id >= 80 && token.id <= 94) {
         const extensionExpression = token.id - 80;
-        if (!WINDOW_CONTROL_NUMBER_EXPRESSIONS.has(extensionExpression)) return undefined;
         if (!definitions.every(isWindowControlDefinition)) return undefined;
+        if (extensionExpression === 9) {
+          cursor += 1;
+          program.push({ op: 'window', id: 9 });
+          return 'string';
+        }
+        if (!WINDOW_CONTROL_NUMBER_EXPRESSIONS.has(extensionExpression)) return undefined;
         cursor += 1;
         program.push({ op: 'window', id: extensionExpression });
+        return 'number';
+      }
+      if (token.objectType === 32 && token.id === 80) {
+        if (!definitions.every(isIniDefinition)) return undefined;
+        cursor += 1;
+        program.push({
+          op: 'object',
+          objectType: token.objectType,
+          id: token.id,
+          target: targetKey,
+        });
+        return 'number';
+      }
+      if (token.objectType === 2 && token.id === 19) {
+        if (!definitions.every(isActiveLikeDefinition)) return undefined;
+        if (token.index === undefined) return undefined;
+        cursor += 1;
+        program.push({
+          op: 'object',
+          objectType: token.objectType,
+          id: token.id,
+          target: targetKey,
+          index: token.index,
+        });
+        return 'string';
+      }
+      if (token.objectType === 2 && token.id === 83) {
+        if (!definitions.every(isActiveLikeDefinition)) return undefined;
+        cursor += 1;
+        program.push({
+          op: 'object',
+          objectType: token.objectType,
+          id: token.id,
+          target: targetKey,
+        });
+        return 'number';
+      }
+      if (token.objectType === 3 && (token.id === 40 || token.id === 41)) {
+        if (!definitions.every((definition) => definition.kind === 'text')) return undefined;
+        cursor += 1;
+        program.push({
+          op: 'object',
+          objectType: token.objectType,
+          id: token.id,
+          target: targetKey,
+        });
         return 'number';
       }
       if (token.objectType === 38 && token.id === 135) {
@@ -395,7 +462,13 @@ function compileTokens(
       cursor += 1;
       const right = parseBinary(precedence + 1);
       if (right === undefined) return undefined;
-      if (left !== 'number' || right !== 'number') return undefined;
+      if (left === 'string' || right === 'string') {
+        // Fusion uses '+' for string concatenation as well as addition.
+        if (token.id !== 2 || left !== 'string' || right !== 'string') return undefined;
+        program.push({ op: 'binary', id: token.id });
+        left = 'string';
+        continue;
+      }
       program.push({ op: 'binary', id: token.id });
       left = 'number';
     }
@@ -560,15 +633,9 @@ export function compileStringExpression(
       return { kind: 'constant', value: instruction.value };
     }
   }
-  if (project === undefined) return undefined;
-  // Global strings are readable without further runtime state.
-  if (compiled.program.length === 1) {
-    const instruction = compiled.program[0];
-    if (instruction !== undefined && typeof instruction !== 'number' && instruction.op === 'globalString') {
-      return { kind: 'expression', expression: freezeProgram(compiled.program) };
-    }
-  }
-  return undefined;
+  // Other string programs (global strings, alterable strings, window titles,
+  // command-line helpers) are evaluated by the runtime.
+  return { kind: 'expression', expression: freezeProgram(compiled.program) };
 }
 
 /** Backwards-compatible constant-only evaluator used by tests and reports. */

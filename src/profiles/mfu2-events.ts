@@ -110,6 +110,8 @@ export interface EventParameterRecord {
   readonly position?: EventPositionRecord;
   readonly create?: EventCreateRecord;
   readonly string?: string;
+  /** PARAM_COLOUR (code 24): the RGB triples stored in the file. */
+  readonly color?: readonly [number, number, number];
   /**
    * PARAM_SAMPLE / PARAM_MUSIC (codes 6, 7, 35, 36): the bank handle, the
    * per-parameter flags, and the name stored next to them in MFA files.
@@ -386,6 +388,13 @@ function decodePayload(
     case 67:
     case 70:
       return available >= 4 ? { int: int32(0) } : {};
+    case 24:
+      // PARAM_COLOUR: CFile.readAColor reads three bytes (R, G, B) and
+      // discards the fourth. Some builds append zero padding inside the
+      // declared parameter size; ignore it.
+      return available >= 3
+        ? { color: [bytes[start] ?? 0, bytes[start + 1] ?? 0, bytes[start + 2] ?? 0] }
+        : {};
     case 9:
     case 21: {
       const decodedPosition = position();
@@ -776,13 +785,34 @@ export interface GlobalEventBlockResult {
  * same CEvents / CEventObject records the frame reader already walks. The
  * project-global block seen in real files is KLBE, DAEH, STVE, SJBO, !DNE.
  *
- * The tag `SPRG`, `NJBO` and `TYAL` are event-editor metadata whose layout is
- * not documented. The walk stops at the first of them (or any other unknown
- * tag) and reports `truncated`; the events and object table read before that
- * point are still valid. Only the documented and understood tags are consumed,
- * so a malformed file cannot make the reader allocate or scan past the
- * declared block.
+ * The tags `SPRG`, `NJBO` and `TYAL` are event-editor metadata whose layout is
+ * not documented. They contain no event data the converter uses; after the
+ * first one the walk looks for the block's `!DNE` terminator (bounded by the
+ * declared block length) and stops there without marking the block truncated.
+ * If the terminator is missing, `truncated` stays true and the stop is
+ * reported. Only the documented and understood tags are decoded, so a
+ * malformed file cannot make the reader allocate or scan past the declared
+ * block.
  */
+function findAsciiTag(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  tag: string,
+): number | null {
+  if (tag.length !== 4) return null;
+  const code = (tag.charCodeAt(0) << 24) | (tag.charCodeAt(1) << 16) | (tag.charCodeAt(2) << 8) | tag.charCodeAt(3);
+  for (let index = start; index + 4 <= end; index += 1) {
+    const value =
+      ((bytes[index] ?? 0) << 24) |
+      ((bytes[index + 1] ?? 0) << 16) |
+      ((bytes[index + 2] ?? 0) << 8) |
+      (bytes[index + 3] ?? 0);
+    if (value === code) return index;
+  }
+  return null;
+}
+
 export function readGlobalEventBlock(
   bytes: Uint8Array,
   offset: number,
@@ -866,8 +896,16 @@ export function readGlobalEventBlock(
     if (tag === '!DNE') {
       break;
     }
-    // SPRG / NJBO / TYAL and any other undocumented editor chunk: stop instead
-    // of guessing a payload length.
+    if (tag === 'SPRG' || tag === 'NJBO' || tag === 'TYAL') {
+      // These editor chunks have no documented size prefix. They sit after the
+      // STVE/SJBO data and end at the block's !DNE terminator. Do not guess a
+      // payload length; only accept the block when the terminator is present
+      // inside the declared range.
+      if (findAsciiTag(bytes, cursor + 4, end, '!DNE') === null) truncated = true;
+      break;
+    }
+    // Any other undocumented editor chunk: stop instead of guessing a payload
+    // length.
     truncated = true;
     break;
   }

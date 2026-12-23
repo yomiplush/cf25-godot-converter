@@ -97,6 +97,10 @@ export const ISSUE_TEXT: Record<IssueCode, Template> = {
     ja: '未対応のアクション {objectType}:{id} が {count} 件あり、そのアクションを含む行（{sourceId}）は実行しません（理由: {reason}）。',
     en: 'Action {objectType}:{id} occurs {count} time(s) and is not executed in {sourceId} (reason: {reason}).',
   },
+  W_EVENT_ACTION_APPROXIMATE: {
+    ja: '外部プロセスの操作が {count} 件あります（{sourceId}）。要求として記録しますが、書き出した Godot ゲームでは実行しません。',
+    en: '{count} external-process action(s) in {sourceId} are recorded as requests but not executed by the exported Godot game.',
+  },
   W_AUDIO_FORMAT_UNSUPPORTED: {
     ja: '音声形式 {format} が {count} 件あり、Godot で再生できる形式へ変換できないため、元のバイト列を game/custom/audio/ にそのまま保存しました。',
     en: '{count} audio item(s) use the unsupported format {format}; the original bytes were preserved under game/custom/audio/ instead of being converted.',

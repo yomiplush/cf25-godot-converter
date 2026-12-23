@@ -129,6 +129,8 @@ export type SyntheticObject =
       readonly animations?: readonly SyntheticAnimation[];
       readonly qualifiers?: readonly number[];
       readonly behaviours?: readonly SyntheticBehaviour[];
+      readonly alterableValues?: readonly number[];
+      readonly alterableStrings?: readonly string[];
     }
   | {
       readonly kind: 'extension';
@@ -141,6 +143,8 @@ export type SyntheticObject =
       readonly fileName?: string;
       readonly qualifiers?: readonly number[];
       readonly behaviours?: readonly SyntheticBehaviour[];
+      readonly alterableValues?: readonly number[];
+      readonly alterableStrings?: readonly string[];
     }
   | {
       readonly kind: 'backdrop';
@@ -175,6 +179,7 @@ export type SyntheticObject =
       readonly color?: readonly [number, number, number];
       readonly width?: number;
       readonly height?: number;
+      readonly player?: number;
     }
   | {
       readonly kind: 'formatted-text';
@@ -577,6 +582,8 @@ export interface SyntheticEventParameterSpec {
   readonly expressionTokens?: readonly SyntheticExpressionTokenSpec[];
   readonly short?: number;
   readonly int?: number;
+  /** PARAM_COLOUR (code 24). */
+  readonly color?: readonly [number, number, number];
   readonly object?: {
     readonly objectInfo: number;
     readonly objectInfoList: number;
@@ -698,6 +705,11 @@ function writeSyntheticParameter(
     writer.i16(parameter.comparison ?? 0);
     writer.i16(-1).i16(0).u16(10).i32(parameter.literal);
     writer.i16(0).i16(0);
+    return;
+  }
+  if (parameter.code === 24 && parameter.color !== undefined) {
+    writer.u16(8).u16(parameter.code);
+    writer.u8(parameter.color[0]).u8(parameter.color[1]).u8(parameter.color[2]).u8(0);
     return;
   }
   if (parameter.code === 1 && parameter.object !== undefined) {
@@ -880,12 +892,24 @@ function writeObjectCommon(
   qualifiers: readonly number[] = [],
   behaviours: readonly SyntheticBehaviour[] = [],
   unicode = true,
+  alterableValues: readonly number[] = [],
+  alterableStrings: readonly string[] = [],
 ): void {
   writer.u32(0).u32(0).u32(0); // object flags, new object flags, background colour
   for (let index = 0; index < 8; index += 1) writer.u16(qualifiers[index] ?? 0xffff); // qualifier slots
   writer.u16(0xffff); // ninth slot (always empty)
-  writer.u32(0); // alterable values
-  writer.u32(0); // alterable strings
+  writer.u32(alterableValues.length);
+  for (const [valueIndex, value] of alterableValues.entries()) {
+    writer.cstring(`Value ${valueIndex + 1}`, unicode);
+    writer.u32(0); // type 0: int
+    writer.i32(value);
+  }
+  writer.u32(alterableStrings.length);
+  for (const [stringIndex, value] of alterableStrings.entries()) {
+    writer.cstring(`String ${stringIndex + 1}`, unicode);
+    writer.u32(2); // type 2: string
+    writer.cstring(value, unicode);
+  }
   writer.u32(0); // movements
   writer.u32(behaviours.length);
   for (const behaviour of behaviours) {
@@ -933,11 +957,25 @@ function writeAnimations(writer: Writer, animations: readonly SyntheticAnimation
 function writeObject(writer: Writer, object: SyntheticObject, handle: number, unicode: boolean): void {
   if (object.kind === 'active') {
     writeObjectHeader(writer, 2, handle, object.name ?? 'Active', unicode);
-    writeObjectCommon(writer, object.qualifiers ?? [], object.behaviours ?? [], unicode);
+    writeObjectCommon(
+      writer,
+      object.qualifiers ?? [],
+      object.behaviours ?? [],
+      unicode,
+      object.alterableValues ?? [],
+      object.alterableStrings ?? [],
+    );
     writeAnimations(writer, object.animations ?? [], unicode);
   } else if (object.kind === 'extension') {
     writeObjectHeader(writer, object.objectType ?? 32, handle, object.name ?? 'Extension', unicode);
-    writeObjectCommon(writer, object.qualifiers ?? [], object.behaviours ?? [], unicode);
+    writeObjectCommon(
+      writer,
+      object.qualifiers ?? [],
+      object.behaviours ?? [],
+      unicode,
+      object.alterableValues ?? [],
+      object.alterableStrings ?? [],
+    );
     writeAnimations(writer, object.animations ?? [], unicode);
     writer.i32(-1); // extension type: identity block follows
     writer.cstring(object.extensionName ?? 'Test', unicode);
@@ -973,7 +1011,7 @@ function writeObject(writer: Writer, object: SyntheticObject, handle: number, un
   } else if (object.kind === 'score') {
     writeObjectHeader(writer, 5, handle, object.name ?? 'Score', unicode);
     writeObjectCommon(writer);
-    writer.u32(0); // player
+    writer.u32(object.player ?? 0); // player
     writer.u32(0); // image count
     writer.u32(1); // flags ("use text")
     const [r = 255, g = 255, b = 255] = object.color ?? [];
@@ -1125,19 +1163,30 @@ function writeNullTerminatedUnicode(writer: Writer, text: string): void {
   writer.u16(0);
 }
 
-function writeMenuItem(writer: Writer, item: SyntheticMenuItem): void {
+function writeNullTerminatedText(writer: Writer, text: string, unicode: boolean): void {
+  if (unicode) {
+    writeNullTerminatedUnicode(writer, text);
+    return;
+  }
+  for (let index = 0; index < text.length; index += 1) {
+    writer.u8(text.charCodeAt(index) & 0xff);
+  }
+  writer.u8(0);
+}
+
+function writeMenuItem(writer: Writer, item: SyntheticMenuItem, unicode: boolean): void {
   writer.u16(item.flags);
   if ((item.flags & 0x0010) === 0) writer.u16(item.id ?? 0);
-  writeNullTerminatedUnicode(writer, item.name);
+  writeNullTerminatedText(writer, item.name, unicode);
   if ((item.flags & 0x0010) !== 0) {
-    for (const child of item.children ?? []) writeMenuItem(writer, child);
+    for (const child of item.children ?? []) writeMenuItem(writer, child, unicode);
   }
 }
 
-function writeSyntheticMenu(writer: Writer, menu: SyntheticMenu): void {
+function writeSyntheticMenu(writer: Writer, menu: SyntheticMenu, unicode: boolean): void {
   const itemsWriter = new Writer();
   itemsWriter.u32(0);
-  for (const item of menu.items) writeMenuItem(itemsWriter, item);
+  for (const item of menu.items) writeMenuItem(itemsWriter, item, unicode);
   const itemBytes = itemsWriter.toBytes();
   const accelerators = menu.accelerators ?? [];
   const menuSize = itemBytes.length;
@@ -1249,7 +1298,7 @@ export function buildSyntheticMfu2(options: SyntheticOptions = {}): Uint8Array {
   if (options.menu === undefined) {
     writer.u32(0); // menu bar size
   } else {
-    writeSyntheticMenu(writer, options.menu);
+    writeSyntheticMenu(writer, options.menu, unicode);
   }
   writer.u32(options.menu?.windowMenuIndex ?? 0); // MDI window menu
   const menuImages = options.menu?.images ?? [];

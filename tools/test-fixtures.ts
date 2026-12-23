@@ -96,6 +96,7 @@ interface GodotMenuItem {
   readonly disabled: boolean;
   readonly separator: boolean;
   readonly accelerator: number;
+  readonly icon?: boolean;
   readonly submenu?: string;
   readonly children?: readonly GodotMenuItem[];
 }
@@ -106,6 +107,7 @@ interface GodotMenuBar {
     readonly disabled: boolean;
     readonly items: readonly GodotMenuItem[];
   }[];
+  readonly mnemonics?: readonly string[];
 }
 
 interface GodotDump {
@@ -186,6 +188,11 @@ function compareMenuItems(
         `${path}: expected accelerator ${accelerator}, got ${found.accelerator}`,
       );
     }
+    if ((wanted.icon !== undefined) !== (found.icon === true)) {
+      problems.push(
+        `${path}: expected icon=${String(wanted.icon !== undefined)} but Godot reports ${String(found.icon === true)}`,
+      );
+    }
   }
 }
 
@@ -216,6 +223,14 @@ function compareMenuBar(
       );
     }
     compareMenuItems(problems, path, found.items, wanted.children ?? []);
+  }
+  const expectedMnemonics = expected
+    .filter((item) => item.mnemonic !== undefined && item.disabled !== true)
+    .map((item) => item.mnemonic);
+  if (JSON.stringify(actual.mnemonics ?? []) !== JSON.stringify(expectedMnemonics)) {
+    problems.push(
+      `${label}: expected menu mnemonics ${JSON.stringify(expectedMnemonics)}, got ${JSON.stringify(actual.mnemonics ?? [])}`,
+    );
   }
 }
 
@@ -445,6 +460,7 @@ function compareScene(
 
 interface RuntimeStateExpectation {
   readonly instanceId: string;
+  readonly alive?: boolean;
   readonly vars?: Readonly<Record<string, number>>;
   readonly flags?: number;
   readonly direction?: number;
@@ -453,6 +469,10 @@ interface RuntimeStateExpectation {
   readonly animationName?: string;
   readonly frame?: number;
   readonly counter?: number;
+  readonly angle?: number;
+  readonly position?: readonly [number, number];
+  readonly labelText?: string;
+  readonly labelColor?: readonly [number, number, number];
 }
 
 interface RuntimeInfoExpectation {
@@ -466,6 +486,12 @@ interface RuntimeInfoExpectation {
   readonly inputEnabled?: readonly boolean[];
   readonly playerNames?: readonly string[];
   readonly windowRequests?: readonly { readonly kind: string; readonly value: number }[];
+  readonly externalRequests?: readonly {
+    readonly kind: string;
+    readonly value: string;
+    readonly arguments?: string;
+    readonly windowMode?: number;
+  }[];
   readonly menu?: {
     readonly checked: readonly number[];
     readonly disabled: readonly number[];
@@ -483,6 +509,8 @@ interface AcceptanceCase {
   readonly allowSceneSwitch?: boolean;
   /** Select this menu command through the generated PopupMenu signal. */
   readonly menuCommand?: number;
+  /** Open a top-level menu through its Alt mnemonic after the run. */
+  readonly menuMnemonic?: string;
   readonly audioExpectation?: readonly { readonly kind: string; readonly path: string }[];
   readonly textureExpectations?: readonly {
     readonly texturePath: string;
@@ -643,6 +671,9 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
     if (testCase.menuCommand !== undefined) {
       eventArguments.push(`--menu-command=${testCase.menuCommand}`);
     }
+    if (testCase.menuMnemonic !== undefined) {
+      eventArguments.push(`--menu-mnemonic=${testCase.menuMnemonic}`);
+    }
     const eventRun = runGodot(
       [
         '--headless',
@@ -682,6 +713,7 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
           inputEnabled?: unknown;
           playerNames?: unknown;
           windowRequests?: unknown;
+          externalRequests?: unknown;
           menu?: {
             checked?: unknown;
             disabled?: unknown;
@@ -775,6 +807,47 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
       if (expected.counter !== undefined && Number(actual['counter']) !== expected.counter) {
         problems.push(`${expected.instanceId} counter: expected ${expected.counter}, got ${String(actual['counter'])}`);
       }
+      if (expected.alive !== undefined && Boolean(actual['alive']) !== expected.alive) {
+        problems.push(
+          `${expected.instanceId} alive: expected ${String(expected.alive)}, got ${String(actual['alive'])}`,
+        );
+      }
+      if (expected.angle !== undefined) {
+        const actualAngle = Number(actual['angle']);
+        if (Math.abs(actualAngle - expected.angle) > 0.001) {
+          problems.push(
+            `${expected.instanceId} angle: expected ${expected.angle}, got ${String(actual['angle'])}`,
+          );
+        }
+      }
+      if (expected.position !== undefined) {
+        const position = Array.isArray(actual['position']) ? (actual['position'] as unknown[]) : [];
+        if (
+          Number(position[0]) !== expected.position[0] ||
+          Number(position[1]) !== expected.position[1]
+        ) {
+          problems.push(
+            `${expected.instanceId} position: expected ${expected.position.join(',')}, got ${position.join(',')}`,
+          );
+        }
+      }
+      if (expected.labelText !== undefined && String(actual['labelText']) !== expected.labelText) {
+        problems.push(
+          `${expected.instanceId} labelText: expected ${JSON.stringify(expected.labelText)}, got ${JSON.stringify(actual['labelText'])}`,
+        );
+      }
+      if (expected.labelColor !== undefined) {
+        const color = Array.isArray(actual['labelColor']) ? (actual['labelColor'] as unknown[]) : [];
+        if (
+          Number(color[0]) !== expected.labelColor[0] ||
+          Number(color[1]) !== expected.labelColor[1] ||
+          Number(color[2]) !== expected.labelColor[2]
+        ) {
+          problems.push(
+            `${expected.instanceId} labelColor: expected ${expected.labelColor.join(',')}, got ${color.join(',')}`,
+          );
+        }
+      }
     }
     const infoExpectation = testCase.runtimeInfoExpectation;
     if (infoExpectation !== undefined) {
@@ -851,6 +924,29 @@ async function accept(testCase: AcceptanceCase): Promise<string> {
         if (JSON.stringify(info.windowRequests) !== JSON.stringify(infoExpectation.windowRequests)) {
           problems.push(
             `runtime window requests: expected ${JSON.stringify(infoExpectation.windowRequests)}, got ${JSON.stringify(info.windowRequests)}`,
+          );
+        }
+      }
+      if (infoExpectation.externalRequests !== undefined) {
+        const normalizeRequest = (entry: Record<string, unknown>) => ({
+          kind: String(entry['kind'] ?? ''),
+          value: String(entry['value'] ?? ''),
+          ...(entry['arguments'] === undefined
+            ? {}
+            : { arguments: String(entry['arguments']) }),
+          ...(entry['windowMode'] === undefined
+            ? {}
+            : { windowMode: Number(entry['windowMode']) }),
+        });
+        const actualRequests = Array.isArray(info.externalRequests)
+          ? info.externalRequests.map((entry) => normalizeRequest(entry as Record<string, unknown>))
+          : [];
+        if (
+          JSON.stringify(actualRequests) !==
+          JSON.stringify(infoExpectation.externalRequests.map((entry) => normalizeRequest(entry)))
+        ) {
+          problems.push(
+            `runtime external requests: expected ${JSON.stringify(infoExpectation.externalRequests)}, got ${JSON.stringify(info.externalRequests)}`,
           );
         }
       }
@@ -1230,6 +1326,7 @@ async function main(): Promise<void> {
   const menuBehaviour = await convertMfu2Document(
     buildSyntheticMfu2({
       menu: {
+        images: [{ id: 1010, handle: 1 }],
         items: [
           {
             flags: 0x0090,
@@ -1279,12 +1376,333 @@ async function main(): Promise<void> {
     label: 'synthetic-menu-behaviour',
     outcome: menuBehaviour,
     menuCommand: 1010,
+    menuMnemonic: 'F',
     runtimeExpectation: [
       { instanceId: 'frame:1/instance:1', vars: { '0': 42, '1': 7, '2': 99, '3': 5 } },
       { instanceId: 'frame:1/instance:2', vars: { '0': 42, '1': 7, '2': 99, '3': 5 } },
     ],
     runtimeInfoExpectation: {
       menu: { checked: [1011, 1013], disabled: [1012, 1014], visible: false },
+    },
+  });
+
+  // Ini, The Big Box, compare-alterable-string, text actions, flag toggling,
+  // angle, per-player score, ExternalProgram/KillProcess requests and the
+  // QUITAPPLICATION trigger. The frame event program is deliberately compact
+  // but each event targets a different path in the runtime.
+  const advancedNumber = (value: number) => ({ code: 22, comparison: 0, literal: value });
+  const advancedText = (value: string) => ({
+    code: 45,
+    comparison: 0,
+    expressionTokens: [{ objectType: -1, id: 3, value }],
+  });
+  const advancedSetVar = (
+    index: number,
+    value: number,
+  ) => ({
+    objectType: 2,
+    id: 31,
+    objectInfo: 0,
+    parameters: [{ code: 50, short: index }, advancedNumber(value)],
+  });
+  const advancedSetVarExpression = (
+    index: number,
+    expressionTokens: readonly { readonly objectType: number; readonly id: number; readonly objectInfo?: number; readonly objectInfoList?: number; readonly index?: number; readonly value?: number | string }[],
+  ) => ({
+    objectType: 2,
+    id: 31,
+    objectInfo: 0,
+    parameters: [
+      { code: 50, short: index },
+      { code: 22, comparison: 0, expressionTokens },
+    ],
+  });
+  const advancedEvents = buildSyntheticEventArea({
+    events: [
+      {
+        conditions: [
+          { objectType: -1, id: -1 },
+          { objectType: -1, id: -6 },
+        ],
+        actions: [
+          { objectType: 32, id: 80, objectInfo: 3, parameters: [advancedText('G')] },
+          { objectType: 32, id: 81, objectInfo: 3, parameters: [advancedText('I')] },
+          { objectType: 32, id: 85, objectInfo: 3, parameters: [advancedText('42')] },
+          advancedSetVarExpression(0, [
+            { objectType: 32, id: 80, objectInfo: 3, objectInfoList: 0 },
+          ]),
+          {
+            objectType: 3,
+            id: 88,
+            objectInfo: 1,
+            parameters: [
+              {
+                code: 45,
+                comparison: 0,
+                expressionTokens: [
+                  { objectType: 2, id: 19, objectInfo: 0, objectInfoList: 0, index: 0 },
+                ],
+              },
+            ],
+          },
+          {
+            objectType: 3,
+            id: 88,
+            objectInfo: 2,
+            parameters: [
+              {
+                code: 45,
+                comparison: 0,
+                expressionTokens: [
+                  { objectType: 34, id: 89, objectInfo: 4, objectInfoList: 0 },
+                ],
+              },
+            ],
+          },
+          { objectType: 3, id: 2, objectInfo: 1, parameters: [advancedNumber(100)] },
+          { objectType: 3, id: 3, objectInfo: 1, parameters: [advancedNumber(50)] },
+          { objectType: 3, id: 56, objectInfo: 1, parameters: [{ code: 24, color: [1, 2, 3] }] },
+          { objectType: 2, id: 37, objectInfo: 0, parameters: [advancedNumber(0)] },
+          {
+            objectType: 2,
+            id: 88,
+            objectInfo: 0,
+            parameters: [advancedNumber(90), advancedNumber(0)],
+          },
+          {
+            objectType: -1,
+            id: 22,
+            parameters: [advancedText('helper.exe'), advancedText('-x'), { code: 60, short: 0 }],
+          },
+          {
+            objectType: 33,
+            id: 101,
+            objectInfo: 5,
+            parameters: [advancedText('helper.exe')],
+          },
+          {
+            objectType: -7,
+            id: 0,
+            objectInfo: 2,
+            parameters: [advancedNumber(50)],
+          },
+          { objectType: 32, id: 24, objectInfo: 3 },
+        ],
+      },
+      {
+        conditions: [
+          {
+            objectType: 2,
+            id: -36,
+            objectInfo: 0,
+            parameters: [
+              { code: 61, short: 1 },
+              {
+                code: 46,
+                comparison: 0,
+                expressionTokens: [
+                  { objectType: -1, id: 39 },
+                  { objectType: -1, id: 3, value: 'L' },
+                  { objectType: -1, id: -2 },
+                ],
+              },
+            ],
+          },
+          {
+            objectType: 2,
+            id: -36,
+            objectInfo: 0,
+            parameters: [
+              { code: 61, short: 0 },
+              {
+                code: 46,
+                comparison: 0,
+                expressionTokens: [{ objectType: -1, id: 3, value: 'hello' }],
+              },
+            ],
+          },
+        ],
+        actions: [advancedSetVar(2, 1)],
+      },
+      {
+        conditions: [{ objectType: -3, id: -4 }],
+        actions: [advancedSetVar(3, 77)],
+      },
+      {
+        conditions: [{ objectType: -1, id: -1 }],
+        actions: [
+          advancedSetVarExpression(4, [
+            { objectType: 34, id: 86, objectInfo: 4, objectInfoList: 0 },
+          ]),
+          advancedSetVarExpression(5, [
+            { objectType: 34, id: 90, objectInfo: 4, objectInfoList: 0 },
+          ]),
+        ],
+      },
+    ],
+    eventObjects: [
+      {
+        handle: 0,
+        objectType: 1,
+        itemType: 2,
+        name: 'Logic',
+        typeName: 'sprite',
+        frameHandle: 1,
+      },
+      {
+        handle: 1,
+        objectType: 1,
+        itemType: 3,
+        name: 'Message',
+        typeName: 'string',
+        frameHandle: 2,
+      },
+      {
+        handle: 2,
+        objectType: 1,
+        itemType: 3,
+        name: 'Title',
+        typeName: 'string',
+        frameHandle: 3,
+      },
+      {
+        handle: 3,
+        objectType: 1,
+        itemType: 32,
+        name: 'Ini',
+        typeName: '0INI',
+        frameHandle: 4,
+      },
+      {
+        handle: 4,
+        objectType: 1,
+        itemType: 34,
+        name: 'Window',
+        typeName: 'LTCW',
+        frameHandle: 5,
+      },
+      {
+        handle: 5,
+        objectType: 1,
+        itemType: 33,
+        name: 'BigBox',
+        typeName: 'FETS',
+        frameHandle: 6,
+      },
+    ],
+  });
+  const advancedEventsProject = await convertMfu2Document(
+    buildSyntheticMfu2({
+      name: 'Event Title',
+      initialScore: 0,
+      extensions: [
+        { handle: 0, fileName: 'kcini.mfx', name: 'Ini' },
+        { handle: 1, fileName: 'bigbox.mfx', name: 'The Big Box' },
+        { handle: 2, fileName: 'kcwctrl.mfx', name: 'Window Control' },
+      ],
+      frames: [
+        {
+          handle: 1,
+          name: 'Advanced events',
+          width: 320,
+          height: 240,
+          background: [24, 28, 36, 255],
+          layers: [{ name: 'Objects', flags: 0x01, scroll: [1, 1] }],
+          objects: [
+            {
+              kind: 'active',
+              handle: 1,
+              name: 'Logic',
+              alterableStrings: ['hello', ''],
+            },
+            {
+              kind: 'string',
+              handle: 2,
+              name: 'Message',
+              text: 'Start',
+              width: 120,
+              height: 24,
+            },
+            {
+              kind: 'string',
+              handle: 3,
+              name: 'Title',
+              text: 'T',
+              width: 120,
+              height: 24,
+            },
+            {
+              kind: 'extension',
+              handle: 4,
+              name: 'Ini',
+              objectType: 32,
+              fileName: 'kcini.mfx',
+              extensionName: 'Ini',
+            },
+            {
+              kind: 'extension',
+              handle: 5,
+              name: 'Window',
+              objectType: 34,
+              fileName: 'kcwctrl.mfx',
+              extensionName: 'Window Control',
+            },
+            {
+              kind: 'extension',
+              handle: 6,
+              name: 'BigBox',
+              objectType: 33,
+              fileName: 'bigbox.mfx',
+              extensionName: 'The Big Box',
+            },
+            { kind: 'score', handle: 7, name: 'Score1', player: 1 },
+            { kind: 'score', handle: 8, name: 'Score2', player: 2 },
+          ],
+          instances: [
+            { objectHandle: 1, x: 10, y: 20 },
+            { objectHandle: 2, x: 30, y: 40 },
+            { objectHandle: 3, x: 50, y: 60 },
+            { objectHandle: 4, x: 70, y: 80 },
+            { objectHandle: 5, x: 90, y: 100 },
+            { objectHandle: 6, x: 110, y: 120 },
+            { objectHandle: 7, x: 0, y: 0 },
+            { objectHandle: 8, x: 0, y: 0 },
+          ],
+          eventsBytes: advancedEvents,
+        },
+      ],
+    }),
+    { demo: false },
+  );
+  if (!advancedEventsProject.ok) {
+    fail(`synthetic extension events failed: ${JSON.stringify(advancedEventsProject.issues)}`);
+  }
+  cases.push({
+    label: 'synthetic-extension-events',
+    outcome: advancedEventsProject,
+    runtimeExpectation: [
+      {
+        instanceId: 'frame:1/instance:1',
+        vars: { '0': 42, '2': 1, '3': 77, '4': 32, '5': 1580068 },
+        flags: 1,
+        angle: 90,
+      },
+      {
+        instanceId: 'frame:1/instance:2',
+        position: [100, 50],
+        labelText: 'hello',
+        labelColor: [1, 2, 3],
+      },
+      { instanceId: 'frame:1/instance:3', labelText: 'Event Title' },
+      { instanceId: 'frame:1/instance:4', alive: false },
+      { instanceId: 'frame:1/instance:7', counter: 0 },
+      { instanceId: 'frame:1/instance:8', counter: 50 },
+    ],
+    runtimeInfoExpectation: {
+      externalRequests: [
+        { kind: 'executeProgram', value: 'helper.exe', arguments: '-x', windowMode: 0 },
+        { kind: 'killProcess', value: 'helper.exe' },
+      ],
     },
   });
 

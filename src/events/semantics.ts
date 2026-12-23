@@ -73,7 +73,9 @@ export interface RuntimeCondition {
     | 'menuSelected'
     | 'menuChecked'
     | 'menuEnabled'
-    | 'menuVisible';
+    | 'menuVisible'
+    | 'quitApplication'
+    | 'stringCompare';
   readonly negate: boolean;
   readonly target?: string;
   readonly target2?: string;
@@ -96,6 +98,10 @@ export interface RuntimeCondition {
   readonly loopName?: string;
   /** Menu command id for MENUSELECTED / MENUCHECKED / MENUENABLED. */
   readonly menuId?: number;
+  /** Compare-alterable-string index and expected string. */
+  readonly stringIndex?: number;
+  readonly stringExpression?: RuntimeExpression;
+  readonly stringValue?: string;
 }
 
 export interface RuntimeAction {
@@ -184,7 +190,17 @@ export interface RuntimeAction {
     | 'menuUncheck'
     | 'menuShow'
     | 'menuHide'
-    | 'menuCommand';
+    | 'menuCommand'
+    | 'toggleFlag'
+    | 'setAngle'
+    | 'setText'
+    | 'setTextColor'
+    | 'iniLoadFile'
+    | 'iniSetGroup'
+    | 'iniSetItem'
+    | 'iniSetString'
+    | 'executeProgram'
+    | 'killProcess';
   readonly target?: string;
   readonly target2?: string;
   readonly valueIndex?: number;
@@ -230,6 +246,14 @@ export interface RuntimeAction {
   readonly objectInstances?: number;
   /** Menu command id for MENU* actions. */
   readonly menuId?: number;
+  /** Constant RGB for TEXT SET COLOR (parameter code 24). */
+  readonly color?: readonly [number, number, number];
+  /** EXECPROG2 argument string and window mode. */
+  readonly argumentValue?: string;
+  readonly argumentExpression?: RuntimeExpression;
+  readonly windowMode?: number;
+  /** SET ANGLE's second parameter (anti-aliasing flag). */
+  readonly antialias?: boolean;
 }
 
 export interface OccurrenceAnalysis {
@@ -341,12 +365,14 @@ const CONDITION_HANDLERS = new Set([
   '-1:-19', // MENUVISIBLE
   '-1:-42', // STARTCHILDEVENT (behavior editor marker)
   '-3:-1', // START
+  '-3:-4', // QUITAPPLICATION
   '-4:-8', // EVERY2
   '-6:-1', // KBPRESSKEY
   '-7:-4', // JOYPRESSED (newly pressed bits)
   '-7:-6', // JOYPUSHED (held bits)
   '7:-81', // Counter comparison
   '2:-27', // Compare alterable value
+  '2:-36', // Compare alterable string
   '2:-26', // Compare fixed value
   '2:-41', // On loop (object-scoped; started by For Each)
   '2:-25', // Alterable flag is set
@@ -387,6 +413,7 @@ const ACTION_HANDLERS = new Set([
   '-1:18', // SENDMENUCMD
   '-1:15', // STOPLOOP
   '-1:19', // SETGLOBALSTRING
+  '-1:22', // EXECPROG2 (recorded; the exported game cannot launch programs)
   '-1:27', // SETVARGINT
   '-1:28', // SETVARG
   '-1:29', // SETVARGDBL
@@ -450,6 +477,8 @@ const ACTION_HANDLERS = new Set([
   '2:34', // Set alterable value (dispatch)
   '2:35', // Set alterable flag
   '2:36', // Clear alterable flag
+  '2:37', // Toggle alterable flag
+  '2:88', // Set angle
   '2:40', // Set animation frame
   '2:41', // Restore animation frame
   '2:43', // Set deceleration
@@ -458,6 +487,16 @@ const ACTION_HANDLERS = new Set([
   '2:76', // For each object (scoped loop)
   '2:59', // Move before another object
   '2:60', // Move after another object
+  '3:2', // String object: set X
+  '3:3', // String object: set Y
+  '3:56', // Extension: set text colour
+  '3:88', // String object: set text
+  '32:24', // Extension: destroy
+  '32:80', // Ini: set current group
+  '32:81', // Ini: set current item
+  '32:85', // Ini: set current string
+  '32:86', // Ini: load file
+  '33:101', // The Big Box: kill process (recorded; not launched)
   '37:31', // Extension: set alterable value
   '37:32', // Extension: add alterable value
   '37:33', // Extension: subtract alterable value
@@ -584,6 +623,7 @@ function expressionFailureReason(
       continue;
     }
     if (expression.objectType === 38 && expression.id === 135) continue;
+    if (expression.objectType === 32 && expression.id === 80) continue;
     return 'extension-expression';
   }
   return 'parameters';
@@ -628,6 +668,33 @@ function alterableIndexSupport(
   return compiled.kind === 'constant'
     ? { valueIndex: Math.trunc(compiled.value) }
     : { indexExpression: compiled.expression };
+}
+
+function alterableStringIndexSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly stringIndex?: number; readonly indexExpression?: RuntimeExpression }) | undefined {
+  const parameter = findParameter(item, 61, 62);
+  if (parameter === undefined) return undefined;
+  if (parameter.code === 61) {
+    return parameter.short === undefined ? undefined : { stringIndex: parameter.short };
+  }
+  const compiled = compileNumericExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return compiled.kind === 'constant'
+    ? { stringIndex: Math.trunc(compiled.value) }
+    : { indexExpression: compiled.expression };
+}
+
+function stringComparisonSupport(
+  item: EventItemIR,
+  ir: ProjectIR,
+): ({ readonly comparison: number } & { readonly value?: string; readonly expression?: RuntimeExpression }) | undefined {
+  const parameter = findParameter(item, 46);
+  if (parameter === undefined || parameter.comparison === undefined) return undefined;
+  const compiled = compileStringExpression(parameter.expressions, ir);
+  if (compiled === undefined) return undefined;
+  return { comparison: parameter.comparison, ...compiled };
 }
 
 function animationSupport(
@@ -844,6 +911,44 @@ function targetWindowControl(item: EventItemIR, ir: ProjectIR): ResolvedTarget |
   const definitions = definitionsOf(target, ir);
   if (definitions === undefined || !definitions.every(isWindowControl)) return undefined;
   return target;
+}
+
+function isIni(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  const name = definition.extensionName?.toLowerCase() ?? '';
+  return file === 'kcini.mfx' || file === 'kcini' || name === 'ini';
+}
+
+function targetIni(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || !definitions.every(isIni)) return undefined;
+  return target;
+}
+
+function isBigBox(definition: DefinitionIR): boolean {
+  if (definition.kind === 'text') return false;
+  const file = definition.extensionFile?.toLowerCase() ?? '';
+  const name = definition.extensionName?.toLowerCase() ?? '';
+  return file === 'bigbox.mfx' || file === 'bigbox' || name === 'the big box';
+}
+
+function targetBigBox(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || !definitions.every(isBigBox)) return undefined;
+  return target;
+}
+
+function targetText(item: EventItemIR, ir: ProjectIR): ResolvedTarget | undefined {
+  const target = itemTarget(item, ir);
+  if (target === undefined) return undefined;
+  const definitions = definitionsOf(target, ir);
+  if (definitions === undefined || definitions.length === 0) return undefined;
+  return definitions.every((definition) => definition.kind === 'text') ? target : undefined;
 }
 
 /**
@@ -1311,6 +1416,31 @@ function conditionSupport(
         },
       };
     }
+    case '2:-36': {
+      const target = targetAny(condition, ir);
+      if (target === undefined) return unsupported('target');
+      const index = alterableStringIndexSupport(condition, ir);
+      const comparison = stringComparisonSupport(condition, ir);
+      if (index === undefined || comparison === undefined) return unsupported('parameters');
+      if (index.stringIndex !== undefined && index.stringIndex < 0) return unsupported('parameters');
+      return {
+        supported: true,
+        compiled: {
+          kind: 'stringCompare',
+          negate,
+          target: target.key,
+          ...(index.stringIndex === undefined ? {} : { stringIndex: index.stringIndex }),
+          ...(index.indexExpression === undefined ? {} : { indexExpression: index.indexExpression }),
+          comparison: comparison.comparison,
+          ...(comparison.value === undefined ? {} : { stringValue: comparison.value }),
+          ...(comparison.expression === undefined ? {} : { stringExpression: comparison.expression }),
+        },
+      };
+    }
+    case '-3:-4':
+      // Fusion's "quit application" condition is a trigger delivered when the
+      // application is closing. The runtime runs the line on WM_CLOSE.
+      return { supported: true, compiled: { kind: 'quitApplication', negate } };
     default:
       return { supported: false, reason: 'not-implemented' };
   }
@@ -1478,6 +1608,8 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
   ) {
     const value = compileValue(findParameter(action, 22), ir);
     if (value === undefined) return unsupported('parameters');
+    const player = action.objectInfo ?? 0;
+    if (player < 0 || player > 3) return unsupported('parameters');
     const kind =
       key === '-7:0'
         ? 'setScore'
@@ -1494,6 +1626,7 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
       supported: true,
       compiled: {
         kind,
+        player,
         ...(value.value === undefined ? {} : { value: value.value }),
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
@@ -1984,6 +2117,166 @@ function actionSupport(action: EventItemIR, ir: ProjectIR): OccurrenceAnalysis {
         ...(value.expression === undefined ? {} : { expression: value.expression }),
       },
     };
+  }
+
+  if (key === '3:2' || key === '3:3') {
+    const target = targetText(action, ir);
+    if (target === undefined) return unsupported('target');
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: key === '3:2' ? 'setX' : 'setY',
+        target: target.key,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (key === '3:88') {
+    const target = targetText(action, ir);
+    if (target === undefined) return unsupported('target');
+    const text = stringSupport(action, ir, 45);
+    if (text === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setText',
+        target: target.key,
+        ...(text.value === undefined ? {} : { stringValue: text.value }),
+        ...(text.expression === undefined ? {} : { stringExpression: text.expression }),
+      },
+    };
+  }
+
+  if (key === '3:56') {
+    const target = targetText(action, ir);
+    if (target === undefined) return unsupported('target');
+    const colour = findParameter(action, 24);
+    if (colour?.color !== undefined) {
+      return {
+        supported: true,
+        compiled: { kind: 'setTextColor', target: target.key, color: colour.color },
+      };
+    }
+    const value = compileValue(findParameter(action, 22), ir);
+    if (value === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setTextColor',
+        target: target.key,
+        ...(value.value === undefined ? {} : { value: value.value }),
+        ...(value.expression === undefined ? {} : { expression: value.expression }),
+      },
+    };
+  }
+
+  if (key === '2:88') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const angleParameters = action.parameters.filter((parameter) => parameter.code === 22);
+    const angle = compileValue(angleParameters[0], ir);
+    if (angle === undefined) return unsupported('parameters');
+    const antiAlias = compileValue(angleParameters[1], ir);
+    return {
+      supported: true,
+      compiled: {
+        kind: 'setAngle',
+        target: target.key,
+        ...(angle.value === undefined ? {} : { value: angle.value }),
+        ...(angle.expression === undefined ? {} : { expression: angle.expression }),
+        ...(antiAlias?.value === undefined ? {} : { antialias: antiAlias.value !== 0 }),
+      },
+    };
+  }
+
+  if (key === '2:37') {
+    const target = targetActive(action, ir);
+    if (target === undefined) return unsupported('target');
+    const flag = compileValue(findParameter(action, 22, 54), ir);
+    if (flag === undefined) return unsupported('parameters');
+    if (flag.value !== undefined && (flag.value < 0 || flag.value > 31)) {
+      return unsupported('parameters');
+    }
+    return {
+      supported: true,
+      compiled: {
+        kind: 'toggleFlag',
+        target: target.key,
+        ...(flag.value === undefined ? {} : { flagIndex: Math.trunc(flag.value) }),
+        ...(flag.expression === undefined ? {} : { indexExpression: flag.expression }),
+      },
+    };
+  }
+
+  if (key === '-1:22') {
+    const strings = action.parameters.filter((parameter) => parameter.code === 45);
+    if (strings.length < 2) return unsupported('parameters');
+    const program = compileStringExpression(strings[0]?.expressions, ir);
+    const args = compileStringExpression(strings[1]?.expressions, ir);
+    if (program === undefined || args === undefined) return unsupported('parameters');
+    const mode = findParameter(action, 60);
+    return {
+      supported: true,
+      compiled: {
+        kind: 'executeProgram',
+        ...(program.kind === 'constant'
+          ? { stringValue: program.value }
+          : { stringExpression: program.expression }),
+        ...(args.kind === 'constant'
+          ? { argumentValue: args.value }
+          : { argumentExpression: args.expression }),
+        ...(mode?.short === undefined ? {} : { windowMode: mode.short }),
+      },
+    };
+  }
+
+  if (key === '33:101') {
+    const target = targetBigBox(action, ir);
+    if (target === undefined) return unsupported('target');
+    const process = stringSupport(action, ir, 45);
+    if (process === undefined) return unsupported('parameters');
+    return {
+      supported: true,
+      compiled: {
+        kind: 'killProcess',
+        ...(process.value === undefined ? {} : { stringValue: process.value }),
+        ...(process.expression === undefined ? {} : { stringExpression: process.expression }),
+      },
+    };
+  }
+
+  if (key === '32:80' || key === '32:81' || key === '32:85' || key === '32:86') {
+    const target = targetIni(action, ir);
+    if (target === undefined) return unsupported('target');
+    const text = stringSupport(action, ir, 45);
+    if (text === undefined) return unsupported('parameters');
+    const kind =
+      key === '32:80'
+        ? 'iniSetGroup'
+        : key === '32:81'
+          ? 'iniSetItem'
+          : key === '32:85'
+            ? 'iniSetString'
+            : 'iniLoadFile';
+    return {
+      supported: true,
+      compiled: {
+        kind,
+        target: target.key,
+        ...(text.value === undefined ? {} : { stringValue: text.value }),
+        ...(text.expression === undefined ? {} : { stringExpression: text.expression }),
+      },
+    };
+  }
+
+  if (key === '32:24') {
+    const target = targetAny(action, ir);
+    if (target === undefined) return unsupported('target');
+    return { supported: true, compiled: { kind: 'destroy', target: target.key } };
   }
 
   if (key === '2:2' || key === '2:3') {

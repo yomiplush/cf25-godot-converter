@@ -993,6 +993,71 @@ node tools/test-fixtures.ts --real=/tmp/Template.mfa
 - パラメータ末尾のゼロ詰めは末尾がすべて 0 のときだけ受理する。0 以外の未知データが
   続く場合は従来どおり未対応として残す。
 
+## 追加ラウンド: 振る舞いの残件・Ini/BigBox・テキスト・メニュー画像・ANSI（2026-12-23） — 部分合格
+
+振る舞いイベントの残件を減らした。veterok の振る舞い実行行は **17 / 41 → 25 / 41**、Platformer Engine は **38 / 139 → 44 / 139**。振る舞いの条件・アクションは両サンプルとも全件に意味を実装した。フレームイベント（veterok 252 / 342 行、条件 884 / 884、アクション 691 / 691）とグローバルイベント（1 / 1 行）の実測は変わらない。
+
+### 実装したもの
+
+- **条件 `2:-36`（Compare alterable string）**: code 61 の文字列 index（code 62 の式にも対応）と code 46 の比較式を復号する。Active などの初期アルテラブル文字列を COICommon から読み、実行時に比較する。比較は Fusion と同じく辞書順・大文字小文字を区別する。
+- **条件 `-3:-4`（QUITAPPLICATION）**: 終了時トリガーとして実装した。Godot の `NOTIFICATION_WM_CLOSE_REQUEST` で `quit` プログラムを実行する。受入用に `request_quit_trigger()` を公開した。
+- **式**: `GetCommandItem`（-1:39、引数文字列、Android ランタイムと同じく空文字を返す）、`GetCommandLine`（-1:38）、`Str$`（-1:4）、文字列の `+` 連結を追加した。`2:19`（Active のアルテラブル文字列）と `2:83`（角度）を実行時に評価する。
+- **拡張オブジェクトの同定**: 型 32 = Ini（`kcini.mfx`）、33 = The Big Box（`bigbox.mfx`）、34 = Window Control（`kcwctrl.mfx`）、38 = Clickteam Movement Controller。拡張アクションの id は 80 + 拡張内 index であることを KlikCore2 / Chowdren の実装と照合した。
+- **Ini（32）**: 32:80 = 現在のグループ、32:81 = 現在の項目、32:85 = 文字列の設定、32:86 = ファイル読み込み、32:24 = 汎用 Destroy。式 32:80 は現在の項目を数値として返す。実行時は大文字小文字を区別しないセクション表を持ち、`user://` に読み書きする（Fusion のアプリ相対パスからの近似）。
+- **The Big Box（33）**: 33:101 = 拡張 index 21 の「Kill process」。`-1:22` EXECPROG2 と合わせて、実行要求を `externalRequests` に記録する。書き出した Godot ゲームでは外部プロセスを起動・終了しない。この 2 アクションを含む行には新しい `W_EVENT_ACTION_APPROXIMATE` を出す。
+- **Active / Text の共通アクション**: `2:37` フラグ反転、`2:88` 角度設定（2 番目のアンチエイリアス引数は Godot に対応が無いため無視）、`3:2` / `3:3` テキストの X/Y 設定、`3:56` 文字色（PARAM_COLOUR）、`3:88` テキスト設定。テキスト式 `3:40` / `3:41`（幅・高さ）も実行時に評価する。`2:31` は Ini の 32:80 式を値として使える。
+- **Window Control の式**: 6（画面色深度、Godot は 32 として近似）、9（ウィンドウタイトル、プロジェクト名）、10（背景色、フレーム背景から計算）を追加した。9 は文字列式として扱う。
+- **プレイヤー別スコア/ライフ**: Score / Lives オブジェクトの player フィールドを読み、`-7:0`〜`-7:7` の `objectInfo` をプレイヤー番号として実行時に該当オブジェクトだけを更新する。
+- **メニュー画像**: `CMenuImage` の画像ハンドルを画像バンクから復号し、PNG アセットとして出力する。`report/menu.json` に `assetId` を出す。画像の id がメニューコマンド id と一致する場合は `PopupMenu.set_item_icon` でアイコンを設定する（合成フィクスチャで確認）。実サンプルは id が 0xFFFE でどのコマンドにも一致しないため、`menu-images` 警告は残る。
+- **トップレベルの Alt ニーモニック**: `ファイル(&F)` などからニーモニック文字を取り出し、`menu.json` に `mnemonic` を出す。`MenuLayer` は Alt+文字でトップレベルメニューを開く `_unhandled_input` と `open_menu_by_mnemonic()` を持つ。Godot 受入ではメソッド呼び出しでポップアップが開くことと、メニューアイコンの有無を比較する（実際のキー入力イベントの注入は自動化していない）。
+- **旧 MMF2 の ANSI メニュー名**: コンテナが旧 MMF2 のときは ANSI の NUL 終端文字列として読み、失敗したら反対のエンコーディングを 1 回試す。合成 MMF2（`unicodeStrings: false`）で確認した。メニューを持つ実 MMF2 サンプルは手元に無い。
+- **エディタ用チャンク**: 振る舞いブロックの `SPRG` / `NJBO` / `TYAL` はサイズが未文書化のため、宣言長の中で `!DNE` 終端を探し、見つかればイベントを保持したまま `truncated` にしない。終端が無い場合だけ従来どおり `truncated` にする。veterok / Platformer の振る舞いの `truncated` は 0 件になった。
+- **受入・デバッグ**: `get_debug_state()` に `strings` / `player` / `position` / `labelText` / `labelColor` / `angle` を追加し、`get_runtime_info()` に `externalRequests` と `title` を追加した。`verify_events.gd` は終了トリガーを呼び、`verify_scene.gd` はメニューのニーモニックと項目アイコンを比較する。新しい合成ケース `synthetic-extension-events` を追加した。
+
+### 実測
+
+| 項目 | 前 | 後 |
+|---|---:|---:|
+| veterok 振る舞い実行行 | 17 / 41 | **25 / 41** |
+| veterok 振る舞い条件 | 44 / 49 | **49 / 49** |
+| veterok 振る舞いアクション | 35 / 50 | **50 / 50** |
+| Platformer 振る舞い実行行 | 38 / 139 | **44 / 139** |
+| Platformer 振る舞い条件 | 170 / 170 | **170 / 170** |
+| Platformer 振る舞いアクション | 171 / 180 | **180 / 180** |
+| veterok フレームイベント | 252 / 342 行、条件 884 / 884、アクション 691 / 691 | 同じ |
+| Platformer フレームイベント | 3 / 7 行、条件 7 / 7、アクション 7 / 7 | 同じ |
+
+- 振る舞いの未対応条件・アクションの警告は両サンプルで 0 件。veterok には外部プロセス操作の `W_EVENT_ACTION_APPROXIMATE` が 5 件（`-1:22` 1 件、`33:101` 4 件）出る。
+- メニューは 3 サンプルとも 3 トップレベル・19 項目・9 アクセラレータ・ニーモニック F / O / H。メニュー画像を復号したため画像アセットは veterok 564 → **565**、Platformer 18 → **19**、Template 0 → **1**。`W_UNSUPPORTED_ELEMENT`（`menu-images`）は各サンプル 1 件のまま。
+- Godot 受入は veterok 94 シーン・565 テクスチャ・1138 ノード・events=4、Platformer 14 シーン・19 テクスチャ・546 ノード・events=1、Template 2 シーン・1 テクスチャ・17 ノード・events=0 で PASS。
+
+### 実行した検証
+
+```sh
+npm run typecheck
+npm run test        # 238 tests passed（前回 229 + 今回 9）
+npm run build
+npm run check:dist
+npx playwright test # 14 passed
+node tools/test-fixtures.ts                                  # 合成 9 件が PASS
+CF25_REAL_MFA=/tmp/mfa-final-gaps/veterok.mfa node tools/test-fixtures.ts
+CF25_REAL_MFA="/tmp/mfa-final-gaps/Platformer Engine.mfa" node tools/test-fixtures.ts
+CF25_REAL_MFA=/tmp/mfa-final-gaps/Template.mfa node tools/test-fixtures.ts
+```
+
+### 残っていること
+
+- `-1:22` EXECPROG2 と `33:101` Kill process は要求を記録するだけで、外部プロセスを実行しない。Godot の Web 書き出しでは不可能であり、デスクトップでも任意のプログラム起動を許可しない方針。
+- `CMenuImage` の id 0xFFFE の意味は未確認で、実サンプルではメニューコマンドに結び付かない。id が一致する場合のアイコン設定だけを合成で確認した。
+- トップレベルの Alt+キーは `open_menu_by_mnemonic()` の動作までを Godot で確認し、実キー入力イベントの注入は行っていない。
+- Ini の保存先は `user://` に置き換えた近似で、Fusion のアプリ相対パスとは異なる。INI の自動保存設定は未読。
+- Window Control の画面色深度は 32 固定、背景色はフレーム背景色、タイトルはプロジェクト名を返す。タイトル変更アクションは未実装。
+- スコア/ライフのプレイヤー別値はフレーム内の Score / Lives オブジェクトをフィルタするだけで、フレームをまたぐアプリ全体の値としては保持しない。
+- `2:88` の角度は Node2D の回転で近似し、Fusion のホットスポット回転やアンチエイリアス設定は再現しない。
+- Text の幅/高さ式 `3:40` / `3:41` は定義のボックス幅/高さを返し、実行時の文字列から測った値ではない。
+- `SPRG` / `NJBO` / `TYAL` の中身は読まず、`!DNE` までのスキップのみ。
+- 既存の近似（repeat > 1 / repeatFrom、フェード形状、Move Safely 2、アクティブ同士の矩形衝突、メニューの disabled/checked 詳細など）は残る。
+
 ## P1: 合成 IR → ZIP → Godot — 合格（合成データのみ）
 
 実装したもの:

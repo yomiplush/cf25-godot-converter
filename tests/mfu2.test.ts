@@ -4,11 +4,12 @@ import { decodeMfaImage } from '../src/profiles/mfu2-images.ts';
 import { mfu2ToConversion } from '../src/profiles/mfu2-ir.ts';
 import {
   buildSyntheticEventArea,
+  buildSyntheticGlobalEventArea,
   buildSyntheticMfu2,
   syntheticTestJpeg,
 } from '../src/profiles/synthetic-mfu2.ts';
 import { convertMfu2Document } from '../src/convert/pipeline.ts';
-import { readEventBlock } from '../src/profiles/mfu2-events.ts';
+import { readEventBlock, readGlobalEventBlock } from '../src/profiles/mfu2-events.ts';
 import { actionName, conditionName } from '../src/profiles/mfu2-event-names.ts';
 import { inspectPrefix } from '../src/profiles/detect.ts';
 import { issueText } from '../src/report/messages.ts';
@@ -808,18 +809,20 @@ describe('mfu2ToConversion', () => {
           height: 240,
           background: [0, 0, 0, 255] as const,
           layers: [],
-          objects: [{ kind: 'score' as const, handle: 1, name: 'Score' }],
+          objects: [{ kind: 'score' as const, handle: 1, name: 'Score', player: 2 }],
         },
       ],
     });
     const project = readMfu2(bytes).project;
     if (project === null) throw new Error('project missing');
+    expect(project.frames[0]?.objects[0]?.player).toBe(2);
     const conversion = mfu2ToConversion(bytes, project);
     expect(conversion?.ir.definitions[0]).toMatchObject({
       kind: 'text',
       text: '42',
       sourceType: 'score',
       initialValue: 42,
+      player: 2,
     });
     expect(conversion?.issues.some((entry) => entry.code === 'W_UNSUPPORTED_ELEMENT')).toBe(false);
     expect(conversion?.issues.map((entry) => entry.code)).not.toContain('I_PLACEHOLDER_OBJECTS');
@@ -1640,5 +1643,124 @@ describe('background collision mask completeness', () => {
     if (project === null) throw new Error('project missing');
     const conversion = mfu2ToConversion(bytes, project);
     expect(conversion?.ir.frames[0]?.collisionMasksIncomplete).toBe(true);
+  });
+});
+
+
+describe('new object and parameter fields', () => {
+  it('reads alterable strings and keeps them on the active and empty definitions', () => {
+    const bytes = buildSyntheticMfu2({
+      extensions: [{ handle: 0, fileName: 'kcini.mfx', name: 'Ini' }],
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255],
+          layers: [],
+          objects: [
+            {
+              kind: 'active',
+              handle: 1,
+              name: 'Logic',
+              alterableValues: [5],
+              alterableStrings: ['hello', 'world'],
+            },
+            {
+              kind: 'extension',
+              handle: 2,
+              name: 'Ini',
+              objectType: 32,
+              fileName: 'kcini.mfx',
+              extensionName: 'Ini',
+              alterableStrings: ['42'],
+            },
+          ],
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const objects = project?.frames[0]?.objects;
+    expect(objects?.[0]?.alterableValues).toEqual([5]);
+    expect(objects?.[0]?.alterableStrings).toEqual(['hello', 'world']);
+    expect(objects?.[1]?.alterableStrings).toEqual(['42']);
+    const conversion = mfu2ToConversion(bytes, project!);
+    expect(conversion?.ir.definitions[0]).toMatchObject({
+      kind: 'empty',
+      alterableValues: [5],
+      alterableStrings: ['hello', 'world'],
+    });
+    expect(conversion?.ir.definitions[1]).toMatchObject({
+      kind: 'empty',
+      extensionFile: 'kcini.mfx',
+      alterableStrings: ['42'],
+    });
+  });
+
+  it('decodes PARAM_COLOUR (code 24) into an RGB triple', () => {
+    const eventsBytes = buildSyntheticEventArea({
+      events: [
+        {
+          conditions: [{ objectType: -1, id: -1 }],
+          actions: [
+            {
+              objectType: 3,
+              id: 56,
+              objectInfo: 0,
+              parameters: [{ code: 24, color: [1, 2, 3] }],
+            },
+          ],
+        },
+      ],
+      eventObjects: [
+        {
+          handle: 0,
+          objectType: 1,
+          itemType: 3,
+          name: 'Message',
+          typeName: 'string',
+          frameHandle: 1,
+        },
+      ],
+    });
+    const bytes = buildSyntheticMfu2({
+      frames: [
+        {
+          name: 'A',
+          width: 320,
+          height: 240,
+          background: [0, 0, 0, 255],
+          layers: [],
+          objects: [{ kind: 'string', handle: 1, name: 'Message', text: 'Hi' }],
+          eventsBytes,
+        },
+      ],
+    });
+    const project = readMfu2(bytes).project;
+    const action = project?.frames[0]?.events?.[0]?.actions[0];
+    expect(action?.objectType).toBe(3);
+    expect(action?.id).toBe(56);
+    expect(action?.parameters?.[0]).toMatchObject({ code: 24, color: [1, 2, 3] });
+  });
+
+  it('skips SPRG/NJBO/TYAL editor chunks only when the !DNE terminator is present', () => {
+    const base = buildSyntheticGlobalEventArea({ events: [], eventObjects: [] });
+    const withoutEnd = base.subarray(0, base.length - 4);
+    const withChunk = new Uint8Array(withoutEnd.length + 4 + 8 + 4);
+    withChunk.set(withoutEnd);
+    withChunk.set([0x53, 0x50, 0x52, 0x47], withoutEnd.length);
+    withChunk.set(
+      [0x02, 0, 0, 0, 0, 0, 0, 0],
+      withoutEnd.length + 4,
+    );
+    withChunk.set([0x21, 0x44, 0x4e, 0x45], withChunk.length - 4);
+    const parsed = readGlobalEventBlock(withChunk, 0, withChunk.length);
+    expect(parsed.tags).toContain('SPRG');
+    expect(parsed.truncated).toBe(false);
+
+    const unterminated = withChunk.subarray(0, withChunk.length - 4);
+    const stopped = readGlobalEventBlock(unterminated, 0, unterminated.length);
+    expect(stopped.tags).toContain('SPRG');
+    expect(stopped.truncated).toBe(true);
   });
 });

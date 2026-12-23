@@ -235,6 +235,10 @@ export interface ObjectRecord {
   readonly counterMaximum?: number;
   /** Initial alterable values (numbers/strings turned into 0). */
   readonly alterableValues?: readonly number[];
+  /** Initial alterable strings from COICommon, in file order. */
+  readonly alterableStrings?: readonly string[];
+  /** Player number stored on Score and Lives objects (0..3). */
+  readonly player?: number;
   /** COICommon qualifier slots, in file order (-1 = empty). */
   readonly qualifiers: readonly number[];
   /**
@@ -823,19 +827,26 @@ function readChunks(cursor: Cursor): void {
   throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: 'chunk count' });
 }
 
-function readValueListBody(cursor: Cursor): void {
+function readValueListBody(cursor: Cursor): string[] {
   const count = cursor.u32();
   if (count > limitValue('maxCollectionCount')) {
     throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: count });
   }
+  const strings: string[] = [];
   for (let index = 0; index < count; index += 1) {
     cursor.cstring(); // name
     const type = cursor.u32();
-    if (type === 0) cursor.i32();
-    else if (type === 1) cursor.f32();
-    else if (type === 2) cursor.cstring();
-    else throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `value type ${type}` });
+    if (type === 0) {
+      cursor.i32();
+      strings.push('');
+    } else if (type === 1) {
+      cursor.f32();
+      strings.push('');
+    } else if (type === 2) {
+      strings.push(cursor.cstring().text);
+    } else throw new DiagnosticError('E_PROFILE_UNKNOWN', { reason: `value type ${type}` });
   }
+  return strings;
 }
 
 function readMovements(cursor: Cursor): void {
@@ -901,8 +912,22 @@ function readBehaviours(cursor: Cursor, unicode: boolean): BehaviourRecord[] {
   return behaviours;
 }
 
-function readMenuName(cursor: Cursor, end: number): string | null {
+function readMenuName(cursor: Cursor, end: number, unicode: boolean): string | null {
   let text = '';
+  if (!unicode) {
+    // Legacy MMF2 containers store menu strings as NUL-terminated ANSI text,
+    // like the rest of their strings. MFU2 stores UTF-16LE; the container flag
+    // selects the encoding, with the opposite encoding tried as a fallback by
+    // the caller when the menu block does not parse.
+    const bytes: number[] = [];
+    while (cursor.position < end) {
+      const byte = cursor.u8();
+      if (byte === 0) return new TextDecoder('windows-1252', { fatal: false }).decode(Uint8Array.from(bytes));
+      bytes.push(byte);
+      if (bytes.length > limitValue('maxStringBytes')) return null;
+    }
+    return null;
+  }
   let units = 0;
   while (cursor.position + 2 <= end) {
     const unit = cursor.u16();
@@ -919,6 +944,7 @@ function readMenuItemArray(
   end: number,
   depth: number,
   state: { count: number },
+  unicode: boolean,
 ): MenuItemRecord[] | null {
   if (depth > 32) return null;
   const items: MenuItemRecord[] = [];
@@ -932,11 +958,11 @@ function readMenuItemArray(
       if (cursor.position + 2 > end) return null;
       id = cursor.u16();
     }
-    const name = readMenuName(cursor, end);
+    const name = readMenuName(cursor, end, unicode);
     if (name === null) return null;
     let children: MenuItemRecord[] | undefined;
     if ((flags & 0x0010) !== 0) {
-      const parsed = readMenuItemArray(cursor, end, depth + 1, state);
+      const parsed = readMenuItemArray(cursor, end, depth + 1, state, unicode);
       if (parsed === null) return null;
       children = parsed;
     }
@@ -958,6 +984,7 @@ function readMenuItemArray(
 function readMenuBarContent(
   cursor: Cursor,
   size: number,
+  unicode: boolean,
 ): { items: readonly MenuItemRecord[]; accelerators: readonly MenuAcceleratorRecord[] } | null {
   const start = cursor.position;
   const end = start + size;
@@ -979,7 +1006,7 @@ function readMenuBarContent(
     if (menuSize < 4) return null;
     cursor.seek(start + menuOffset);
     cursor.u32(); // leading word in the menu-items payload
-    const parsed = readMenuItemArray(cursor, start + menuOffset + menuSize, 0, { count: 0 });
+    const parsed = readMenuItemArray(cursor, start + menuOffset + menuSize, 0, { count: 0 }, unicode);
     if (parsed === null) return null;
     items = parsed;
   }
@@ -1025,6 +1052,7 @@ function readObjectCommon(cursor: Cursor, unicode: boolean): {
   objectFlags: number;
   newObjectFlags: number;
   alterableValues: number[];
+  alterableStrings: string[];
   qualifiers: number[];
   behaviours: BehaviourRecord[];
 } {
@@ -1036,7 +1064,7 @@ function readObjectCommon(cursor: Cursor, unicode: boolean): {
   for (let index = 0; index < 8; index += 1) qualifiers.push(cursor.i16());
   cursor.i16(); // always empty
   const alterableValues = readNumberValueListBody(cursor); // alterable values
-  readValueListBody(cursor); // alterable strings
+  const alterableStrings = readValueListBody(cursor); // alterable strings
   readMovements(cursor);
   const behaviours = readBehaviours(cursor, unicode);
   // Two boolean fade flags; a set flag means a CTransition follows.
@@ -1044,7 +1072,7 @@ function readObjectCommon(cursor: Cursor, unicode: boolean): {
   if (hasFadeIn) readTransition(cursor);
   const hasFadeOut = cursor.u8() !== 0;
   if (hasFadeOut) readTransition(cursor);
-  return { objectFlags, newObjectFlags, alterableValues, qualifiers, behaviours };
+  return { objectFlags, newObjectFlags, alterableValues, alterableStrings, qualifiers, behaviours };
 }
 
 interface AnimationsResult {
@@ -1168,6 +1196,8 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
   let counterMinimum: number | undefined;
   let counterMaximum: number | undefined;
   let alterableValues: number[] = [];
+  let alterableStrings: string[] = [];
+  let player: number | undefined;
   let qualifiers: number[] = [];
   let behaviours: BehaviourRecord[] = [];
   let obstacleType: number | undefined;
@@ -1184,6 +1214,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     const hasAnimations = cursor.u8();
@@ -1231,6 +1262,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     const boxWidth = cursor.u32();
@@ -1260,6 +1292,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     const boxWidth = cursor.u32();
@@ -1303,6 +1336,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     initialValue = cursor.i32(); // value
@@ -1332,9 +1366,10 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
-    cursor.u32(); // player
+    player = cursor.u32();
     const imageCount = cursor.u32();
     if (imageCount > limitValue('maxCollectionCount')) {
       throw new DiagnosticError('E_LIMIT_EXCEEDED', { limit: 'maxCollectionCount', value: imageCount });
@@ -1354,6 +1389,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     const boxWidth = cursor.i32();
@@ -1372,6 +1408,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     cursor.cstring(); // source application path
@@ -1393,6 +1430,7 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     objectFlags = common.objectFlags;
     newObjectFlags = common.newObjectFlags;
     alterableValues = common.alterableValues;
+    alterableStrings = common.alterableStrings;
     qualifiers = common.qualifiers;
     behaviours = common.behaviours;
     const hasAnimations = cursor.u8();
@@ -1452,6 +1490,8 @@ function readObject(cursor: Cursor, unicode: boolean): ObjectRecord {
     ...(counterMinimum === undefined ? {} : { counterMinimum }),
     ...(counterMaximum === undefined ? {} : { counterMaximum }),
     ...(alterableValues.length === 0 ? {} : { alterableValues }),
+    ...(alterableStrings.length === 0 ? {} : { alterableStrings }),
+    ...(player === undefined ? {} : { player }),
     qualifiers: [...qualifiers],
     ...(behaviours.length === 0 ? {} : { behaviours }),
     ...(obstacleType === undefined ? {} : { obstacleType }),
@@ -1788,8 +1828,15 @@ export function readMfu2(bytes: Uint8Array): Mfu2ReadResult {
       });
     }
     const menuBarStart = cursor.position;
-    const menuBarContent =
-      menuBarSize === 0 ? null : readMenuBarContent(cursor, menuBarSize);
+    let menuBarContent =
+      menuBarSize === 0 ? null : readMenuBarContent(cursor, menuBarSize, !legacy);
+    if (menuBarSize > 0 && menuBarContent === null) {
+      // The container flag normally selects Unicode vs ANSI. Try the other
+      // encoding once before giving up, because menu bars predate the flag in
+      // some files and no legacy sample with a menu was available to confirm.
+      cursor.seek(menuBarStart);
+      menuBarContent = readMenuBarContent(cursor, menuBarSize, legacy);
+    }
     if (menuBarSize > 0 && menuBarContent === null) {
       cursor.seek(menuBarStart + menuBarSize);
       issues.push(

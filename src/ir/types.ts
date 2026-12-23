@@ -293,6 +293,8 @@ export interface ActiveDefinitionIR {
    * as zero.
    */
   readonly alterableValues?: readonly number[];
+  /** Initial alterable strings (COICommon), used by compare/set string events. */
+  readonly alterableStrings?: readonly string[];
   readonly sourceRange?: ByteRange;
   /** Obstacle role for collision-with-background tests (backdrop objects). */
   readonly obstacle?: 'solid' | 'platform';
@@ -325,6 +327,11 @@ export interface TextDefinitionIR {
   readonly verticalAlignment?: 'top' | 'center' | 'bottom';
   /** Original object type name ("counter", "score", "lives", "string"). */
   readonly sourceType?: string;
+  /** Fusion player number (0..3) for Score and Lives objects. */
+  readonly player?: number;
+  /** Initial alterable values/strings from COICommon. */
+  readonly alterableValues?: readonly number[];
+  readonly alterableStrings?: readonly string[];
   /** Counter/lives start value when the reader decoded one. */
   readonly initialValue?: number;
   /** Counter objects: the minimum and maximum read from the object data. */
@@ -373,6 +380,7 @@ export interface EmptyDefinitionIR {
   readonly sourceType: string;
   /** Initial alterable values for extension objects that expose them. */
   readonly alterableValues?: readonly number[];
+  readonly alterableStrings?: readonly string[];
   /** Obstacle role for collision-with-background tests. */
   readonly obstacle?: 'solid' | 'platform';
   /** Collision shape Fusion uses for this object (fine = alpha mask). */
@@ -541,6 +549,7 @@ export interface EventParameterIR {
   readonly position?: EventPositionIR;
   readonly create?: EventCreateIR;
   readonly string?: string;
+  readonly color?: readonly [number, number, number];
   readonly sample?: {
     readonly handle: number;
     readonly flags: number;

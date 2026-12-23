@@ -187,7 +187,16 @@ func _dump_menu_bar(bar: MenuBar) -> Dictionary:
 			"disabled": bar.is_menu_disabled(index),
 			"items": _dump_popup_menu(popup),
 		})
-	return {"menus": menus}
+	var mnemonic_keys: Array = []
+	var menu_layer := bar.get_parent()
+	if menu_layer != null and menu_layer.has_method("get_mnemonic_map"):
+		var mnemonic_map: Dictionary = menu_layer.call("get_mnemonic_map")
+		for key in mnemonic_map.keys():
+			mnemonic_keys.append(str(key))
+	return {
+		"menus": menus,
+		"mnemonics": mnemonic_keys,
+	}
 
 
 func _dump_popup_menu(popup: PopupMenu) -> Array:
@@ -200,6 +209,7 @@ func _dump_popup_menu(popup: PopupMenu) -> Array:
 			"disabled": popup.is_item_disabled(index),
 			"separator": popup.is_item_separator(index),
 			"accelerator": popup.get_item_accelerator(index),
+			"icon": popup.get_item_icon(index) != null,
 		}
 		var submenu_name := popup.get_item_submenu(index)
 		if submenu_name != "":

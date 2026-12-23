@@ -27,6 +27,7 @@ var _menu_bar: MenuBar = null
 var _entries: Dictionary = {}
 var _next_submenu: int = 1
 var _built: bool = false
+var _mnemonic_menus: Dictionary = {}
 
 
 func _ready() -> void:
@@ -65,6 +66,9 @@ func build_menu() -> void:
 		_menu_bar.set_menu_title(index, str(item.get("label", "")))
 		if bool(item.get("disabled", false)):
 			_menu_bar.set_menu_disabled(index, true)
+		var mnemonic := str(item.get("mnemonic", "")).to_upper()
+		if mnemonic.length() == 1 and not bool(item.get("disabled", false)):
+			_mnemonic_menus[mnemonic] = index
 		_populate(popup, item.get("children", []))
 		_wire_popup(popup)
 		index += 1
@@ -108,6 +112,12 @@ func _populate(popup: PopupMenu, items: Variant) -> void:
 		if bool(item.get("checked", false)):
 			popup.set_item_as_checkable(index, true)
 			popup.set_item_checked(index, true)
+		if item.has("icon"):
+			var icon_path := str(item.get("icon", ""))
+			if not icon_path.is_empty() and ResourceLoader.exists(icon_path):
+				var icon = load(icon_path)
+				if icon is Texture2D:
+					popup.set_item_icon(index, icon as Texture2D)
 		var accelerator = item.get("accelerator", null)
 		if typeof(accelerator) == TYPE_DICTIONARY:
 			var key := int(accelerator.get("key", 0))
@@ -126,6 +136,43 @@ func _populate(popup: PopupMenu, items: Variant) -> void:
 func _wire_popup(popup: PopupMenu) -> void:
 	if not popup.id_pressed.is_connected(_on_id_pressed):
 		popup.id_pressed.connect(_on_id_pressed)
+
+
+## Alt+<mnemonic> opens the matching top-level menu. MenuBar has no mnemonic
+## support of its own in Godot 4.5, so the generated layer tracks them.
+func _unhandled_input(event: InputEvent) -> void:
+	if not _built or _menu_bar == null or not _menu_bar.visible:
+		return
+	if not (event is InputEventKey):
+		return
+	var key_event := event as InputEventKey
+	if not key_event.pressed or key_event.echo or not key_event.alt_pressed:
+		return
+	var key_name := OS.get_keycode_string(key_event.keycode)
+	if key_name.length() == 1 and open_menu_by_mnemonic(key_name):
+		get_viewport().set_input_as_handled()
+
+
+func get_mnemonic_map() -> Dictionary:
+	return _mnemonic_menus.duplicate()
+
+
+func open_menu_by_mnemonic(letter: String) -> bool:
+	if not _built or _menu_bar == null or not _menu_bar.visible:
+		return false
+	var key := letter.to_upper()
+	if not _mnemonic_menus.has(key):
+		return false
+	var index := int(_mnemonic_menus[key])
+	if index < 0 or index >= _menu_bar.get_menu_count():
+		return false
+	var popup := _menu_bar.get_menu_popup(index)
+	if popup == null:
+		return false
+	var origin := _menu_bar.global_position + Vector2(0.0, _menu_bar.size.y)
+	popup.position = Vector2i(origin)
+	popup.popup()
+	return true
 
 
 func _on_id_pressed(id: int) -> void:

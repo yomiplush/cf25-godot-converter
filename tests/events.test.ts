@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EventExpressionIR, EventIR, EventItemIR, ProjectIR } from '../src/ir/types.ts';
 import { analyzeProjectEvents, evaluateNumericExpression } from '../src/events/semantics.ts';
-import { compileNumericExpression } from '../src/events/expressions.ts';
+import { compileNumericExpression, compileStringExpression } from '../src/events/expressions.ts';
 import { buildEventRuntimeData } from '../src/events/runtime-data.ts';
 import { eventFeaturesIr, eventIr } from './helpers.ts';
 
@@ -13,7 +13,7 @@ function op(id: number): EventExpressionIR {
   return { objectType: 0, id };
 }
 
-function appendAction(action: EventItemIR): ProjectIR {
+function appendActions(actions: readonly EventItemIR[]): ProjectIR {
   const base = eventIr();
   const line: EventIR = {
     id: 'frame:2/event:extra',
@@ -22,7 +22,7 @@ function appendAction(action: EventItemIR): ProjectIR {
     conditions: [
       { objectType: -1, id: -1, flags: 0, parameterCount: 0, parameters: [] },
     ],
-    actions: [action],
+    actions: [...actions],
   };
   return {
     ...base,
@@ -32,6 +32,10 @@ function appendAction(action: EventItemIR): ProjectIR {
         : frame,
     ),
   };
+}
+
+function appendAction(action: EventItemIR): ProjectIR {
+  return appendActions([action]);
 }
 
 function analyzeExtraAction(
@@ -1050,9 +1054,9 @@ describe('score, lives, cursor, Q&A and Move Safely Set Distance', () => {
       'hideCursor',
       'showCursor',
     ]);
-    expect(line?.actions[0]?.compiled).toEqual({ kind: 'setScore', value: 120 });
-    expect(line?.actions[2]?.compiled).toEqual({ kind: 'subScore', value: 10 });
-    expect(line?.actions[5]?.compiled).toEqual({ kind: 'subLives', value: 1 });
+    expect(line?.actions[0]?.compiled).toEqual({ kind: 'setScore', player: 0, value: 120 });
+    expect(line?.actions[2]?.compiled).toEqual({ kind: 'subScore', player: 0, value: 10 });
+    expect(line?.actions[5]?.compiled).toEqual({ kind: 'subLives', player: 0, value: 1 });
     expect(line?.actions[6]?.compiled).toEqual({ kind: 'hideCursor' });
   });
 
@@ -1335,5 +1339,433 @@ describe('extension object expressions', () => {
       },
     ];
     expect(compileNumericExpression(tokens, base)).toBeUndefined();
+  });
+});
+
+describe('Ini, The Big Box, text, flag, angle and quit events', () => {
+  const iniDefinition = {
+    id: 'object:ini',
+    kind: 'empty' as const,
+    name: 'Ini',
+    sourceType: 'type-32',
+    extensionName: 'Ini',
+    extensionFile: 'kcini.mfx',
+  };
+  const bigBoxDefinition = {
+    id: 'object:bigbox',
+    kind: 'empty' as const,
+    name: 'The Big Box',
+    sourceType: 'type-33',
+    extensionName: 'The Big Box',
+    extensionFile: 'bigbox.mfx',
+  };
+  const withExtensions = (ir: ProjectIR): ProjectIR => ({
+    ...ir,
+    definitions: [...ir.definitions, iniDefinition, bigBoxDefinition],
+  });
+  const stringToken = (value: string): EventExpressionIR => ({
+    objectType: -1,
+    id: 3,
+    value,
+  });
+  const literalToken = (value: number): EventExpressionIR => ({
+    objectType: -1,
+    id: 0,
+    value,
+  });
+  const stringParameter = (value: string): EventItemIR['parameters'][number] => ({
+    code: 45,
+    comparison: 0,
+    expressions: [stringToken(value)],
+  });
+  const numericParameter = (value: number): EventItemIR['parameters'][number] => ({
+    code: 22,
+    comparison: 0,
+    expressions: [literalToken(value)],
+  });
+
+  it('compiles Ini actions, the Ini value expression, Big Box, external programs and text/flag/angle actions', () => {
+    const actions: EventItemIR[] = [
+      {
+        objectType: 32,
+        id: 80,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('G')],
+        targetDefinitionId: 'object:ini',
+      },
+      {
+        objectType: 32,
+        id: 81,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('I')],
+        targetDefinitionId: 'object:ini',
+      },
+      {
+        objectType: 32,
+        id: 85,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('42')],
+        targetDefinitionId: 'object:ini',
+      },
+      {
+        objectType: 32,
+        id: 85,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [
+          {
+            code: 45,
+            comparison: 0,
+            expressions: [
+              {
+                objectType: 2,
+                id: 19,
+                objectInfo: 0,
+                objectInfoList: 0,
+                index: 0,
+                targetDefinitionId: 'object:8',
+              },
+            ],
+          },
+        ],
+        targetDefinitionId: 'object:ini',
+      },
+      {
+        objectType: 32,
+        id: 86,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('foo.ini')],
+        targetDefinitionId: 'object:ini',
+      },
+      {
+        objectType: 33,
+        id: 101,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('helper.exe')],
+        targetDefinitionId: 'object:bigbox',
+      },
+      {
+        objectType: -1,
+        id: 22,
+        flags: 0,
+        parameterCount: 3,
+        parameters: [stringParameter('helper.exe'), stringParameter('-x'), { code: 60, short: 0 }],
+      },
+      {
+        objectType: 2,
+        id: 37,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [numericParameter(0)],
+        targetDefinitionId: 'object:8',
+      },
+      {
+        objectType: 2,
+        id: 88,
+        flags: 0,
+        parameterCount: 2,
+        parameters: [numericParameter(90), numericParameter(0)],
+        targetDefinitionId: 'object:8',
+      },
+      {
+        objectType: 2,
+        id: 31,
+        flags: 0,
+        parameterCount: 2,
+        parameters: [
+          { code: 50, short: 0 },
+          {
+            code: 22,
+            comparison: 0,
+            expressions: [
+              {
+                objectType: 32,
+                id: 80,
+                objectInfo: 1,
+                objectInfoList: 0,
+                targetDefinitionId: 'object:ini',
+              },
+            ],
+          },
+        ],
+        targetDefinitionId: 'object:8',
+      },
+      {
+        objectType: 3,
+        id: 88,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [stringParameter('Hi')],
+        targetDefinitionId: 'object:9',
+      },
+      {
+        objectType: 3,
+        id: 2,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [numericParameter(100)],
+        targetDefinitionId: 'object:9',
+      },
+      {
+        objectType: 3,
+        id: 3,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [numericParameter(50)],
+        targetDefinitionId: 'object:9',
+      },
+      {
+        objectType: 3,
+        id: 56,
+        flags: 0,
+        parameterCount: 1,
+        parameters: [{ code: 24, color: [1, 2, 3] }],
+        targetDefinitionId: 'object:9',
+      },
+    ];
+    const ir = withExtensions(appendActions(actions));
+    const line = analyzeProjectEvents(ir).frames[0]?.lines.find(
+      (entry) => entry.event.id === 'frame:2/event:extra',
+    );
+    expect(line?.actions.map((action) => action.compiled)).toEqual([
+      { kind: 'iniSetGroup', target: 'object:ini', stringValue: 'G' },
+      { kind: 'iniSetItem', target: 'object:ini', stringValue: 'I' },
+      { kind: 'iniSetString', target: 'object:ini', stringValue: '42' },
+      {
+        kind: 'iniSetString',
+        target: 'object:ini',
+        stringExpression: {
+          program: [{ op: 'object', objectType: 2, id: 19, target: 'object:8', index: 0 }],
+        },
+      },
+      { kind: 'iniLoadFile', target: 'object:ini', stringValue: 'foo.ini' },
+      { kind: 'killProcess', stringValue: 'helper.exe' },
+      {
+        kind: 'executeProgram',
+        stringValue: 'helper.exe',
+        argumentValue: '-x',
+        windowMode: 0,
+      },
+      { kind: 'toggleFlag', target: 'object:8', flagIndex: 0 },
+      { kind: 'setAngle', target: 'object:8', value: 90, antialias: false },
+      {
+        kind: 'setVar',
+        target: 'object:8',
+        valueIndex: 0,
+        expression: {
+          program: [{ op: 'object', objectType: 32, id: 80, target: 'object:ini' }],
+        },
+      },
+      { kind: 'setText', target: 'object:9', stringValue: 'Hi' },
+      { kind: 'setX', target: 'object:9', value: 100 },
+      { kind: 'setY', target: 'object:9', value: 50 },
+      { kind: 'setTextColor', target: 'object:9', color: [1, 2, 3] },
+    ]);
+    expect(line?.kind).toBe('executable');
+  });
+
+  it('compiles compare-alterable-string with GetCommandItem and the quit trigger', () => {
+    const compare = analyzeExtraCondition(
+      {
+        objectType: 2,
+        id: -36,
+        flags: 0,
+        parameterCount: 2,
+        parameters: [
+          { code: 61, short: 0 },
+          {
+            code: 46,
+            comparison: 0,
+            expressions: [
+              { objectType: -1, id: 39 },
+              stringToken('L'),
+              { objectType: -1, id: -2 },
+            ],
+          },
+        ],
+        targetDefinitionId: 'object:8',
+      },
+      appendCondition({
+        objectType: 2,
+        id: -36,
+        flags: 0,
+        parameterCount: 2,
+        parameters: [
+          { code: 61, short: 0 },
+          {
+            code: 46,
+            comparison: 0,
+            expressions: [
+              { objectType: -1, id: 39 },
+              stringToken('L'),
+              { objectType: -1, id: -2 },
+            ],
+          },
+        ],
+        targetDefinitionId: 'object:8',
+      }),
+    );
+    expect(compare?.conditions[0]?.compiled).toEqual({
+      kind: 'stringCompare',
+      negate: false,
+      target: 'object:8',
+      stringIndex: 0,
+      comparison: 0,
+      stringExpression: {
+        program: [
+          { op: 'string', value: 'L' },
+          { op: 'call', id: 39, argc: 1 },
+        ],
+      },
+    });
+
+    const quit = analyzeExtraCondition({
+      objectType: -3,
+      id: -4,
+      flags: 0,
+      parameterCount: 0,
+      parameters: [],
+    });
+    expect(quit?.conditions[0]?.compiled).toEqual({ kind: 'quitApplication', negate: false });
+  });
+
+  it('keeps player IDs on score/lives actions', () => {
+    const line = analyzeExtraAction({
+      objectType: -7,
+      id: 0,
+      flags: 0,
+      parameterCount: 1,
+      parameters: [numericParameter(100)],
+      objectInfo: 1,
+    });
+    expect(line?.actions[0]?.compiled).toEqual({ kind: 'setScore', player: 1, value: 100 });
+  });
+
+  it('evaluates the new string, window, Ini and text expressions', () => {
+    const base = eventIr();
+    const ir: ProjectIR = {
+      ...base,
+      definitions: [
+        ...base.definitions,
+        iniDefinition,
+        {
+          id: 'object:window',
+          kind: 'empty',
+          name: 'Window',
+          sourceType: 'type-34',
+          extensionName: 'Window Control',
+          extensionFile: 'kcwctrl.mfx',
+        },
+      ],
+    };
+    const windowStringTokens: EventExpressionIR[] = [
+      {
+        objectType: 34,
+        id: 89,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:window',
+      },
+    ];
+    expect(compileStringExpression(windowStringTokens, ir)).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'window', id: 9 }] },
+    });
+    const windowNumberTokens: EventExpressionIR[] = [
+      {
+        objectType: 34,
+        id: 86,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:window',
+      },
+      { objectType: 0, id: 2 },
+      {
+        objectType: 34,
+        id: 90,
+        objectInfo: 0,
+        objectInfoList: 0,
+        targetDefinitionId: 'object:window',
+      },
+    ];
+    expect(compileNumericExpression(windowNumberTokens, ir)).toEqual({
+      kind: 'expression',
+      expression: {
+        program: [
+          { op: 'window', id: 6 },
+          { op: 'window', id: 10 },
+          { op: 'binary', id: 2 },
+        ],
+      },
+    });
+    expect(
+      compileStringExpression(
+        [
+          { objectType: -1, id: 39 },
+          stringToken('L'),
+          { objectType: -1, id: -2 },
+        ],
+        ir,
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: {
+        program: [
+          { op: 'string', value: 'L' },
+          { op: 'call', id: 39, argc: 1 },
+        ],
+      },
+    });
+    expect(
+      compileNumericExpression(
+        [
+          {
+            objectType: 32,
+            id: 80,
+            objectInfo: 0,
+            objectInfoList: 0,
+            targetDefinitionId: 'object:ini',
+          },
+        ],
+        ir,
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'object', objectType: 32, id: 80, target: 'object:ini' }] },
+    });
+    expect(
+      compileStringExpression(
+        [{ objectType: 2, id: 19, objectInfo: 0, index: 1, targetDefinitionId: 'object:8' }],
+        ir,
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: {
+        program: [{ op: 'object', objectType: 2, id: 19, target: 'object:8', index: 1 }],
+      },
+    });
+    expect(
+      compileNumericExpression(
+        [{ objectType: 2, id: 83, objectInfo: 0, targetDefinitionId: 'object:8' }],
+        ir,
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'object', objectType: 2, id: 83, target: 'object:8' }] },
+    });
+    expect(
+      compileNumericExpression(
+        [{ objectType: 3, id: 40, objectInfo: 0, targetDefinitionId: 'object:9' }],
+        ir,
+      ),
+    ).toEqual({
+      kind: 'expression',
+      expression: { program: [{ op: 'object', objectType: 3, id: 40, target: 'object:9' }] },
+    });
   });
 });
